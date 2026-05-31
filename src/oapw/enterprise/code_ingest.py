@@ -39,11 +39,19 @@ _INDEXABLE_EXTENSIONS = {
     ".md", ".txt",
 }
 _SKIP_DIRS = {
+    # dependency / build artefacts
     "node_modules", ".git", "bin", "obj", "dist", "build",
     "__pycache__", ".next", "coverage", ".vscode", ".idea",
     "packages", "vendor", "target",
+    # auto-generated — no business-logic value for KB
+    "Migrations", "migrations",          # EF Core / Alembic DB migrations
+    "Generated", "generated",
+    "wwwroot",                           # static web assets
+    "TestResults", "test-results",
+    ".turbo", ".cache",
 }
 _MAX_FILE_BYTES = 300_000   # skip minified / generated files > 300 KB
+_MAX_FILE_LINES = 3_000     # skip monster auto-generated files (e.g. snapshots)
 _BATCH_SIZE = 20            # docs per ChromaDB upsert batch
 
 
@@ -137,8 +145,17 @@ class CodeIngestor:
         local = self._repos_dir() / repo.name
         if local.exists():
             logger.info("Pulling %s ...", repo.name)
-            self._run_git(["fetch", "--quiet"], cwd=local)
-            self._run_git(["checkout", repo.branch, "--quiet"], cwd=local)
+            # Fetch all remotes so branches cloned on a different branch are available
+            self._run_git(["fetch", "--all", "--quiet"], cwd=local)
+            # Checkout the target branch — if it only exists on the remote, track it
+            try:
+                self._run_git(["checkout", repo.branch, "--quiet"], cwd=local)
+            except RuntimeError:
+                # Branch not tracked locally yet — create a local tracking branch
+                self._run_git(
+                    ["checkout", "-b", repo.branch, f"origin/{repo.branch}", "--quiet"],
+                    cwd=local,
+                )
             self._run_git(["pull", "--ff-only", "--quiet"], cwd=local)
         else:
             logger.info("Cloning %s → %s ...", repo.url, local)
@@ -187,6 +204,15 @@ class CodeIngestor:
                 return False
         except OSError:
             return False
+        # Skip files that exceed the line limit (e.g. EF Core snapshots)
+        try:
+            with abs_path.open("rb") as fh:
+                lines = fh.read().count(b"\n")
+            if lines > _MAX_FILE_LINES:
+                logger.debug("Skipping high-line-count file (%d lines): %s", lines, rel_path)
+                return False
+        except OSError:
+            return False
         return True
 
     def _walk_repo(self, local: Path) -> list[Path]:
@@ -213,7 +239,18 @@ class CodeIngestor:
             return 0, 1
 
         try:
-            chunks: list[CodeChunk] = parse_file(source, repo.name, repo.url, rel_path)
+            # Run parse_file in a thread with a 10-second timeout to guard
+            # against catastrophic regex backtracking on complex files.
+            loop = asyncio.get_event_loop()
+            chunks: list[CodeChunk] = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None, parse_file, source, repo.name, repo.url, rel_path
+                ),
+                timeout=10.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Parse timeout (>10s), skipping: %s", rel_path)
+            return 0, 1
         except Exception as exc:
             logger.warning("Parse error %s: %s", rel_path, exc)
             return 0, 1
