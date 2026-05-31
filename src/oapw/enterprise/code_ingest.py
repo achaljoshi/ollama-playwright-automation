@@ -163,6 +163,7 @@ class CodeIngestor:
             self._run_git([
                 "clone", "--branch", repo.branch,
                 "--depth", "500",        # shallow clone for speed
+                "--no-single-branch",    # fetch all remote branches (allows switching later)
                 "--quiet",
                 auth_url, str(local),
             ])
