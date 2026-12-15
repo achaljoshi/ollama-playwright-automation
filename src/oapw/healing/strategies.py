@@ -20,7 +20,6 @@ from oapw.core.dom import extract_interactive_elements, get_dom_context
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
 from oapw.healing.fingerprint import (
     ElementFingerprint,
-    fingerprint_from_element,
     find_best_match,
 )
 
@@ -31,12 +30,12 @@ if TYPE_CHECKING:
 @dataclass
 class HealAttempt:
     strategy: str
-    locator: "Locator | None"
+    locator: Locator | None
     confidence: float
     reasoning: str = ""
 
 
-async def _try(locator: "Locator") -> "Locator | None":
+async def _try(locator: Locator) -> Locator | None:
     try:
         if await locator.count() > 0 and await locator.first.is_visible():
             return locator.first
@@ -54,7 +53,7 @@ class FingerprintStrategy:
         self,
         intent: str,
         target_fp: ElementFingerprint,
-        page: "Page",
+        page: Page,
     ) -> HealAttempt:
         elements = await extract_interactive_elements(page)
         match = find_best_match(target_fp, elements, threshold=0.45)
@@ -75,7 +74,7 @@ class FingerprintStrategy:
         return HealAttempt(strategy=self.name, locator=None, confidence=0.0)
 
 
-def _element_to_locator(el: dict, page: "Page") -> "Locator | None":
+def _element_to_locator(el: dict, page: Page) -> Locator | None:
     try:
         role = el.get("role") or el.get("tag", "")
         name = el.get("label") or el.get("text") or el.get("aria-label")
@@ -121,7 +120,7 @@ class RoleTextStrategy:
         self,
         intent: str,
         target_fp: ElementFingerprint,
-        page: "Page",
+        page: Page,
     ) -> HealAttempt:
         role = target_fp.role or None
         base_text = target_fp.name or target_fp.text or target_fp.label
@@ -176,7 +175,7 @@ class LLMHealStrategy:
         intent: str,
         original_locator: str,
         target_fp: ElementFingerprint,
-        page: "Page",
+        page: Page,
     ) -> HealAttempt:
         from oapw.core.browser import get_page_signature
 
@@ -218,7 +217,7 @@ class LLMHealStrategy:
         return HealAttempt(strategy=self.name, locator=None, confidence=0.0)
 
 
-def _candidate_to_locator(candidate: LocatorCandidate, page: "Page") -> "Locator | None":
+def _candidate_to_locator(candidate: LocatorCandidate, page: Page) -> Locator | None:
     try:
         if candidate.strategy == LocatorStrategy.CSS:
             return page.locator(candidate.value)

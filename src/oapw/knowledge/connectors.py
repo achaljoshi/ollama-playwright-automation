@@ -193,7 +193,7 @@ async def _git_ls_remote(url: str) -> str:
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=30)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         proc.kill()
         raise ConnectorError("timed out after 30 s") from exc
     if proc.returncode != 0:
@@ -227,7 +227,8 @@ async def _sharepoint_files(client, site_id: str, folder: str, limit: int) -> li
     from oapw.knowledge.documents import SUPPORTED
     root = f"https://graph.microsoft.com/v1.0/sites/{site_id}/drive/root"
     start = f"{root}:/{urllib.parse.quote(folder.strip('/'))}:/children" if folder.strip("/") else f"{root}/children"
-    queue, files = [start], []
+    queue: list[str] = [start]
+    files: list[dict] = []
     while queue and len(files) < limit:
         url = queue.pop(0)
         while url and len(files) < limit:
@@ -335,10 +336,10 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
         from oapw.enterprise.confluence_ingest import ConfluenceIngestor
         for cql in _list(conn, "queries"):
             log(f"Confluence: {cql}")
-            r = await ConfluenceIngestor(client=atlassian_client(project, conn)).ingest_query(cql, max_results=1000)
-            log(f"  ✓ {r.added}/{r.total} pages" + (f" ({r.errors} errors)" if r.errors else ""))
-            summary["added"] += r.added
-            summary["errors"] += r.errors
+            cr = await ConfluenceIngestor(client=atlassian_client(project, conn)).ingest_query(cql, max_results=1000)
+            log(f"  ✓ {cr.added}/{cr.total} pages" + (f" ({cr.errors} errors)" if cr.errors else ""))
+            summary["added"] += cr.added
+            summary["errors"] += cr.errors
 
     elif conn.type in ("github", "gitlab", "bitbucket"):
         from oapw.enterprise.code_ingest import CodeIngestor
@@ -348,15 +349,16 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
             ingestor.add_repo(url, branch=branch, token_url=authed if authed != url else "",
                               username=_setting(conn, "username") if conn.type == "bitbucket" else "")
         log(f"{TYPES[conn.type].label}: syncing {len(repos)} repositories (incremental after the first run)…")
-        for r in await ingestor.sync_all():
-            mark = "✓" if not r.errors else ("✗" if not r.files_indexed else "⚠")
-            log(f"  {mark} {r.repo_name}: {r.files_indexed} files, {r.chunks_added} chunks"
-                + (f" ({r.errors} errors)" if r.errors else ""))
-            summary["added"] += r.chunks_added
-            summary["errors"] += r.errors
+        for rs in await ingestor.sync_all():
+            mark = "✓" if not rs.errors else ("✗" if not rs.files_indexed else "⚠")
+            log(f"  {mark} {rs.repo_name}: {rs.files_indexed} files, {rs.chunks_added} chunks"
+                + (f" ({rs.errors} errors)" if rs.errors else ""))
+            summary["added"] += rs.chunks_added
+            summary["errors"] += rs.errors
 
     elif conn.type == "sharepoint":
         import httpx
+
         from oapw.knowledge.documents import DocumentError, ingest_document
         token = await _graph_token(conn, secrets["client_secret"])
         limit = int(_setting(conn, "max_files") or 300)
@@ -366,13 +368,13 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
             log(f"SharePoint: {len(files)} supported file(s) in '{_setting(conn, 'folder') or 'the library'}'")
             for item in files:
                 path = (item.get("parentReference", {}).get("path", "").split("root:")[-1] + "/" + item["name"]).lstrip("/")
-                r = await c.get(f"https://graph.microsoft.com/v1.0/sites/{site['id']}/drive/items/{item['id']}/content")
-                if r.status_code != 200:
-                    log(f"  ✗ {path}: download failed ({r.status_code})")
+                dl = await c.get(f"https://graph.microsoft.com/v1.0/sites/{site['id']}/drive/items/{item['id']}/content")
+                if dl.status_code != 200:
+                    log(f"  ✗ {path}: download failed ({dl.status_code})")
                     summary["errors"] += 1
                     continue
                 try:
-                    n = await ingest_document("sharepoint", path, r.content, {
+                    n = await ingest_document("sharepoint", path, dl.content, {
                         "title": item["name"], "url": item.get("webUrl", ""),
                         "modified": item.get("lastModifiedDateTime", ""), "connector": conn.id})
                     log(f"  ✓ {path}: {n} chunks")
@@ -383,9 +385,9 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
 
     elif conn.type == "upload":
         from oapw.knowledge.documents import DocumentError, ingest_document
-        files = sorted(p for p in uploads_dir().iterdir() if p.is_file())
-        log(f"Uploads: re-indexing {len(files)} file(s)")
-        for path in files:
+        uploaded = sorted(p for p in uploads_dir().iterdir() if p.is_file())
+        log(f"Uploads: re-indexing {len(uploaded)} file(s)")
+        for path in uploaded:
             try:
                 n = await ingest_document("document", path.name, path.read_bytes(), {"title": path.name, "connector": conn.id})
                 log(f"  ✓ {path.name}: {n} chunks")
@@ -396,24 +398,25 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
 
     elif conn.type == "webpage":
         import httpx
+
         from oapw.knowledge.documents import SUPPORTED, DocumentError, file_ext, ingest_document
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
             for url in _list(conn, "urls"):
                 try:
-                    r = await c.get(url)
+                    page = await c.get(url)
                 except httpx.HTTPError as exc:
                     log(f"  ✗ {url}: {type(exc).__name__}")
                     summary["errors"] += 1
                     continue
-                if r.status_code >= 400:
-                    log(f"  ✗ {url}: {r.status_code}")
+                if page.status_code >= 400:
+                    log(f"  ✗ {url}: {page.status_code}")
                     summary["errors"] += 1
                     continue
                 ext = file_ext(urllib.parse.urlparse(url).path)
                 ext = ext if ext in SUPPORTED else ".html"
-                title_match = re.search(r"(?is)<title>(.*?)</title>", r.text) if ext == ".html" else None
+                title_match = re.search(r"(?is)<title>(.*?)</title>", page.text) if ext == ".html" else None
                 try:
-                    n = await ingest_document("webpage", url, r.content, {
+                    n = await ingest_document("webpage", url, page.content, {
                         "title": (title_match.group(1).strip() if title_match else url)[:200],
                         "url": url, "connector": conn.id}, ext=ext)
                 except DocumentError as exc:

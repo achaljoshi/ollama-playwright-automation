@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from oapw.enterprise.atlassian_client import ConfluencePage
-from oapw.enterprise.weighting import weight_pages, _parse_iso, _RECENT_DAYS
+from oapw.enterprise.weighting import _parse_iso, weight_pages
 
 
 def _make_page(
@@ -35,7 +34,7 @@ class TestWeightPages:
         assert weight_pages([]) == []
 
     def test_recent_page_scores_higher_than_old(self):
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         recent = _make_page("1", last_modified=(now - timedelta(days=10)).isoformat())
         old = _make_page("2", last_modified=(now - timedelta(days=200)).isoformat())
         weighted = weight_pages([recent, old])
@@ -43,7 +42,7 @@ class TestWeightPages:
         assert weighted[0].score > weighted[1].score
 
     def test_component_match_on_author(self):
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         matched = _make_page("1", author="Alice from Auth Team", last_modified=now.isoformat())
         unmatched = _make_page("2", author="Bob", last_modified=now.isoformat())
         weighted = weight_pages([matched, unmatched], component="auth")
@@ -52,7 +51,7 @@ class TestWeightPages:
         assert scores["1"] > scores["2"]
 
     def test_component_match_on_label(self):
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         labelled = _make_page("1", labels=["auth-team", "qa"], last_modified=now.isoformat())
         plain = _make_page("2", labels=["general"], last_modified=now.isoformat())
         weighted = weight_pages([labelled, plain], component="auth")
@@ -60,7 +59,7 @@ class TestWeightPages:
         assert scores["1"] > scores["2"]
 
     def test_score_capped_at_one(self):
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         page = _make_page("1", author="auth engineer", labels=["auth"], last_modified=now.isoformat())
         weighted = weight_pages([page], component="auth")
         assert weighted[0].score <= 1.0
@@ -72,7 +71,7 @@ class TestWeightPages:
         assert weighted[0].score == pytest.approx(0.25, abs=0.01)
 
     def test_reasons_populated(self):
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         page = _make_page(
             "1",
             author="auth team lead",

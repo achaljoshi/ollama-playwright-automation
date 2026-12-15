@@ -87,7 +87,7 @@ def team_config() -> TeamConfig:
 def agent_config(name: str) -> AgentConfig:
     base = _DEFAULTS.get(name, AgentConfig())
     over = _overrides().get("agents", {}).get(name, {})
-    fields = {k: (tuple(v) if k == "allow_write_paths" else v)
+    fields: dict[str, Any] = {k: (tuple(v) if k == "allow_write_paths" else v)
               for k, v in over.items() if k in AgentConfig.__dataclass_fields__}
     return replace(base, **fields)
 

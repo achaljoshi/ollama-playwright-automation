@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from cachetools import LRUCache
+from cachetools import LRUCache  # type: ignore[import-untyped]
 
 from oapw.core.config import get_config
 

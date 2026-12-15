@@ -65,7 +65,7 @@ class EvidenceBundle:
 
     # ── Collecting ────────────────────────────────────────────────────────────
 
-    async def screenshot(self, page: "Page", name: str, full_page: bool = False) -> str:
+    async def screenshot(self, page: Page, name: str, full_page: bool = False) -> str:
         shots = self.dir / "shots"
         shots.mkdir(exist_ok=True)
         rel = f"shots/{len(list(shots.glob('*.png'))) + 1:02d}_{_safe_name(name)}.png"

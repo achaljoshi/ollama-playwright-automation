@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from oapw.core.config import reset_config
 from oapw.team import agents as registry
 from oapw.team import approvals, board, dispatcher, gates, llm

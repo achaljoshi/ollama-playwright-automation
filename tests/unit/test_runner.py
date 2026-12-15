@@ -5,19 +5,27 @@ All Playwright and Ollama calls are mocked — no network required.
 
 from __future__ import annotations
 
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
-from oapw.agents.models import (
-    Plan, RunResult, RunStatus, Step, StepAction, StepResult,
-)
-from oapw.agents.loop_guard import LoopGuard, LoopViolation
+import pytest
 from oapw.agents.hooks import (
-    HookContext, HookDecision, HookEvent, HookRegistry, HookResponse,
+    HookContext,
+    HookDecision,
+    HookEvent,
+    HookRegistry,
+    HookResponse,
     SilentHook,
 )
+from oapw.agents.loop_guard import LoopGuard, LoopViolation
+from oapw.agents.models import (
+    Plan,
+    RunResult,
+    RunStatus,
+    Step,
+    StepAction,
+    StepResult,
+)
 from oapw.agents.runner import AgentRunner
-
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -443,7 +451,7 @@ class TestAgentRunner:
             loop_window=6,
             enable_replan=False,
         )
-        result = await runner.run("goal", _make_page())
+        await runner.run("goal", _make_page())
         assert HookEvent.MAX_STEPS_EXCEEDED in loop_events
 
     @pytest.mark.asyncio

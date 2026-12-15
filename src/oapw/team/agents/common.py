@@ -26,7 +26,7 @@ class LoginError(RuntimeError):
     pass
 
 
-def choose_persona(ctx: "AgentContext", role: str = "") -> Persona | None:
+def choose_persona(ctx: AgentContext, role: str = "") -> Persona | None:
     project = current()
     if project is None:
         return None
@@ -126,7 +126,7 @@ async def _settle(page, ms: int = 15000) -> None:
         pass
 
 
-async def login(ctx: "AgentContext", role: str = "", required: bool = False) -> str:
+async def login(ctx: AgentContext, role: str = "", required: bool = False) -> str:
     """Sign in with the project's persona for this env and role. Returns the persona name, or "".
 
     Works for common login forms, including two-step ones (user name, then password).
@@ -157,7 +157,7 @@ async def login(ctx: "AgentContext", role: str = "", required: bool = False) -> 
     return persona.name
 
 
-async def fresh_session(ctx: "AgentContext") -> None:
+async def fresh_session(ctx: AgentContext) -> None:
     """Forget the current user (cookies and web storage) before signing in as someone else."""
     if ctx.browser_context is not None:
         await ctx.browser_context.clear_cookies()
@@ -168,7 +168,7 @@ async def fresh_session(ctx: "AgentContext") -> None:
             pass
 
 
-def capture_auth(ctx: "AgentContext") -> None:
+def capture_auth(ctx: AgentContext) -> None:
     """Remember the Authorization header the app itself sends to its own hosts (for API tests)."""
     if ctx.browser_context is None:
         return
@@ -185,7 +185,7 @@ def capture_auth(ctx: "AgentContext") -> None:
     ctx.browser_context.on("request", _on_request)
 
 
-def page_urls(ctx: "AgentContext") -> list[tuple[str, str]]:
+def page_urls(ctx: AgentContext) -> list[tuple[str, str]]:
     """(label, url) of the pages the page-level agents check: spec urls, else home + key pages."""
     spec_urls = ctx.item.spec.get("urls") or []
     if spec_urls:
@@ -198,7 +198,7 @@ def page_urls(ctx: "AgentContext") -> list[tuple[str, str]]:
     return out
 
 
-async def sign_in_if_possible(ctx: "AgentContext") -> str:
+async def sign_in_if_possible(ctx: AgentContext) -> str:
     """Sign in with any persona for the env; never fails the item (pages are then checked signed out)."""
     if not ctx.item.spec.get("login", True) or choose_persona(ctx, ctx.item.spec.get("role", "")) is None:
         return ""
@@ -209,14 +209,14 @@ async def sign_in_if_possible(ctx: "AgentContext") -> str:
         return ""
 
 
-async def page_text(ctx: "AgentContext", limit: int = 8000) -> str:
+async def page_text(ctx: AgentContext, limit: int = 8000) -> str:
     try:
         return (await ctx.page.inner_text("body", timeout=5000))[:limit]  # type: ignore[union-attr]
     except Exception:
         return ""
 
 
-async def snapshot(ctx: "AgentContext", name: str) -> tuple[list[str], str]:
+async def snapshot(ctx: AgentContext, name: str) -> tuple[list[str], str]:
     """Screenshot + page-text file. Returns (evidence refs, the page text)."""
     shot = await ctx.evidence.screenshot(ctx.page, name)  # type: ignore[arg-type]
     text = await page_text(ctx)
@@ -224,7 +224,7 @@ async def snapshot(ctx: "AgentContext", name: str) -> tuple[list[str], str]:
     return [shot, ref], text
 
 
-async def judge(ctx: "AgentContext", criterion: str, observed: str, kb: str = "",
+async def judge(ctx: AgentContext, criterion: str, observed: str, kb: str = "",
                 context: str = "") -> CriterionJudgment:
     """Ask the model whether the observation satisfies the criterion. Low confidence → unverified."""
     from oapw.team import lessons

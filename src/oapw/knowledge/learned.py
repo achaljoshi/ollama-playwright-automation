@@ -47,7 +47,7 @@ def jira_fingerprints(keys: list[str]) -> dict[str, str]:
         return {}
     try:
         got = _store()._get_collection().get(ids=[f"jira:{k}" for k in keys], include=["documents"])
-        return {i.removeprefix("jira:"): _hash(d or "") for i, d in zip(got["ids"], got["documents"])}
+        return {i.removeprefix("jira:"): _hash(d or "") for i, d in zip(got["ids"], got["documents"], strict=False)}
     except Exception:
         return {}
 
@@ -183,7 +183,7 @@ def check_stale(log=None) -> list[str]:
     col = _store()._get_collection()
     got = col.get(where={"source": "learned"}, include=["metadatas", "documents"])
     raised: list[str] = []
-    for doc_id, meta, text in zip(got.get("ids", []), got.get("metadatas", []), got.get("documents", [])):
+    for doc_id, meta, text in zip(got.get("ids", []), got.get("metadatas", []), got.get("documents", []), strict=False):
         meta = meta or {}
         if meta.get("retired") or meta.get("superseded_by") or not meta.get("jira_keys"):
             continue

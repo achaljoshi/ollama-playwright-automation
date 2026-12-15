@@ -17,6 +17,7 @@ from oapw.core.ollama_client import OllamaClient, get_ollama_client
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
+
     from oapw.knowledge.rag import RAGRetriever
 
 
@@ -27,14 +28,14 @@ class ScriptPlanner:
         self,
         ollama: OllamaClient | None = None,
         model: str | None = None,
-        rag: "RAGRetriever | None" = None,
+        rag: RAGRetriever | None = None,
     ) -> None:
         cfg = get_config()
         self._ollama = ollama or get_ollama_client()
         self._model = model or (cfg.ollama_script_model or cfg.ollama_default_model)
         self._rag = rag
 
-    async def plan(self, goal: str, page: "Page") -> str:
+    async def plan(self, goal: str, page: Page) -> str:
         """Return a complete Playwright Python script as a string."""
         kb_context = await self._fetch_kb_context(goal)
         dom_ctx = await get_dom_context(page)

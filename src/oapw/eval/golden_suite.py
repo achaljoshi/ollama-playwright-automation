@@ -18,14 +18,14 @@ from typing import TYPE_CHECKING
 
 from oapw.agents.locator_resolver import LocatorResolver
 from oapw.eval.golden_pages import GoldenPage
-from oapw.eval.metrics import EvalReport, MetricsCollector, ResolutionRecord
+from oapw.eval.metrics import MetricsCollector, ResolutionRecord
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
 
 
 async def run_canonical_eval(
-    page: "Page",
+    page: Page,
     golden: GoldenPage,
     resolver: LocatorResolver | None = None,
     metrics: MetricsCollector | None = None,
@@ -59,7 +59,7 @@ async def run_canonical_eval(
 
 
 async def run_healing_eval(
-    page: "Page",
+    page: Page,
     canonical: GoldenPage,
     broken: GoldenPage,
     resolver: LocatorResolver | None = None,

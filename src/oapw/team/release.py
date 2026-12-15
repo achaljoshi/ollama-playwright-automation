@@ -33,8 +33,8 @@ HIGH = ("critical", "high")
 
 async def versions(limit: int = 30) -> list[str]:
     """Recent fix versions seen on stories (no extra Jira permission needed)."""
-    from oapw.team.stories import jira_search
     from oapw.project import current
+    from oapw.team.stories import jira_search
     p = current()
     base = (p.stories.jql.split(" ORDER BY")[0] if p else "") or "statusCategory != Done"
     issues, _ = await jira_search(f"fixVersion is not EMPTY AND ({base}) ORDER BY updated DESC", ["fixVersions"], 100)
@@ -124,8 +124,8 @@ async def report(version: str, env: str) -> dict[str, Any]:
     regression = {"cases": len(cases), "passed": sum(latest.get(c.id) == "passed" for c in cases),
                   "failed": sum(latest.get(c.id) == "failed" for c in cases),
                   "not_run": sum(c.id not in latest for c in cases)}
-    drafts = [c for c in approvals.list_cards(status="open", kind="bug_draft")
-              if board.get_task(c.task_id) and board.get_task(c.task_id).env == env]
+    env_of = {t.id: t.env for t in board.list_tasks()}
+    drafts = [c for c in approvals.list_cards(status="open", kind="bug_draft") if env_of.get(c.task_id) == env]
     return {"version": version, "env": env, "generated": dt.datetime.now().isoformat(timespec="minutes"),
             "stories": stories, "bugs": bugs, "regression": regression, "pending_drafts": len(drafts),
             **score(stories, bugs, regression)}

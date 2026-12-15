@@ -9,7 +9,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-
 from oapw import project as projects
 from oapw.core.config import reset_config
 from oapw.team import approvals, board, dispatcher, llm
@@ -170,7 +169,6 @@ def test_responsive_flags_sideways_scrolling_on_a_phone():
 
 def test_trace_viewer_is_served_locally(tmp_path):
     from fastapi.testclient import TestClient
-
     from oapw.web.app import create_app
     client = TestClient(create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False))
     r = client.get("/trace/index.html")

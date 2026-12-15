@@ -39,7 +39,7 @@ class VersionError(RuntimeError):
 def _find_key(data: Any) -> str:
     if isinstance(data, dict):
         for k in _VERSION_KEYS:
-            if k in data and isinstance(data[k], (str, int, float)) and str(data[k]).strip():
+            if k in data and isinstance(data[k], str | int | float) and str(data[k]).strip():
                 return str(data[k]).strip()
         for v in data.values():
             found = _find_key(v)

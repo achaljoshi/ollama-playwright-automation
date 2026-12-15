@@ -115,7 +115,7 @@ def override(item_id: str, criterion: str, verdict: str, note: str) -> board.Wor
     from oapw.team.report import task_summary
     summary = next((i for i in task_summary(item.task_id)["items"] if i["id"] == item.id), None)
     crit = next((c for c in (summary or {}).get("criteria", []) if c["criterion"] == criterion), None)
-    if crit is None:
+    if crit is None or summary is None:
         raise ValueError("No such criterion on this item.")
     overrides = dict(item.result.get("overrides", {}))
     overrides[criterion] = {"verdict": verdict, "note": note.strip()[:600], "was": crit["verdict"], "at": now()}

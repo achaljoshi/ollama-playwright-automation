@@ -85,7 +85,7 @@ class EdgeCaseMutator:
 
     def __init__(
         self,
-        ollama: "OllamaClient | None" = None,
+        ollama: OllamaClient | None = None,
         model: str | None = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()

@@ -14,26 +14,26 @@ ConsoleReporter  — formats QaRunResult to stdout
 QaOrchestrator   — ties everything together
 """
 
-from oapw.qa_agent.models import (
-    QaGoal,
-    TestScope,
-    TestCandidate,
-    JudgmentClassification,
-    SuggestedAction,
-    Judgment,
-    Investigation,
-    KnownIssue,
-    TestRunResult,
-    QaRunResult,
-)
 from oapw.qa_agent.goal_parser import GoalParser
-from oapw.qa_agent.memory import QaMemory
-from oapw.qa_agent.test_selector import TestSelector
-from oapw.qa_agent.judgment import JudgmentEngine
 from oapw.qa_agent.investigator import Investigator
-from oapw.qa_agent.smart_executor import SmartExecutor
-from oapw.qa_agent.reporter.console import ConsoleReporter
+from oapw.qa_agent.judgment import JudgmentEngine
+from oapw.qa_agent.memory import QaMemory
+from oapw.qa_agent.models import (
+    Investigation,
+    Judgment,
+    JudgmentClassification,
+    KnownIssue,
+    QaGoal,
+    QaRunResult,
+    SuggestedAction,
+    TestCandidate,
+    TestRunResult,
+    TestScope,
+)
 from oapw.qa_agent.orchestrator import QaOrchestrator
+from oapw.qa_agent.reporter.console import ConsoleReporter
+from oapw.qa_agent.smart_executor import SmartExecutor
+from oapw.qa_agent.test_selector import TestSelector
 
 __all__ = [
     # models

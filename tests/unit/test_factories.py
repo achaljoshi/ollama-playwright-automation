@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import BaseModel
-
 from oapw.factories.base import BaseFactory, _generate_for_field
 from oapw.factories.common import (
     AddressData,
@@ -18,9 +16,8 @@ from oapw.factories.common import (
     ProductFactory,
     UserData,
     UserFactory,
-    _luhn_checksum,
 )
-
+from pydantic import BaseModel
 
 # ── BaseFactory ───────────────────────────────────────────────────────────────
 

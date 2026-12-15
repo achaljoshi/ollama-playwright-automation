@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Optional
 
 import typer
 from rich import box
@@ -35,7 +34,7 @@ def _env_or_exit(env: str) -> str:
 def team_task(
     title: str = typer.Argument(..., help="What to test: free text, or a Jira key like ABC-123"),
     env: str = typer.Option(..., "--env", "-e", help="dev | qa | rc | stg (production is never a target)"),
-    types: Optional[str] = typer.Option(
+    types: str | None = typer.Option(
         None, "--types", "-t",
         help="Limit the testing types the orchestrator may use (e.g. functional,api). "
              "'smoke' alone runs only the environment health check.",

@@ -249,9 +249,10 @@ class Security(QaAgent):
                     url = ctx.env.api_url.rstrip("/") + "/" + path.lstrip("/")
                     if not ctx.policy.enforce("GET", url).allowed:
                         continue
-                    r = await anon.get(url)
-                    ref = ctx.evidence.http("GET", url, r.status_code, None, r.text[:1500])
-                    ok = r.status_code in (401, 403) or (300 <= r.status_code < 400)
+                    anon_resp = await anon.get(url)
+                    code = anon_resp.status_code
+                    ref = ctx.evidence.http("GET", url, code, None, anon_resp.text[:1500])
+                    ok = code in (401, 403) or (300 <= code < 400)
                     ctx.evidence.record(f"{path} refuses anonymous callers", "passed" if ok else "failed", [ref],
-                                        f"anonymous GET answered {r.status_code}", method="deterministic")
+                                        f"anonymous GET answered {code}", method="deterministic")
         return AgentResult(verdict=ctx.evidence.overall, summary=f"{len(ctx.evidence.criteria)} passive checks")

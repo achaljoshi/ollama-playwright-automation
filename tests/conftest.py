@@ -1,8 +1,8 @@
 """Shared test fixtures."""
 
 import pytest
-from oapw.core.config import reset_config
 from oapw.cache.manager import reset_cache
+from oapw.core.config import reset_config
 
 
 @pytest.fixture(autouse=True)

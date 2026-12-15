@@ -2,11 +2,15 @@
 
 import pytest
 from oapw.agents.models import (
-    Step, StepAction, Plan, LocatorCandidate, LocatorStrategy,
-    ExtractionResult, AssertionResult, StepResult,
+    AssertionResult,
+    ExtractionResult,
+    LocatorCandidate,
+    LocatorStrategy,
+    Plan,
+    Step,
+    StepAction,
 )
 from oapw.core.ai_page import _intent_to_step
-
 
 # ── Step model ────────────────────────────────────────────────────────────────
 
@@ -55,7 +59,8 @@ class TestLocatorCandidate:
         assert c.name == "Sign in"
 
     def test_confidence_bounds(self):
-        with pytest.raises(Exception):
+        from pydantic import ValidationError
+        with pytest.raises(ValidationError):
             LocatorCandidate(strategy=LocatorStrategy.CSS, value="x", confidence=1.5)
 
 

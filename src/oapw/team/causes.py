@@ -146,8 +146,8 @@ async def rank(sig: dict[str, Any], commits: list[dict[str, Any]], top: int = 3)
 
 async def for_item(item_id: str, days: int = DAYS) -> dict[str, Any]:
     """Signals and the likely commits for a failed work item."""
-    from oapw.team.report import task_summary
     from oapw.team import board
+    from oapw.team.report import task_summary
     item = board.get_item(item_id)
     if item is None:
         raise KeyError(item_id)

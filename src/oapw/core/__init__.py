@@ -1,4 +1,4 @@
-from oapw.core.browser import BrowserManager, managed_browser, get_page_signature, page_signature
+from oapw.core.browser import BrowserManager, get_page_signature, managed_browser, page_signature
 from oapw.core.config import OapwConfig, get_config, reset_config
 from oapw.core.ollama_client import OllamaClient, OllamaError, get_ollama_client
 

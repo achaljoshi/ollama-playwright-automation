@@ -18,6 +18,7 @@ from oapw.core.ollama_client import OllamaClient, get_ollama_client
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
+
     from oapw.knowledge.rag import RAGRetriever
 
 from pydantic import BaseModel
@@ -32,14 +33,14 @@ class Planner:
         self,
         ollama: OllamaClient | None = None,
         model: str | None = None,
-        rag: "RAGRetriever | None" = None,
+        rag: RAGRetriever | None = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()
         self._model = model or get_config().ollama_default_model
         self._rag = rag
         self._cache = get_cache()
 
-    async def plan(self, goal: str, page: "Page") -> Plan:
+    async def plan(self, goal: str, page: Page) -> Plan:
         """Convert a natural language goal into a Plan (ordered Step list)."""
         sig = await get_page_signature(page)
         cache_key = self._ollama.prompt_hash(

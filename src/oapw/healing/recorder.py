@@ -10,7 +10,6 @@ from typing import Any
 
 from oapw.core.config import get_config
 
-
 _DDL = """
 CREATE TABLE IF NOT EXISTS healing_events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

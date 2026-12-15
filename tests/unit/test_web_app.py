@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
-
 from oapw import project as projects
 from oapw.core.config import reset_config
 from oapw.team import approvals, llm
@@ -164,6 +163,7 @@ def test_ollama_start_without_ollama_installed_says_how_to_get_it(monkeypatch):
 
 def test_login_item_is_written_and_removed(tmp_path, monkeypatch):
     import plistlib
+
     from oapw.web import system
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(system, "is_macos", lambda: True)

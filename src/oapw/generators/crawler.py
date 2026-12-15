@@ -24,8 +24,8 @@ import hashlib
 import logging
 import re
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 import oapw.prompts as prompts
 from oapw.cache.manager import get_cache
@@ -54,9 +54,7 @@ def _url_to_test_name(url: str) -> str:
 
 
 def _same_origin(base: str, link: str) -> bool:
-    b = urlparse(base)
-    l = urlparse(link)
-    return b.netloc == l.netloc
+    return urlparse(base).netloc == urlparse(link).netloc
 
 
 class SmokeTestCrawler:
@@ -72,7 +70,7 @@ class SmokeTestCrawler:
 
     def __init__(
         self,
-        ollama: "OllamaClient | None" = None,
+        ollama: OllamaClient | None = None,
         model: str | None = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()

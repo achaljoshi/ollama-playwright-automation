@@ -73,7 +73,10 @@ class Responsive(QaAgent):
                     await ctx.policy.install(context)
                     page = await context.new_page()
                     errors: list[str] = []
-                    page.on("pageerror", lambda e, errs=errors: errs.append(str(e)[:200]))
+
+                    def on_error(exc: Exception, errs: list[str] = errors) -> None:
+                        errs.append(str(exc)[:200])
+                    page.on("pageerror", on_error)
                     ctx.browser_context, ctx.page = context, page
                     await sign_in_if_possible(ctx)
                     for label, url in page_urls(ctx):

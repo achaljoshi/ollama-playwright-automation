@@ -49,7 +49,7 @@ def _docs(where: dict | None) -> list[dict[str, Any]]:
         ids = got.get("ids") or []
         if not ids:
             break
-        out += [{"id": i, "text": d or "", "metadata": m or {}} for i, d, m in zip(ids, got["documents"], got["metadatas"])]
+        out += [{"id": i, "text": d or "", "metadata": m or {}} for i, d, m in zip(ids, got["documents"], got["metadatas"], strict=False)]
         offset += len(ids)
     return out
 
@@ -153,7 +153,7 @@ async def import_bundle(data: bytes, slug: str, log=print) -> str:
         batch: list[dict[str, Any]] = []
         for line in lines:
             doc = json.loads(line)
-            meta = {k: v for k, v in (doc.get("metadata") or {}).items() if isinstance(v, (str, int, float, bool))}
+            meta = {k: v for k, v in (doc.get("metadata") or {}).items() if isinstance(v, str | int | float | bool)}
             batch.append({"id": doc["id"], "text": doc["text"], "metadata": meta})
             if len(batch) >= 32:
                 await store.add_batch(batch)

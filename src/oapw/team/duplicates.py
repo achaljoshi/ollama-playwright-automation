@@ -36,7 +36,7 @@ def keywords(text: str, limit: int = 6) -> list[str]:
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
     na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(y * y for y in b))
     return dot / (na * nb) if na and nb else 0.0
 
@@ -100,7 +100,7 @@ def _adf_text(node: Any) -> str:
     return ""
 
 
-async def find(ctx: "AgentContext", summary: str, detail: str) -> list[dict[str, Any]]:
+async def find(ctx: AgentContext, summary: str, detail: str) -> list[dict[str, Any]]:
     """Likely duplicates of a bug draft, best first (only those at or above SHOW_SCORE)."""
     from oapw.project import current
     project = current()

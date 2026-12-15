@@ -54,7 +54,7 @@ def extract_text(name: str, data: bytes, ext: str | None = None) -> str:
         if ext == ".pptx":
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 slides = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
-                                key=lambda n: int(re.search(r"(\d+)", n).group(1)))
+                                key=lambda n: int(re.sub(r"\D", "", n) or 0))
                 return "\n\n".join(f"[slide {i}]\n{_xml_text(z.read(s), 'a:p')}" for i, s in enumerate(slides, 1))
         if ext == ".xlsx":
             with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -126,7 +126,7 @@ async def ingest_document(source: str, name: str, data: bytes, metadata: dict[st
         meta = {"source": source, "title": f"{title} ({i}/{len(chunks)})" if len(chunks) > 1 else title,
                 "doc_key": key, "file_name": name, "chunk": i, "chunks": len(chunks)}
         meta.update({k: v for k, v in (metadata or {}).items()
-                     if k != "title" and isinstance(v, (str, int, float, bool))})
+                     if k != "title" and isinstance(v, str | int | float | bool)})
         docs.append({"id": f"{source}:{key}:{i}", "text": f"# {title}\n\n{chunk}", "metadata": meta})
     for start in range(0, len(docs), 20):
         await store.add_batch(docs[start:start + 20])

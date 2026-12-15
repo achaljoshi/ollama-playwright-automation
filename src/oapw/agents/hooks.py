@@ -27,15 +27,13 @@ Usage::
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Awaitable, Callable
 from enum import Enum
-from typing import Awaitable, Callable
 
 from pydantic import BaseModel, Field
 
 # Direct import (no TYPE_CHECKING guard) so Pydantic can resolve forward refs.
 from oapw.agents.models import Plan, Step, StepResult  # noqa: F401
-
 
 # ── Events ────────────────────────────────────────────────────────────────────
 

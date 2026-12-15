@@ -7,13 +7,12 @@ import platform
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from rich import box
 
 from oapw import __version__
 
@@ -48,7 +47,7 @@ app.command("tick")(team_tick)   # `qa-team tick`: due schedules + story watcher
 
 @app.callback()
 def _select_project(
-    project: Optional[str] = typer.Option(
+    project: str | None = typer.Option(
         None, "--project", "-p", envvar="OAPW_PROJECT",
         help="Project to work on (default: the active one, see `qa-team project list`)",
     ),
@@ -221,13 +220,13 @@ def _print_cache_stats(stats: dict) -> None:
 
 @kb_app.command("sync")
 def kb_sync(
-    jira: Optional[str] = typer.Option(None, "--jira", help="JQL query, e.g. 'project = PROJ AND issuetype = Story'"),
-    confluence: Optional[str] = typer.Option(None, "--confluence", help="CQL query, e.g. 'label = qa AND space = ENG'"),
-    repo: Optional[list[str]] = typer.Option(None, "--repo", help="Git repo URL (repeatable). e.g. --repo https://bitbucket.org/ws/backend --repo https://bitbucket.org/ws/frontend"),
+    jira: str | None = typer.Option(None, "--jira", help="JQL query, e.g. 'project = PROJ AND issuetype = Story'"),
+    confluence: str | None = typer.Option(None, "--confluence", help="CQL query, e.g. 'label = qa AND space = ENG'"),
+    repo: list[str] | None = typer.Option(None, "--repo", help="Git repo URL (repeatable). e.g. --repo https://bitbucket.org/ws/backend --repo https://bitbucket.org/ws/frontend"),
     all_repos: bool = typer.Option(False, "--all-repos", help="Sync all repos defined as BITBUCKET_REPO_1..N in .env"),
-    component: Optional[str] = typer.Option(None, "--component", help="Jira component name for Confluence weighting"),
-    branch: Optional[str] = typer.Option(None, "--branch", help="Git branch for --repo syncs (default: BITBUCKET_BRANCH from .env, else 'main')"),
-    username: Optional[str] = typer.Option(None, "--username", help="Bitbucket username (uses keyring credential)"),
+    component: str | None = typer.Option(None, "--component", help="Jira component name for Confluence weighting"),
+    branch: str | None = typer.Option(None, "--branch", help="Git branch for --repo syncs (default: BITBUCKET_BRANCH from .env, else 'main')"),
+    username: str | None = typer.Option(None, "--username", help="Bitbucket username (uses keyring credential)"),
     max_results: int = typer.Option(0, "--max", help="Max items per Jira/Confluence source (0 = no limit, fetch all)"),
 ) -> None:
     """Sync Jira tickets, Confluence pages, and/or code repos into the knowledge base."""
@@ -297,12 +296,12 @@ async def _kb_sync(
         try:
             from oapw.enterprise.confluence_ingest import ConfluenceIngestor
             console.print(f"[bold]Ingesting Confluence:[/] {conf_cql}")
-            result = await ConfluenceIngestor().ingest_query(
+            conf_result = await ConfluenceIngestor().ingest_query(
                 conf_cql, max_results=max_results, component=component
             )
             console.print(
-                f"  [green]✓[/] {result.added}/{result.total} pages ingested"
-                + (f" ({result.errors} errors)" if result.errors else "")
+                f"  [green]✓[/] {conf_result.added}/{conf_result.total} pages ingested"
+                + (f" ({conf_result.errors} errors)" if conf_result.errors else "")
             )
         except Exception as exc:
             console.print(f"[red]Confluence ingest failed:[/] {exc}")
@@ -334,8 +333,9 @@ async def _kb_sync(
 def kb_stats() -> None:
     """Show knowledge base document counts."""
     try:
-        from oapw.knowledge.vector_store import get_knowledge_store
         from collections import defaultdict
+
+        from oapw.knowledge.vector_store import get_knowledge_store
 
         store = get_knowledge_store()
         col = store._get_collection()
@@ -457,7 +457,7 @@ def kb_coverage() -> None:
 @auth_app.command("bitbucket")
 def auth_bitbucket(
     username: str = typer.Option(..., "--username", "-u", help="Bitbucket username"),
-    token: Optional[str] = typer.Option(None, "--token", "-t", help="API token (prompted if omitted). Create at: Bitbucket → Personal Settings → API tokens"),
+    token: str | None = typer.Option(None, "--token", "-t", help="API token (prompted if omitted). Create at: Bitbucket → Personal Settings → API tokens"),
 ) -> None:
     """Store your Bitbucket API token in the OS keyring.
 
@@ -481,7 +481,7 @@ def auth_bitbucket(
 @auth_app.command("atlassian")
 def auth_atlassian(
     email: str = typer.Option(..., "--email", "-e", help="Atlassian account email"),
-    token: Optional[str] = typer.Option(None, "--token", "-t", help="API token (prompted if omitted)"),
+    token: str | None = typer.Option(None, "--token", "-t", help="API token (prompted if omitted)"),
 ) -> None:
     """Store your Atlassian API token in the OS keyring."""
     if not token:
@@ -496,8 +496,8 @@ def auth_atlassian(
 @generate_app.command("from-jira")
 def generate_from_jira(
     ticket: str = typer.Argument(..., help="Jira ticket key, e.g. AUTH-42"),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output directory for the generated test file"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override Ollama model"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output directory for the generated test file"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Override Ollama model"),
     no_kb: bool = typer.Option(False, "--no-kb", help="Skip knowledge base context retrieval"),
     mutate: int = typer.Option(0, "--mutate", help="Also generate N edge-case mutations (0 = disabled)"),
 ) -> None:
@@ -507,8 +507,8 @@ def generate_from_jira(
 
 async def _generate_from_jira(
     ticket_key: str,
-    out_dir: Optional[Path],
-    model: Optional[str],
+    out_dir: Path | None,
+    model: str | None,
     use_kb: bool,
     mutate: int,
 ) -> None:
@@ -542,9 +542,9 @@ async def _generate_from_jira(
 @generate_app.command("from-story")
 def generate_from_story(
     story: str = typer.Argument(..., help="User story text, e.g. 'As a user I want to reset my password'"),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output directory"),
-    feature: Optional[str] = typer.Option(None, "--feature", "-f", help="Short feature name for the filename"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override Ollama model"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output directory"),
+    feature: str | None = typer.Option(None, "--feature", "-f", help="Short feature name for the filename"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Override Ollama model"),
     no_kb: bool = typer.Option(False, "--no-kb", help="Skip knowledge base context retrieval"),
 ) -> None:
     """Generate a pytest test file from a plain-text user story."""
@@ -553,9 +553,9 @@ def generate_from_story(
 
 async def _generate_from_story(
     story: str,
-    out_dir: Optional[Path],
+    out_dir: Path | None,
     feature_name: str,
-    model: Optional[str],
+    model: str | None,
     use_kb: bool,
 ) -> None:
     from oapw.generators.from_user_story import UserStoryGenerator
@@ -574,9 +574,9 @@ async def _generate_from_story(
 @generate_app.command("smoke")
 def generate_smoke(
     url: str = typer.Argument(..., help="Base URL to crawl, e.g. http://localhost:3000"),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output directory"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output directory"),
     max_pages: int = typer.Option(10, "--max-pages", help="Maximum pages to crawl"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override Ollama model"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Override Ollama model"),
 ) -> None:
     """Crawl a live URL and generate smoke tests for discovered pages."""
     asyncio.run(_generate_smoke(url, out, max_pages, model))
@@ -584,9 +584,9 @@ def generate_smoke(
 
 async def _generate_smoke(
     url: str,
-    out_dir: Optional[Path],
+    out_dir: Path | None,
     max_pages: int,
-    model: Optional[str],
+    model: str | None,
 ) -> None:
     from oapw.generators.crawler import SmokeTestCrawler
     crawler = SmokeTestCrawler(model=model)
@@ -645,9 +645,9 @@ def _apply_env(env_name: str, service: str = "") -> tuple[str, dict[str, str]]:
 @run_app.command("goal")
 def run_goal(
     goal: str = typer.Argument(..., help="Natural language goal to achieve in the browser"),
-    url: Optional[str] = typer.Option(None, "--url", "-u", help="Starting URL (full URL, or the name of one of the environment's services, e.g. web, admin)"),
-    env: Optional[str] = typer.Option(None, "--env", "-e", help="Target environment: dev | qa | rc | stg (production is not a target)"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Ollama model override"),
+    url: str | None = typer.Option(None, "--url", "-u", help="Starting URL (full URL, or the name of one of the environment's services, e.g. web, admin)"),
+    env: str | None = typer.Option(None, "--env", "-e", help="Target environment: dev | qa | rc | stg (production is not a target)"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Ollama model override"),
     mode: str = typer.Option("step", "--mode", help="Execution mode: 'step' (default, action-by-action) or 'script' (Webwright-style, generates reusable .py)"),
     max_steps: int = typer.Option(50, "--max-steps", help="Hard cap on total steps (step mode only)"),
     max_retries: int = typer.Option(2, "--max-retries", help="Retries per failed step (step mode only)"),
@@ -655,7 +655,7 @@ def run_goal(
     headless: bool = typer.Option(True, "--headless/--no-headless", help="Run browser headlessly"),
     report: bool = typer.Option(False, "--report", help="Generate an HTML + JSON report in .oapw/reports/"),
     junit: bool = typer.Option(False, "--junit", help="Also write a JUnit XML file alongside the HTML report"),
-    save_as: Optional[Path] = typer.Option(None, "--save-as", help="Save the generated script to this path (script mode only)"),
+    save_as: Path | None = typer.Option(None, "--save-as", help="Save the generated script to this path (script mode only)"),
 ) -> None:
     """Run an AI agent to achieve a natural-language GOAL in a live browser.
 
@@ -708,7 +708,7 @@ async def _run_goal(
     goal: str,
     url: str,
     env: str,
-    model: Optional[str],
+    model: str | None,
     mode: str,
     max_steps: int,
     max_retries: int,
@@ -716,9 +716,8 @@ async def _run_goal(
     headless: bool,
     report: bool,
     junit: bool,
-    save_as: Optional[Path],
+    save_as: Path | None,
 ) -> None:
-    from oapw.core.browser import managed_browser
 
     console.print(f"[bold]Goal:[/] {goal}")
     console.print(f"[bold]URL :[/] {url}  [dim][mode: {mode}][/]\n")
@@ -737,7 +736,7 @@ async def _run_goal_step(
     goal: str,
     url: str,
     env: str,
-    model: Optional[str],
+    model: str | None,
     max_steps: int,
     max_retries: int,
     interactive: bool,
@@ -747,6 +746,7 @@ async def _run_goal_step(
     wall_start: float,
 ) -> None:
     import time as _time
+
     from oapw.agents.hooks import ConsoleHook, HookEvent, HookRegistry
     from oapw.agents.runner import AgentRunner
     from oapw.core.browser import managed_browser
@@ -814,16 +814,17 @@ async def _run_goal_script(
     goal: str,
     url: str,
     env: str,
-    model: Optional[str],
+    model: str | None,
     headless: bool,
     report: bool,
     junit: bool,
-    save_as: Optional[Path],
+    save_as: Path | None,
     wall_start: float,
 ) -> None:
     import time as _time
-    from oapw.agents.script_planner import ScriptPlanner
+
     from oapw.agents.script_executor import ScriptExecutor
+    from oapw.agents.script_planner import ScriptPlanner
     from oapw.core.browser import managed_browser
 
     def _get_rag_safe():
@@ -882,9 +883,9 @@ async def _run_goal_script(
 @app.command("qa")
 def qa_run(
     goal: str = typer.Argument(..., help="Natural language QA goal"),
-    env: Optional[str] = typer.Option(None, "--env", "-e", help="Target environment: dev | qa | rc | stg (production is not a target)"),
-    service: Optional[str] = typer.Option(None, "--service", "-s", help="Service to test: the name of one of the environment's services (default: the main web app)"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Ollama model override"),
+    env: str | None = typer.Option(None, "--env", "-e", help="Target environment: dev | qa | rc | stg (production is not a target)"),
+    service: str | None = typer.Option(None, "--service", "-s", help="Service to test: the name of one of the environment's services (default: the main web app)"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Ollama model override"),
     top_k: int = typer.Option(20, "--top-k", help="Max tests to select"),
     no_investigate: bool = typer.Option(False, "--no-investigate", help="Skip investigation step"),
     no_report: bool = typer.Option(False, "--no-report", help="Suppress console report"),
@@ -906,7 +907,7 @@ def qa_run(
         console.print(f"  [bold]Environment:[/] {env.upper()}  →  {base_url}")
         if len(all_urls) > 1:
             console.print(
-                f"  [dim]Other services: "
+                "  [dim]Other services: "
                 + "  ".join(f"{k}={v}" for k, v in list(all_urls.items()) if k != (svc + "_web").replace("-", "_"))[:120]
                 + "[/]"
             )
@@ -924,7 +925,7 @@ def qa_run(
 
 async def _qa_run(
     goal: str,
-    model: Optional[str],
+    model: str | None,
     top_k: int,
     investigate: bool,
     print_report: bool,

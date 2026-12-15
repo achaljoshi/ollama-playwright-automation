@@ -73,7 +73,18 @@ def aom_snapshot_to_text(snapshot: dict[str, Any] | None, max_lines: int = 120) 
     return "\n".join(lines[:max_lines])
 
 
-async def get_aom_context(page: "Page", max_lines: int = 120) -> str:
-    """Extract the AOM from a live page and return as compact text."""
-    snapshot = await page.accessibility.snapshot()
-    return aom_snapshot_to_text(snapshot, max_lines=max_lines)
+async def get_aom_context(page: Page, max_lines: int = 120) -> str:
+    """Extract the AOM from a live page and return as compact text.
+
+    Playwright 1.57+ removed ``page.accessibility``; its ARIA snapshot (an indented YAML outline of
+    roles and names) carries the same information and is used instead.
+    """
+    legacy = getattr(page, "accessibility", None)
+    if legacy is not None:
+        return aom_snapshot_to_text(await legacy.snapshot(), max_lines=max_lines)
+    try:
+        outline = await page.locator("body").aria_snapshot(timeout=5000)
+    except Exception:
+        return "(no accessibility tree available)"
+    lines = [line for line in outline.splitlines() if line.strip()]
+    return "\n".join(lines[:max_lines]) or "(no accessibility tree available)"

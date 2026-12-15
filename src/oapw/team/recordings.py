@@ -45,7 +45,7 @@ def context_options(evidence_dir: Path) -> dict[str, Any]:
     return {"record_video_dir": str(evidence_dir / "video"), "record_video_size": VIDEO_SIZE}
 
 
-async def start(context: "BrowserContext") -> bool:
+async def start(context: BrowserContext) -> bool:
     if mode("trace") == "off":
         return False
     try:
@@ -55,7 +55,7 @@ async def start(context: "BrowserContext") -> bool:
         return False
 
 
-async def stop(context: "BrowserContext", evidence_dir: Path, started: bool) -> None:
+async def stop(context: BrowserContext, evidence_dir: Path, started: bool) -> None:
     if not started:
         return
     try:

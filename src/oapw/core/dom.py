@@ -94,7 +94,7 @@ _EXTRACT_INTERACTIVE_JS = """
 """
 
 
-async def extract_interactive_elements(page: "Page") -> list[dict]:
+async def extract_interactive_elements(page: Page) -> list[dict]:
     """Return a list of interactive element descriptors from the live page."""
     raw = await page.evaluate(_EXTRACT_INTERACTIVE_JS)
     return json.loads(raw)
@@ -130,13 +130,13 @@ def serialize_elements(elements: list[dict], max_elements: int = 80) -> str:
     return "\n".join(lines)
 
 
-async def get_dom_context(page: "Page", max_elements: int = 80) -> str:
+async def get_dom_context(page: Page, max_elements: int = 80) -> str:
     """One-shot: extract + serialize interactive elements from a live page."""
     elements = await extract_interactive_elements(page)
     return serialize_elements(elements, max_elements=max_elements)
 
 
-async def get_page_text(page: "Page", max_chars: int = 4000) -> str:
+async def get_page_text(page: Page, max_chars: int = 4000) -> str:
     """Extract visible text content for extraction / assertion prompts."""
     text = await page.evaluate(
         """() => {

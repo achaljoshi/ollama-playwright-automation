@@ -48,7 +48,7 @@ class FailureClassifier:
         self,
         step: Step,
         error: str,
-        page: "Page",
+        page: Page,
     ) -> FailureType:
         err_lower = error.lower()
 

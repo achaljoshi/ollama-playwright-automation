@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import time
 
+from oapw.project import current
 from oapw.team.agents import register
 from oapw.team.agents.base import AgentContext, AgentResult, QaAgent
-from oapw.project import current
 from oapw.team.agents.common import LoginError, fresh_session, secret_for, sign_in, snapshot
 
 API_HEALTH_PATHS = ("", "/health", "/healthz", "/api/health")
@@ -96,6 +96,7 @@ class Smoke(QaAgent):
                                         method="deterministic")
                     continue
                 await fresh_session(ctx)
+                assert ctx.page is not None and project is not None
                 try:
                     await sign_in(ctx.page, ctx.env, persona, password, project.login)
                     refs, _ = await snapshot(ctx, f"signed_in_{persona.name}")

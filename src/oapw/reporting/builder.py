@@ -8,7 +8,6 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
 
 from oapw.core.config import get_config
 

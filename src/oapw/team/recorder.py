@@ -80,8 +80,8 @@ def to_steps(script: str) -> tuple[list[str], list[str]]:
             elif ".to_be_checked(" in expr:
                 checks.append(f"{target} is checked")
             elif ".to_have_value(" in expr:
-                value = re.search(r"\.to_have_value\(" + _STR, expr)
-                checks.append(f'{target} contains "{value.group(1) if value else ""}"')
+                vm = re.search(r"\.to_have_value\(" + _STR, expr)
+                checks.append(f'{target} contains "{vm.group(1) if vm else ""}"')
             continue
         goto = re.search(r"\.goto\(" + _STR, expr)
         if goto:
@@ -159,7 +159,7 @@ async def record(env_name: str, role: str = "", title: str = "", log=print, canc
                 raise RuntimeError("recording cancelled")
             try:
                 await asyncio.wait_for(proc.wait(), timeout=1)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
     finally:
         state.unlink(missing_ok=True)                  # the session cookies never outlive the recording

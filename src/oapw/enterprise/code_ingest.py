@@ -24,9 +24,11 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from oapw.enterprise.code_parser import parse_file, detect_language, CodeChunk
+from oapw.enterprise.code_parser import CodeChunk, parse_file
 from oapw.enterprise.connectors.bitbucket import (
-    build_auth_url, load_credential, repo_slug,
+    build_auth_url,
+    load_credential,
+    repo_slug,
 )
 from oapw.knowledge.vector_store import KnowledgeStore, get_knowledge_store
 
@@ -106,7 +108,7 @@ class CodeIngestor:
         name: str = "",
         username: str = "",
         token_url: str = "",
-    ) -> "CodeIngestor":
+    ) -> CodeIngestor:
         """Register a repository for syncing. Returns self for chaining."""
         self._repos.append(RepoConfig(url=url, branch=branch, name=name, username=username, token_url=token_url))
         return self
@@ -253,7 +255,7 @@ class CodeIngestor:
                 ),
                 timeout=10.0,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning("Parse timeout (>10s), skipping: %s", rel_path)
             return 0, 1
         except Exception as exc:

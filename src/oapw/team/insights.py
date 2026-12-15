@@ -66,8 +66,8 @@ def metrics(days: int = 30) -> dict[str, Any]:
         "cards": {"open": sum(c.status == "open" for c in cards), "answered": len(waits),
                   "median_wait_min": round(sorted(waits)[len(waits) // 2], 1) if waits else 0},
         "suite": {"cases": len(cases), "quarantined": sum(c.quarantined for c in cases),
-                  "flaky": sorted(({"id": c.id, "title": c.title, "flaky": c.flaky} for c in cases if c.flaky),
-                                  key=lambda x: -x["flaky"])[:10]},
+                  "flaky": [{"id": c.id, "title": c.title, "flaky": c.flaky}
+                            for c in sorted((c for c in cases if c.flaky), key=lambda c: -c.flaky)][:10]},
     }
 
 

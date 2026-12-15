@@ -19,6 +19,7 @@ Usage::
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -54,7 +55,7 @@ class AccessibilityViolation:
     target_selectors: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_axe(cls, data: dict[str, Any]) -> "AccessibilityViolation":
+    def from_axe(cls, data: dict[str, Any]) -> AccessibilityViolation:
         nodes = data.get("nodes", [])
         selectors = []
         for node in nodes[:5]:  # cap at first 5 nodes
@@ -152,7 +153,7 @@ class AccessibilityChecker:
         self._axe_url = axe_url
         self._timeout_ms = timeout_ms
 
-    async def check(self, page: "Page") -> AccessibilityReport:
+    async def check(self, page: Page) -> AccessibilityReport:
         """Run an accessibility audit on *page* and return the results.
 
         The axe-core script is injected via ``page.add_script_tag``. If the
@@ -170,7 +171,7 @@ class AccessibilityChecker:
             await page.wait_for_function("typeof axe !== 'undefined'", timeout=self._timeout_ms)
 
         # Run audit
-        raw_json: str = await page.evaluate(_RUN_AXE_JS, timeout=self._timeout_ms)
+        raw_json: str = await asyncio.wait_for(page.evaluate(_RUN_AXE_JS), timeout=self._timeout_ms / 1000)
         violations_data: list[dict] = json.loads(raw_json)
 
         violations = [AccessibilityViolation.from_axe(v) for v in violations_data]

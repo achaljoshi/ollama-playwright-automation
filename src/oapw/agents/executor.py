@@ -12,16 +12,17 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from oapw.agents.locator_resolver import LocatorResolver, LocatorNotFoundError
+import oapw.prompts as prompts
+from oapw.agents.locator_resolver import LocatorResolver
 from oapw.agents.models import AssertionResult, ExtractionResult, Step, StepAction, StepResult
 from oapw.cache.manager import get_cache
 from oapw.core.config import get_config
 from oapw.core.dom import get_page_text
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
-import oapw.prompts as prompts
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
+
     from oapw.agents.execution_context import ExecutionContext
     from oapw.knowledge.rag import RAGRetriever
 
@@ -32,7 +33,7 @@ class Executor:
         ollama: OllamaClient | None = None,
         model: str | None = None,
         resolver: LocatorResolver | None = None,
-        rag: "RAGRetriever | None" = None,
+        rag: RAGRetriever | None = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()
         self._model = model or get_config().ollama_default_model
@@ -43,8 +44,8 @@ class Executor:
     async def execute_plan(
         self,
         steps: list[Step],
-        page: "Page",
-        context: "ExecutionContext | None" = None,
+        page: Page,
+        context: ExecutionContext | None = None,
     ) -> list[StepResult]:
         results: list[StepResult] = []
         for step in steps:
@@ -66,7 +67,7 @@ class Executor:
                 break  # abort on first failure
         return results
 
-    async def execute_step(self, step: Step, page: "Page") -> StepResult:
+    async def execute_step(self, step: Step, page: Page) -> StepResult:
         start = time.monotonic()
         try:
             extracted = await self._dispatch(step, page)
@@ -90,7 +91,7 @@ class Executor:
                 screenshot=screenshot,
             )
 
-    async def _dispatch(self, step: Step, page: "Page") -> Any:
+    async def _dispatch(self, step: Step, page: Page) -> Any:
         cfg = get_config()
         timeout = cfg.browser_timeout
 
@@ -146,14 +147,14 @@ class Executor:
                 return result
 
             case StepAction.EXTRACT:
-                result = await self._llm_extract(step.value or step.description, page)
-                return result.value
+                extracted = await self._llm_extract(step.value or step.description, page)
+                return extracted.value
 
         return None
 
     # ── LLM-powered assert / extract ──────────────────────────────────────────
 
-    async def _llm_assert(self, assertion: str, page: "Page") -> AssertionResult:
+    async def _llm_assert(self, assertion: str, page: Page) -> AssertionResult:
         kb_context = await self._fetch_kb_context(assertion)
         kb_hash = hashlib.md5(kb_context.encode()).hexdigest()[:8] if kb_context else "no_kb"
         cache_key = self._ollama.prompt_hash(
@@ -187,7 +188,7 @@ class Executor:
         self._cache.set_llm(cache_key, result.model_dump())
         return result
 
-    async def _llm_extract(self, query: str, page: "Page") -> ExtractionResult:
+    async def _llm_extract(self, query: str, page: Page) -> ExtractionResult:
         cache_key = self._ollama.prompt_hash(
             f"extract:{query}:{page.url}", self._model, 0.0
         )
@@ -220,7 +221,7 @@ class Executor:
         except Exception:
             return ""
 
-    async def _take_screenshot(self, page: "Page", name: str) -> Path | None:
+    async def _take_screenshot(self, page: Page, name: str) -> Path | None:
         try:
             cfg = get_config()
             cfg.ensure_dirs()
@@ -231,7 +232,7 @@ class Executor:
             return None
 
 
-async def _short_dom(page: "Page", max_elements: int = 40) -> str:
+async def _short_dom(page: Page, max_elements: int = 40) -> str:
     from oapw.core.dom import get_dom_context
     return await get_dom_context(page, max_elements=max_elements)
 

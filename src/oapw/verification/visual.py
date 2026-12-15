@@ -34,10 +34,8 @@ Usage::
 
 from __future__ import annotations
 
-import hashlib
-import io
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -107,7 +105,7 @@ class VisualChecker:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    async def capture_baseline(self, page: "Page", name: str) -> Path:
+    async def capture_baseline(self, page: Page, name: str) -> Path:
         """Capture and save a baseline screenshot for *name*.
 
         Returns the path to the saved baseline.
@@ -118,7 +116,7 @@ class VisualChecker:
 
     async def compare(
         self,
-        page: "Page",
+        page: Page,
         name: str,
         threshold: float | None = None,
     ) -> VisualDiff:
@@ -177,7 +175,7 @@ class VisualChecker:
         safe_name = name.replace("/", "_").replace(" ", "_")
         return self._baselines_dir / f"{safe_name}.png"
 
-    async def _capture_current(self, page: "Page", name: str) -> Path:
+    async def _capture_current(self, page: Page, name: str) -> Path:
         safe_name = name.replace("/", "_").replace(" ", "_")
         path = self._baselines_dir / f"{safe_name}_current.png"
         await page.screenshot(path=str(path), full_page=self._full_page)
@@ -198,7 +196,7 @@ class VisualChecker:
                 "Focus on layout changes, missing/added elements, color changes."
             )
             # Use a simple generate call with images
-            response = await client.generate_with_images(
+            response = await client.generate(
                 prompt=prompt,
                 images=[b64_baseline, b64_current],
                 model=self._llm_model,
@@ -218,15 +216,15 @@ def _compute_diff(
 ) -> tuple[float, Path | None]:
     """Compute pixel-level diff. Returns (diff_ratio, diff_image_path | None)."""
     try:
-        from PIL import Image, ImageChops, ImageFilter
         import numpy as np
+        from PIL import Image
 
         img_a = Image.open(baseline).convert("RGB")
         img_b = Image.open(current).convert("RGB")
 
         # Resize current to match baseline if dimensions differ
         if img_a.size != img_b.size:
-            img_b = img_b.resize(img_a.size, Image.LANCZOS)
+            img_b = img_b.resize(img_a.size, Image.Resampling.LANCZOS)
 
         arr_a = np.array(img_a, dtype=np.int32)
         arr_b = np.array(img_b, dtype=np.int32)

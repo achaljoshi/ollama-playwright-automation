@@ -7,31 +7,27 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from oapw.cache.manager import CacheManager
+from oapw.qa_agent.goal_parser import GoalParser
+from oapw.qa_agent.investigator import Investigator
+from oapw.qa_agent.judgment import JudgmentEngine
+from oapw.qa_agent.memory import QaMemory
 from oapw.qa_agent.models import (
     Investigation,
     Judgment,
     JudgmentClassification,
-    KnownIssue,
     QaGoal,
     QaRunResult,
     SuggestedAction,
-    TestCandidate,
     TestRunResult,
     TestScope,
 )
-from oapw.qa_agent.goal_parser import GoalParser
-from oapw.qa_agent.memory import QaMemory
-from oapw.qa_agent.test_selector import TestSelector
-from oapw.qa_agent.judgment import JudgmentEngine
-from oapw.qa_agent.investigator import Investigator
-from oapw.qa_agent.reporter.console import ConsoleReporter
 from oapw.qa_agent.orchestrator import QaOrchestrator
-
+from oapw.qa_agent.reporter.console import ConsoleReporter
+from oapw.qa_agent.test_selector import TestSelector
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -41,7 +37,6 @@ def _make_cache() -> CacheManager:
 
 
 def _make_ollama(return_value: dict | None = None) -> MagicMock:
-    import json
     ollama = MagicMock()
     ollama.prompt_hash = MagicMock(return_value="test_hash")
     ollama.generate_structured = AsyncMock(return_value=MagicMock(**return_value or {}))
@@ -573,6 +568,6 @@ class TestQaOrchestrator:
             judgment=_judgment(JudgmentClassification.REAL_BUG),
         )
         orch._investigate_bugs = False
-        result = await orch.run("goal")
+        await orch.run("goal")
         # investigator.investigate should NOT have been called
         orch._investigator.investigate.assert_not_awaited()

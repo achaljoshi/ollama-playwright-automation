@@ -15,7 +15,6 @@ import inspect
 import pathlib
 import tempfile
 
-
 # ── AccessibilityChecker ──────────────────────────────────────────────────────
 
 class TestAccessibilityChecker:

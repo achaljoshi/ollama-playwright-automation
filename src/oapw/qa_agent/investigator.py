@@ -25,15 +25,15 @@ Usage::
 from __future__ import annotations
 
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
 
 import oapw.prompts as prompts
 from oapw.cache.manager import get_cache
 from oapw.core.config import get_config
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
 from oapw.qa_agent.models import Investigation, Judgment
-
-from pydantic import BaseModel
 
 if TYPE_CHECKING:
     pass
@@ -64,8 +64,8 @@ class Investigator:
         self,
         ollama: OllamaClient | None = None,
         model: str | None = None,
-        atlassian: object | None = None,
-        memory: object | None = None,
+        atlassian: Any = None,
+        memory: Any = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()
         self._model = model or get_config().ollama_default_model
@@ -197,7 +197,7 @@ def _recent_commits(n: int = 5) -> list[str]:
     """Return up to *n* recent git log lines from the current repo (best-effort)."""
     try:
         result = subprocess.run(
-            ["git", "log", f"--oneline", f"-{n}"],
+            ["git", "log", "--oneline", f"-{n}"],
             capture_output=True,
             text=True,
             timeout=5,

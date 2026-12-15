@@ -111,10 +111,10 @@ class Policy:
         if not decision.allowed:
             raise PolicyViolation(decision.reason)
 
-    async def install(self, context: "BrowserContext") -> None:
+    async def install(self, context: BrowserContext) -> None:
         """Route every request of a browser context through the policy."""
 
-        async def _handler(route: "Route") -> None:
+        async def _handler(route: Route) -> None:
             request = route.request
             if self.enforce(request.method, request.url).allowed:
                 await route.continue_()

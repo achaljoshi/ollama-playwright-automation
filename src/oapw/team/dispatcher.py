@@ -138,7 +138,7 @@ def _runnable(report: DispatchReport) -> list[WorkItem]:
 
 # ── Running one item ──────────────────────────────────────────────────────────
 
-async def _run_item(item: WorkItem, browser: "BrowserManager | None", report: DispatchReport) -> None:
+async def _run_item(item: WorkItem, browser: BrowserManager | None, report: DispatchReport) -> None:
     if not board.claim(item.id, ACTOR):
         return
     item = board.get_item(item.id)  # type: ignore[assignment]
@@ -182,7 +182,7 @@ async def _run_item(item: WorkItem, browser: "BrowserManager | None", report: Di
                 page.on("requestfailed", lambda r: evidence.console(f"request failed: {r.method} {r.url}"))
                 ctx.browser_context, ctx.page = context, page
             result: AgentResult = await asyncio.wait_for(agent.run(ctx), timeout=cfg.budget_s)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         _retry_or_end(item, cfg.max_attempts, "blocked", f"budget of {cfg.budget_s}s exceeded")
         return
     except PolicyViolation as exc:
@@ -354,7 +354,7 @@ async def dispatch_once(drain: bool = True, headless: bool = True) -> DispatchRe
                     from oapw.core.browser import managed_browser
                     browser = await stack.enter_async_context(managed_browser(headless=headless))
 
-                async def _guarded(it: WorkItem) -> None:
+                async def _guarded(it: WorkItem, browser: BrowserManager | None = browser) -> None:
                     async with limit:
                         await _run_item(it, browser, report)
 

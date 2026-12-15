@@ -5,22 +5,22 @@ ChromaDB is mocked so these run without it installed.
 
 from __future__ import annotations
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from oapw.knowledge.embeddings import EmbeddingService, _EMBED_MODEL
+import pytest
+from oapw.knowledge.embeddings import _EMBED_MODEL, EmbeddingService
 from oapw.knowledge.rag import KnowledgeSnippet, RAGRetriever
 from oapw.knowledge.vector_store import SearchResult
-
 
 # ── EmbeddingService ──────────────────────────────────────────────────────────
 
 class TestEmbeddingService:
     def _make_svc(self, vector=None):
         """Return an EmbeddingService with a mocked Ollama client and a fresh cache."""
-        from oapw.cache.manager import CacheManager
-        from pathlib import Path
         import tempfile
+        from pathlib import Path
+
+        from oapw.cache.manager import CacheManager
         tmp = Path(tempfile.mkdtemp())
         cache = CacheManager(data_dir=tmp)
         ollama = MagicMock()
@@ -78,9 +78,9 @@ class TestSearchResult:
 
 def _make_mock_store(search_results=None):
     """Return a KnowledgeStore whose ChromaDB is replaced by mocks."""
+    from unittest.mock import AsyncMock, MagicMock
+
     from oapw.knowledge.vector_store import KnowledgeStore
-    from oapw.knowledge.embeddings import EmbeddingService
-    from unittest.mock import MagicMock, AsyncMock
 
     embed_svc = MagicMock()
     embed_svc.embed = AsyncMock(return_value=[0.1, 0.2, 0.3])
@@ -156,7 +156,7 @@ class TestKnowledgeStore:
 
 class TestRAGRetriever:
     def _make_retriever(self, snippets=None):
-        from oapw.knowledge.vector_store import KnowledgeStore, SearchResult
+        from oapw.knowledge.vector_store import KnowledgeStore
         store = MagicMock(spec=KnowledgeStore)
         store.search = AsyncMock(return_value=snippets or [])
         return RAGRetriever(store=store)

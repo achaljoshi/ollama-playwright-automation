@@ -7,13 +7,11 @@ import asyncio
 import datetime as dt
 import json
 import subprocess
-from pathlib import Path
 
 import pytest
-
 from oapw import project as projects
 from oapw.core.config import reset_config
-from oapw.team import approvals, appliers, board, dispatcher, llm, suite
+from oapw.team import appliers, approvals, board, dispatcher, llm, suite
 from oapw.team.agents.base import AgentContext
 from oapw.team.config import agent_config
 from oapw.team.envs import load_env

@@ -1,6 +1,6 @@
 """Tests for text variant generation in RoleTextStrategy (no browser needed)."""
 
-from oapw.healing.strategies import _text_variants, RoleTextStrategy
+from oapw.healing.strategies import _text_variants
 
 
 class TestTextVariants:

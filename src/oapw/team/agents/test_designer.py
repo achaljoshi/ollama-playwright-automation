@@ -41,7 +41,7 @@ class TestDesigner(QaAgent):
         roles = sorted({p.role or p.name for p in project.personas_for(ctx.env.name)}) if project else []
         role_lines = []
         for r in (project.roles if project else []):
-            has_user = project.persona_for(ctx.env.name, r.name) is not None
+            has_user = project is not None and project.persona_for(ctx.env.name, r.name) is not None
             line = f"- {r.name}" + (f": {r.description}" if r.description else "")
             if r.can_access:
                 line += f" | can reach: {', '.join(r.can_access[:12])}"

@@ -79,7 +79,7 @@ def browse(source: str = "", contains: str = "", offset: int = 0, limit: int = 2
     got = col.get(**kwargs)
     docs = [{"id": i, "title": (m or {}).get("title", i), "source": (m or {}).get("source", "?"),
              "meta": {k: v for k, v in (m or {}).items() if k in _SHOWN_META}, "preview": (d or "")[:280]}
-            for i, m, d in zip(got["ids"], got["metadatas"], got["documents"])]
+            for i, m, d in zip(got["ids"], got["metadatas"], got["documents"], strict=False)]
     return {"docs": docs, "offset": offset, "limit": limit, "more": len(docs) == limit}
 
 

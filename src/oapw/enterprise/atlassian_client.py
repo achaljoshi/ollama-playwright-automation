@@ -295,7 +295,7 @@ class AtlassianClient:
             params={"expand": _CONF_EXPAND},
         )
         body = _html_to_text(
-            (data.get("body", {}).get("storage", {}).get("value") or "")
+            data.get("body", {}).get("storage", {}).get("value") or ""
         )
         history = data.get("history", {}).get("lastUpdated", {})
         return ConfluencePage(
@@ -327,7 +327,7 @@ class AtlassianClient:
         pages: list[ConfluencePage] = []
         for item in data.get("results", []):
             body = _html_to_text(
-                (item.get("body", {}).get("storage", {}).get("value") or "")
+                item.get("body", {}).get("storage", {}).get("value") or ""
             )
             history = item.get("history", {}).get("lastUpdated", {})
             pages.append(ConfluencePage(

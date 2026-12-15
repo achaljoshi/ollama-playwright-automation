@@ -169,7 +169,7 @@ class Access(QaAgent):
 
             if discover:
                 base_host = urlparse(ctx.env.web_url).hostname
-                links = []
+                links: list[tuple[str, str]] = []
                 for n in nav:
                     href = n["href"]
                     if not href or href.startswith(("#", "javascript:", "mailto:")):

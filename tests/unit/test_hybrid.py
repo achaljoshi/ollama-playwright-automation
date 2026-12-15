@@ -6,14 +6,13 @@ All Playwright internals are mocked so tests run without a browser.
 from __future__ import annotations
 
 import json
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-
-from oapw.hybrid.api_client import ApiClient, _cache_key, _CachedApiResponse
-from oapw.cache.manager import CacheManager
-from pathlib import Path
 import tempfile
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+from oapw.cache.manager import CacheManager
+from oapw.hybrid.api_client import ApiClient, _cache_key
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -204,8 +203,8 @@ class TestCacheKey:
 
 class TestHybridContext:
     def _make_hybrid(self, login_response=None):
-        from oapw.hybrid.context import HybridContext
         from oapw.core.ai_page import AiPage
+        from oapw.hybrid.context import HybridContext
 
         tmp = Path(tempfile.mkdtemp())
         cache = CacheManager(data_dir=tmp)

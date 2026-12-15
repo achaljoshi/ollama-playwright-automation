@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Type, TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -56,7 +56,9 @@ class OllamaClient:
         json_mode: bool = False,
         keep_alive: str | None = None,
         num_ctx: int | None = None,
+        images: list[str] | None = None,
     ) -> str:
+        """``images``: base64-encoded images, for vision models."""
         cfg = get_config()
         options: dict[str, Any] = {"temperature": temperature}
         if num_ctx:
@@ -73,6 +75,8 @@ class OllamaClient:
             payload["format"] = "json"
         if keep_alive is not None:
             payload["keep_alive"] = keep_alive
+        if images:
+            payload["images"] = images
 
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             r = await client.post(f"{self._base_url}/api/generate", json=payload)
@@ -83,7 +87,7 @@ class OllamaClient:
     async def generate_structured(
         self,
         prompt: str,
-        schema: Type[T],
+        schema: type[T],
         model: str | None = None,
         system: str | None = None,
         temperature: float = 0.1,

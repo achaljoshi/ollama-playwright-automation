@@ -6,8 +6,8 @@ import hashlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from oapw.core.ollama_client import OllamaClient
     from oapw.cache.manager import CacheManager
+    from oapw.core.ollama_client import OllamaClient
 
 _EMBED_MODEL = "nomic-embed-text"
 
@@ -17,19 +17,19 @@ class EmbeddingService:
 
     def __init__(
         self,
-        ollama: "OllamaClient | None" = None,
-        cache: "CacheManager | None" = None,
+        ollama: OllamaClient | None = None,
+        cache: CacheManager | None = None,
     ) -> None:
         self._ollama = ollama
         self._cache = cache
 
-    def _get_ollama(self) -> "OllamaClient":
+    def _get_ollama(self) -> OllamaClient:
         if self._ollama is None:
             from oapw.core.ollama_client import get_ollama_client
             self._ollama = get_ollama_client()
         return self._ollama
 
-    def _get_cache(self) -> "CacheManager":
+    def _get_cache(self) -> CacheManager:
         if self._cache is None:
             from oapw.cache.manager import get_cache
             self._cache = get_cache()

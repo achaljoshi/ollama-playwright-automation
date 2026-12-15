@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 import io
-import json
 import zipfile
 
 import pytest
-
 from oapw import project as projects
 from oapw.core.config import reset_config
 from oapw.knowledge import connectors, documents, learned
@@ -108,7 +106,7 @@ class _FakeCol:
         return {"ids": [x[0] for x in items], "documents": [x[1] for x in items], "metadatas": [x[2] for x in items]}
 
     def update(self, ids, metadatas):
-        for i, m in zip(ids, metadatas):
+        for i, m in zip(ids, metadatas, strict=False):
             self.docs[i] = (self.docs[i][0], m)
 
 

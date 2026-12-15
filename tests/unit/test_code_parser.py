@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
 from oapw.enterprise.code_parser import (
-    parse_csharp,
-    parse_typescript,
-    parse_generic,
-    parse_file,
     detect_language,
-    CodeChunk,
+    parse_csharp,
+    parse_file,
+    parse_generic,
+    parse_typescript,
 )
 
 REPO = "test-repo"

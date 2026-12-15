@@ -52,10 +52,10 @@ class AgentContext:
     evidence: EvidenceBundle
     llm: TeamLLM
     config: AgentConfig
-    rag: "RAGRetriever | None" = None
+    rag: RAGRetriever | None = None
     answers: list[approvals.Card] = field(default_factory=list)
-    browser_context: "BrowserContext | None" = None
-    page: "Page | None" = None
+    browser_context: BrowserContext | None = None
+    page: Page | None = None
     kb_used: list[str] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)   # per-run scratch (captured auth header …)
 
@@ -69,7 +69,7 @@ class AgentContext:
 
     async def kb_snippets(
         self, query: str, top_k: int | None = None, source: str | None = None
-    ) -> "list[KnowledgeSnippet]":
+    ) -> list[KnowledgeSnippet]:
         if self.rag is None:
             return []
         try:

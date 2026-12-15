@@ -26,7 +26,9 @@ Usage::
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
 
 import oapw.prompts as prompts
 from oapw.cache.manager import get_cache
@@ -37,7 +39,6 @@ from oapw.qa_agent.models import (
     JudgmentClassification,
     SuggestedAction,
 )
-from pydantic import BaseModel
 
 if TYPE_CHECKING:
     pass
@@ -78,7 +79,7 @@ class JudgmentEngine:
         self,
         ollama: OllamaClient | None = None,
         model: str | None = None,
-        kb: object | None = None,
+        kb: Any = None,
         use_kb: bool = True,
     ) -> None:
         cfg = get_config()
@@ -145,25 +146,6 @@ class JudgmentEngine:
         return self._to_judgment(resp)
 
     # ── Helpers ───────────────────────────────────────────────────────────────
-
-    async def _fetch_kb_context(
-        self, test_name: str, query: str, jira_refs: list[str]
-    ) -> tuple[str, str]:
-        """Fetch Confluence and Jira context from the KB."""
-        if self._kb is None:
-            return "", ""
-        try:
-            results = await self._kb.search(  # type: ignore[union-attr]
-                query=query,
-                top_k=3,
-                linked_jira=jira_refs or None,
-            )
-            snippets = [r.get("text", "") for r in results if r.get("text")]
-            return "\n\n".join(snippets[:3]), ""
-        except Exception:
-            return "", ""
-
-    # ── KB search shim — RAGRetriever uses .retrieve(), judgment.py calls .search() ──
 
     async def _fetch_kb_context(
         self, test_name: str, query: str, jira_refs: list[str]

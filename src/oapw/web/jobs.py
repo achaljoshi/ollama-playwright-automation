@@ -8,11 +8,11 @@ import datetime as dt
 import threading
 import traceback
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 
-Work = Callable[[Callable[[str], None], threading.Event], Awaitable[Any]]
+Work = Callable[[Callable[[str], None], threading.Event], Coroutine[Any, Any, Any]]
 
 
 @dataclass
@@ -28,7 +28,7 @@ class Job:
     cancel: threading.Event = field(default_factory=threading.Event)
 
     def view(self, with_log: bool = True) -> dict[str, Any]:
-        d = {"id": self.id, "kind": self.kind, "title": self.title, "status": self.status,
+        d: dict[str, Any] = {"id": self.id, "kind": self.kind, "title": self.title, "status": self.status,
              "started": self.started, "finished": self.finished}
         if with_log:
             d["log"] = list(self.log)

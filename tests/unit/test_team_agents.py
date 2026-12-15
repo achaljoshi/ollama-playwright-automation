@@ -7,7 +7,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-
 from oapw import project as projects
 from oapw.agents.models import Plan, RunResult, RunStatus
 from oapw.core.config import reset_config

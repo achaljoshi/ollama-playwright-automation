@@ -20,7 +20,7 @@ def load(text: str) -> dict[str, Any]:
     try:
         spec = json.loads(text)
     except ValueError:
-        import yaml
+        import yaml  # type: ignore[import-untyped]
         spec = yaml.safe_load(text)
     if not isinstance(spec, dict) or not (spec.get("openapi") or spec.get("swagger")):
         raise ValueError("this is not an OpenAPI or Swagger document")
@@ -141,7 +141,7 @@ def _type_ok(t: str, value: Any) -> bool:
     if t == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
     if t == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        return isinstance(value, int | float) and not isinstance(value, bool)
     expected = _TYPES.get(t)
     return expected is None or isinstance(value, expected)
 

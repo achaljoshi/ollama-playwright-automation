@@ -120,7 +120,7 @@ class AgentRunner:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    async def run(self, goal: str, page: "Page") -> RunResult:
+    async def run(self, goal: str, page: Page) -> RunResult:
         """Execute *goal* against *page* and return a :class:`RunResult`.
 
         This is the main entry point. It orchestrates the full planning +
@@ -242,7 +242,7 @@ class AgentRunner:
     async def _run_step(
         self,
         step: Step,
-        page: "Page",
+        page: Page,
         guard: LoopGuard,
         goal: str,
         plan: Plan,
@@ -310,7 +310,7 @@ class AgentRunner:
     async def _replan(
         self,
         goal: str,
-        page: "Page",
+        page: Page,
         completed: list[StepResult],
         failed_step: Step,
         error: str,

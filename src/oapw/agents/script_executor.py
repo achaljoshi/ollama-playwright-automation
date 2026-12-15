@@ -10,7 +10,7 @@ import asyncio
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,7 +34,7 @@ class ScriptResult:
 class ScriptExecutor:
     """Runs a Playwright script, captures output, and self-corrects on failure."""
 
-    def __init__(self, planner: "ScriptPlanner | None" = None) -> None:
+    def __init__(self, planner: ScriptPlanner | None = None) -> None:
         self._planner = planner
 
     async def execute(
@@ -90,7 +90,7 @@ class ScriptExecutor:
         )
 
     @staticmethod
-    async def _run(path: Path) -> "_RunResult":
+    async def _run(path: Path) -> _RunResult:
         env = {**os.environ, "PYTHONUNBUFFERED": "1"}
         proc = await asyncio.create_subprocess_exec(
             "python", str(path),
@@ -100,7 +100,7 @@ class ScriptExecutor:
         )
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             proc.kill()
             await proc.communicate()
             return _RunResult(exit_code=1, stdout="", stderr="Script timed out after 120s")

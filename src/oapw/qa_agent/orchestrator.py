@@ -26,8 +26,8 @@ Usage::
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from oapw.core.config import get_config
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
@@ -38,7 +38,6 @@ from oapw.qa_agent.memory import QaMemory
 from oapw.qa_agent.models import (
     JudgmentClassification,
     QaRunResult,
-    SuggestedAction,
     TestRunResult,
 )
 from oapw.qa_agent.reporter.console import ConsoleReporter
@@ -87,7 +86,7 @@ class QaOrchestrator:
         kb: object | None = None,
         atlassian: object | None = None,
         memory: QaMemory | None = None,
-        reporter: object | None = None,
+        reporter: Any = None,
         top_k: int = 20,
         investigate_bugs: bool = True,
         print_report: bool = True,
@@ -142,7 +141,7 @@ class QaOrchestrator:
             enriched_results.append(enriched)
 
         # 5. Assemble run result
-        finished_at = datetime.now(timezone.utc).isoformat()
+        finished_at = datetime.now(UTC).isoformat()
         qa_result = QaRunResult(
             goal=goal,
             tests_run=enriched_results,

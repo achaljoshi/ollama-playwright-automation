@@ -51,7 +51,7 @@ async def _snapshot(env_name: str, paths: list[str], role: str, log) -> dict[str
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)[:160]))
             persona = pick_persona(project, env.name, role) if project else None
-            if persona and secret_for(project, persona):
+            if project and persona and secret_for(project, persona):
                 try:
                     await sign_in(page, env, persona, secret_for(project, persona), project.login)
                     out["signed_in_as"] = f"{persona.name} ({persona.role})"
@@ -99,8 +99,8 @@ def diff(a: dict[str, Any], b: dict[str, Any]) -> list[dict[str, Any]]:
     for path in a["pages"]:
         pa, pb = a["pages"][path], b["pages"].get(path, {})
 
-        def add(what: str, va: Any, vb: Any, severity: str = "info") -> None:
-            out.append({"page": path, "what": what, "a": va, "b": vb, "severity": severity})
+        def add(what: str, va: Any, vb: Any, severity: str = "info", page: str = path) -> None:
+            out.append({"page": page, "what": what, "a": va, "b": vb, "severity": severity})
 
         if pa.get("error") or pb.get("error"):
             if bool(pa.get("error")) != bool(pb.get("error")):

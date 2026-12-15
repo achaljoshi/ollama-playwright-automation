@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import typer
 from rich import box
@@ -63,7 +62,7 @@ def project_import_env(
     env_file: Path = typer.Option(Path(".env"), "--env-file"),
     data_dir: str = typer.Option("", "--data-dir", help="Reuse an existing data folder (keeps its knowledge base)"),
     production_hosts: str = typer.Option("", "--production-hosts", help="Comma-separated host suffixes"),
-    jql: Optional[list[str]] = typer.Option(None, "--jql", help="Jira query to import (repeatable)"),
+    jql: list[str] | None = typer.Option(None, "--jql", help="Jira query to import (repeatable)"),
 ) -> None:
     """Create a project from an existing oapw .env (OAPW_URL_{ENV}_{SERVICE}, BITBUCKET_REPO_N …)."""
     try:
