@@ -50,14 +50,38 @@ All settings are read by `OapwConfig` (pydantic-settings) in this priority order
 
 | Variable | Default | Description |
 |---|---|---|
-| `OAPW_RAM_GB` | `8` | Available RAM in GB — used by `oapw doctor` to validate hardware |
+| `OAPW_RAM_GB` | `8` | Available RAM in GB — used by `qa-team doctor` to validate hardware |
 
 ### Application under test
 
 | Variable | Default | Description |
 |---|---|---|
-| `OAPW_APP_BASE_URL` | `http://localhost:3000` | Base URL of the application under test (used by ApiClient) |
+| `OAPW_APP_BASE_URL` | `http://localhost:3000` | Base URL of the app under test — overridden at runtime by the `--env` flag |
 | `OAPW_APP_API_BASE_URL` | `` | API base URL if different from app_base_url |
+
+### Environment URLs
+
+Prefer projects (the web app's Setup page): each project keeps its own environments and URLs in
+`~/.oapw/projects/<id>/project.toml`. Without a project, URLs can come from `.env` instead.
+
+**Naming convention:** `OAPW_URL_{ENV}_{SERVICE}` — any environment name, any service name.
+
+| Example | Meaning |
+|---|---|
+| `OAPW_URL_QA_WEB=https://app.qa.example.com` | the main web app on QA |
+| `OAPW_URL_QA_API=https://api.qa.example.com` | its API |
+| `OAPW_URL_QA_ADMIN_WEB=https://admin.qa.example.com` | another web app of the same environment |
+| `OAPW_URL_PROD_WEB=https://app.example.com` | production: recorded only so its hosts are **blocked** |
+
+A service is picked by its key (`admin_web`), by `<name>_web` (`admin`), or by a short name the
+project defines (Setup → `service_aliases`).
+
+**Usage:**
+```bash
+qa-team qa "test the login flow" --env qa                 # the main web app (OAPW_URL_QA_WEB)
+qa-team qa "smoke test the admin app" --env qa --service admin   # OAPW_URL_QA_ADMIN_WEB
+qa-team run goal "open the reports" --env stg --url admin
+```
 
 ### Atlassian
 
@@ -66,7 +90,17 @@ All settings are read by `OapwConfig` (pydantic-settings) in this priority order
 | `OAPW_ATLASSIAN_URL` | `` | Atlassian Cloud base URL, e.g. `https://company.atlassian.net` |
 | `OAPW_ATLASSIAN_EMAIL` | `` | Atlassian account email used for API authentication |
 
-> **API token** — stored in the OS keyring (not an env var). Set it once with `oapw auth atlassian --email you@company.com`.
+> **API token** — stored in the OS keyring (not an env var). Set it once with `qa-team auth atlassian --email you@company.com`.
+
+### Bitbucket
+
+| Variable | Default | Description |
+|---|---|---|
+| `BITBUCKET_USERNAME` | `` | Bitbucket username for API token auth |
+| `BITBUCKET_REPO_1` … `BITBUCKET_REPO_N` | `` | SSH or HTTPS clone URLs, used by `--all-repos` |
+| `BITBUCKET_BRANCH` | `main` | Branch synced by `--all-repos` |
+
+> API token is stored in the OS keyring. Set it once with `qa-team auth bitbucket --username your-username`.
 
 ---
 
@@ -114,7 +148,7 @@ OAPW_CACHE_L1_MAX_SIZE=1024
 OAPW_PROJECT_NAME=my-app
 OAPW_ATLASSIAN_URL=https://company.atlassian.net
 OAPW_ATLASSIAN_EMAIL=you@company.com
-# API token stored separately: oapw auth atlassian --email you@company.com
+# API token stored separately: qa-team auth atlassian --email you@company.com
 ```
 
 ### CI environment

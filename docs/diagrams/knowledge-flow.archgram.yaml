@@ -1,0 +1,35 @@
+archgram: 1
+title: QA Agent Team — where the agents' knowledge comes from
+description: >-
+  Connectors import your sources (Jira, Confluence, GitHub, GitLab, Bitbucket, SharePoint and
+  uploaded documents) into the project's knowledge base, embedded on your machine by a local Ollama
+  model; the QA agents retrieve from it while testing. What the agents learn never goes in directly: the Curator
+  turns a run's results into proposal cards on the board, and only your answer runs the appliers
+  that add knowledge, file a bug in Jira or save a role's access matrix to the project.
+direction: down
+nodes:
+  - { id: sources, kind: storage, variant: external, label: Your sources, note: "Jira · Confluence · Git · SharePoint · files" }
+  - { id: connectors, kind: service, label: Connectors, note: test · sync · incremental, frame: imported, source: ../../src/oapw/knowledge/connectors.py }
+  - { id: kb, kind: vector-store, label: Knowledge base, note: "local embeddings · agents read it", source: [../../src/oapw/knowledge/vector_store.py, ../../src/oapw/knowledge/embeddings.py] }
+  - { id: board, kind: database, label: Board, note: "results · cards (team.db)", tech: sqlite, source: ../../src/oapw/team/store.py }
+  - { id: curator, kind: agent, label: Curator, note: drift · bugs · suite · facts, frame: learned, source: ../../src/oapw/team/agents/curator.py }
+  - { id: you, kind: browser, label: You, note: approve · edit · reject }
+  - { id: appliers, kind: service, label: Appliers, note: run only on your answer, frame: learned, source: ../../src/oapw/team/appliers.py }
+  - { id: jira, kind: service, variant: external, label: Jira, note: approved bugs, source: ../../src/oapw/team/jira_file.py }
+  - { id: project, kind: file, label: project.toml, note: roles' access matrix, source: ../../src/oapw/project/profile.py }
+frames:
+  - { id: imported, label: Imported from your sources }
+  - { id: learned, label: Learned while testing }
+edges:
+  - { from: sources, to: connectors, label: sync, source: "../../src/oapw/knowledge/connectors.py#ingest_query(jql, max_results=0, progress_cb=progress)" }
+  - { from: connectors, to: kb, label: chunks, source: "../../src/oapw/knowledge/documents.py#await store.add_batch(docs[start:start + 20])" }
+  - { from: board, to: curator, label: results, source: "../../src/oapw/team/agents/curator.py#summary = task_summary(ctx.task.id)" }
+  - { from: curator, to: board, label: proposals, source: '../../src/oapw/knowledge/learned.py#return approvals.ask("kb_proposal"' }
+  - { from: you, to: board, label: your answer, source: "../../src/oapw/web/app.py#approvals.answer(card_id" }
+  - { from: board, to: appliers, label: answered cards, source: '../../src/oapw/team/approvals.py#outcome = fn(card) or "applied"' }
+  - { from: appliers, to: kb, label: learned fact, source: "../../src/oapw/knowledge/learned.py#_sync(_upsert(doc_id" }
+  - { from: appliers, to: jira, label: file bug, source: "../../src/oapw/team/appliers.py#key = file_bug(project, card.payload)" }
+  - { from: appliers, to: project, label: access matrix, source: "../../src/oapw/team/appliers.py#projects.save(p)" }
+flows:
+  - { name: importing your sources, steps: [sources, connectors, kb] }
+  - { name: "learning, only with your approval", steps: [you, board, appliers, [kb, jira, project]] }

@@ -3,6 +3,12 @@ You are an expert QA automation engineer. Break the goal below into a sequence o
 Goal: "{{ goal }}"
 Current URL: {{ url }}
 
+{% if kb_context is defined and kb_context %}
+{{ kb_context }}
+
+Use the exact field names, element labels, and URLs from the knowledge base above when writing your steps. Prefer the specific locator descriptions you can infer from the React components and API specs — do not guess generic placeholder names.
+
+{% endif %}
 Interactive elements on the page:
 {{ dom_context }}
 

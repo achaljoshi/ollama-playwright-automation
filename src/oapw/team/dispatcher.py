@@ -1,0 +1,387 @@
+"""Dispatcher — plain code, no model, keeps work moving.
+
+One pass (``dispatch_once``):
+  1. STOP set → do nothing, say so.
+  2. Apply answered cards (KB upserts, Jira filing … from the registered appliers).
+  3. Resume items whose card was answered; recover items left 'running' by a crashed process.
+  4. Find runnable items: queued, every dependency finished. A dependency that failed or was blocked
+     blocks its dependents with the reason (a failed Smoke check holds the env: env issue, not bugs).
+  5. Run them, at most ``max_parallel`` at once, each inside its budget, with a fresh context, a
+     fresh browser context carrying the policy, and the owner's undelivered answers.
+     Model batching: items for the judge model run only when no default-model item is runnable, so
+     the 7b model is loaded once per batch instead of once per item.
+  6. Every result goes through the evidence gate; reviewable results go to the Evidence Reviewer.
+Only one dispatcher may run at a time (lock file with the pid).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import os
+from contextlib import AsyncExitStack, contextmanager
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from oapw.team import agents as registry
+from oapw.team import approvals, board, gates, ledger
+from oapw.team.agents.base import AgentContext, AgentResult
+from oapw.team.board import TERMINAL, WorkItem
+from oapw.team.config import JUDGE, agent_config, team_config
+from oapw.team.envs import EnvError, load_env
+from oapw.team.evidence import EvidenceBundle
+from oapw.team.llm import TeamLLM
+from oapw.team.policy import Policy, PolicyViolation
+from oapw.team.store import stop_file, team_dir
+
+if TYPE_CHECKING:
+    from oapw.core.browser import BrowserManager
+
+ACTOR = "dispatcher"
+REVIEWER = "reviewer"
+
+
+@dataclass
+class DispatchReport:
+    stopped: bool = False
+    ran: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)
+    resumed: list[str] = field(default_factory=list)
+    applied: list[tuple[str, str]] = field(default_factory=list)
+    messages: list[str] = field(default_factory=list)
+
+
+class DispatcherBusy(RuntimeError):
+    pass
+
+
+@contextmanager
+def _single_dispatcher():
+    lock = team_dir() / "dispatcher.lock"
+    if lock.exists():
+        try:
+            pid = int(lock.read_text().strip() or 0)
+            os.kill(pid, 0)
+            if pid != os.getpid():
+                raise DispatcherBusy(f"another dispatcher is running (pid {pid})")
+        except (ValueError, ProcessLookupError, PermissionError):
+            pass  # stale lock
+    lock.write_text(str(os.getpid()))
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _rag():
+    try:
+        from oapw.knowledge.rag import get_rag_retriever
+        return get_rag_retriever()
+    except Exception:
+        return None
+
+
+# ── Readiness ─────────────────────────────────────────────────────────────────
+
+def _dependency_state(item: WorkItem) -> tuple[str, str]:
+    """('ready' | 'wait' | 'blocked', reason)."""
+    for dep_id in item.depends_on:
+        dep = board.get_item(dep_id)
+        if dep is None:
+            return "blocked", f"dependency {dep_id} does not exist"
+        if dep.stage not in TERMINAL:
+            return "wait", ""
+        if dep.stage in ("failed", "blocked"):
+            return "blocked", f"dependency {dep.id} ({dep.agent_type}) ended {dep.stage}: {dep.reason}"
+        if dep.verdict == "failed":
+            kind = "environment issue" if dep.agent_type == "smoke" else "dependency failed"
+            return "blocked", f"{kind}: {dep.id} ({dep.agent_type}) failed — {dep.reason or dep.result.get('summary', '')}"
+    return "ready", ""
+
+
+def _resume_answered(report: DispatchReport) -> None:
+    for item in board.list_items(stage="needs_answer"):
+        card_id = item.result.get("needs_answer", "")
+        card = approvals.get(card_id) if card_id else None
+        if card is None or card.status != "open":
+            board.move(item.id, "queued", ACTOR, f"owner answered {card_id}", attempts=max(0, item.attempts - 1))
+            report.resumed.append(item.id)
+
+
+def _recover_stale() -> None:
+    now = dt.datetime.now()
+    for item in board.list_items(stage="running"):
+        try:
+            started = dt.datetime.fromisoformat(item.started_at)
+        except ValueError:
+            continue
+        if (now - started).total_seconds() > 2 * agent_config(item.agent_type).budget_s:
+            board.move(item.id, "queued", ACTOR, "recovered: left running by a stopped dispatcher")
+
+
+def _runnable(report: DispatchReport) -> list[WorkItem]:
+    ready: list[WorkItem] = []
+    for item in board.list_items(stage="queued"):
+        if registry.get(item.agent_type) is None:
+            board.move(item.id, "blocked", ACTOR, f"no agent registered for type '{item.agent_type}'")
+            report.blocked.append(item.id)
+            continue
+        state, reason = _dependency_state(item)
+        if state == "blocked":
+            board.move(item.id, "blocked", ACTOR, reason)
+            report.blocked.append(item.id)
+        elif state == "ready":
+            ready.append(item)
+    default_model = [i for i in ready if agent_config(i.agent_type).model != JUDGE]
+    return default_model or ready
+
+
+# ── Running one item ──────────────────────────────────────────────────────────
+
+async def _run_item(item: WorkItem, browser: "BrowserManager | None", report: DispatchReport) -> None:
+    if not board.claim(item.id, ACTOR):
+        return
+    item = board.get_item(item.id)  # type: ignore[assignment]
+    task = board.get_task(item.task_id)
+    assert task is not None
+    cfg = agent_config(item.agent_type)
+    agent_cls = registry.get(item.agent_type)
+    assert agent_cls is not None
+    report.ran.append(item.id)
+
+    try:
+        env = load_env(task.env)
+    except EnvError as exc:
+        board.move(item.id, "blocked", ACTOR, str(exc))
+        return
+
+    policy = Policy(env=env, agent=item.agent_type, task_id=task.id,
+                    may_write=cfg.writes, allow_write_paths=cfg.allow_write_paths)
+    evidence = EvidenceBundle(item.id, item.attempts, env.name, item.agent_type)
+    answers = approvals.pending_for(item.agent_type, task.id)
+    for card in answers:
+        approvals.mark_delivered(card.id)
+    ctx = AgentContext(task=task, item=item, env=env, policy=policy, evidence=evidence,
+                       llm=TeamLLM(item.agent_type, cfg.model), config=cfg, rag=_rag(), answers=answers)
+
+    agent = agent_cls()
+    try:
+        async with AsyncExitStack() as stack:
+            if agent_cls.needs_browser:
+                if browser is None:
+                    raise RuntimeError("this agent needs a browser but none was started")
+                from oapw.team import recordings
+                context = await stack.enter_async_context(
+                    browser.new_context(**recordings.context_options(evidence.dir)))
+                tracing = await recordings.start(context)
+                stack.push_async_callback(recordings.stop, context, evidence.dir, tracing)  # before the context closes
+                await policy.install(context)
+                page = await context.new_page()
+                page.on("console", lambda m: evidence.console(f"console.{m.type}: {m.text}")
+                        if m.type in ("error", "warning") else None)
+                page.on("requestfailed", lambda r: evidence.console(f"request failed: {r.method} {r.url}"))
+                ctx.browser_context, ctx.page = context, page
+            result: AgentResult = await asyncio.wait_for(agent.run(ctx), timeout=cfg.budget_s)
+    except asyncio.TimeoutError:
+        _retry_or_end(item, cfg.max_attempts, "blocked", f"budget of {cfg.budget_s}s exceeded")
+        return
+    except PolicyViolation as exc:
+        evidence.blocked_requests = policy.blocked
+        evidence.save()
+        board.move(item.id, "blocked", ACTOR, f"policy: {exc}", evidence_dir=str(evidence.dir))
+        return
+    except Exception as exc:  # agent defect or unexpected page state
+        ledger.log(item.agent_type, "error", f"{item.id}: {type(exc).__name__}: {exc}", task.id)
+        _retry_or_end(item, cfg.max_attempts, "failed", f"{type(exc).__name__}: {exc}")
+        return
+
+    evidence.blocked_requests = policy.blocked
+    evidence.save()
+    for card in answers:
+        approvals.ack(card.id, f"used by {item.id}: {result.summary[:200]}")
+    _add_follow_ups(task.id, result)
+    if isinstance(result.data.get("task_plan"), dict):
+        board.update_task(task.id, plan=result.data["task_plan"])
+
+    payload: dict[str, Any] = {"summary": result.summary, "data": result.data, "kb_used": ctx.kb_used}
+    if result.needs_answer:
+        payload["needs_answer"] = result.needs_answer
+        board.move(item.id, "needs_answer", ACTOR, f"waiting for the owner on {result.needs_answer}",
+                   result=payload, evidence_dir=str(evidence.dir))
+        return
+
+    _finish(item, agent_cls.reviewable, result, payload, str(evidence.dir), task.env)
+
+
+def _add_follow_ups(task_id: str, result: AgentResult) -> list[str]:
+    """Create follow-up items in order. "@N" in depends_on or a spec value means follow-up N's id."""
+    created: list[str] = []
+
+    def resolve(value: Any) -> Any:
+        if isinstance(value, str) and value.startswith("@") and value[1:].isdigit():
+            idx = int(value[1:])
+            return created[idx] if idx < len(created) else value
+        if isinstance(value, list):
+            return [resolve(v) for v in value]
+        if isinstance(value, dict):
+            return {k: resolve(v) for k, v in value.items()}
+        return value
+
+    for fu in result.follow_ups:
+        item = board.add_item(task_id, fu.agent_type, fu.title, resolve(fu.spec), resolve(fu.depends_on))
+        created.append(item.id)
+    return created
+
+
+TESTING_AGENTS = ("functional", "api", "exploratory", "accessibility", "performance", "visual", "security",
+                  "cross_browser", "access", "data_access", "contract", "responsive")
+
+
+def _on_final(item_id: str) -> None:
+    """A testing item has its final verdict: keep the regression suite's record, re-run a suite failure once."""
+    from oapw.team import recordings, suite
+    item = board.get_item(item_id)
+    if item is None:
+        return
+    recordings.prune(item.evidence_dir, item.verdict)
+    if not item.spec.get("suite_id"):
+        return
+    sid = item.spec["suite_id"]
+    if item.spec.get("rerun"):
+        original = item.spec.get("rerun_of", "")
+        if item.verdict == "passed":
+            suite.record(sid, "passed", flaky=True)
+            if original:
+                board.move(original, "done", ACTOR, f"flaky: failed, then passed on re-run {item.id}", verdict="unverified")
+        else:
+            suite.record(sid, item.verdict or "failed")
+        return
+    if item.verdict == "failed":
+        rerun = board.add_item(item.task_id, item.agent_type, f"{item.title} (re-run)",
+                               {**item.spec, "rerun": True, "rerun_of": item.id})
+        board.event(ACTOR, "flake-check", f"{item.id} failed: re-running once as {rerun.id}", item.task_id, item.id)
+    else:
+        suite.record(sid, item.verdict or "unverified")
+
+
+def _post_task_items() -> None:
+    """Once a task's testing has finished: remove its test data, then queue the Curator (once each)."""
+    for task in board.list_tasks():
+        items = board.list_items(task.id)
+        setup = next((i for i in items if i.agent_type == "test_data" and i.spec.get("phase") == "setup"), None)
+        if setup and setup.stage == "done" and not any(i.agent_type == "test_data" and i.spec.get("phase") == "teardown"
+                                                       for i in items):
+            if all(i.stage in TERMINAL for i in items):
+                board.add_item(task.id, "test_data", "Remove test data", {**setup.spec, "phase": "teardown"})
+            continue
+        if not any(i.agent_type in TESTING_AGENTS for i in items):
+            continue
+        if any(i.agent_type == "curator" for i in items) or any(i.stage not in TERMINAL for i in items):
+            continue
+        if registry.get("curator") is not None:
+            board.add_item(task.id, "curator", "Curate results: knowledge, bugs, suite", {})
+
+
+def _retry_or_end(item: WorkItem, max_attempts: int, end_stage: str, reason: str) -> None:
+    if item.attempts < max_attempts:
+        board.move(item.id, "queued", ACTOR, f"retry after: {reason}")
+    else:
+        board.move(item.id, end_stage, ACTOR, reason)
+        if item.agent_type == REVIEWER and item.spec.get("target"):
+            board.move(item.spec["target"], "done", ACTOR, f"review could not run: {reason}", verdict="unverified")
+            _on_final(item.spec["target"])
+
+
+def _finish(item: WorkItem, reviewable: bool, result: AgentResult, payload: dict[str, Any],
+            evidence_dir: str, env: str) -> None:
+    from pathlib import Path
+
+    gate = gates.check(Path(evidence_dir), env)
+    if not gate.ok:
+        cfg = agent_config(item.agent_type)
+        board.move(item.id, "queued" if item.attempts < cfg.max_attempts else "blocked", ACTOR,
+                   f"evidence gate: {gate.reason}", result=payload, evidence_dir=evidence_dir)
+        return
+
+    if item.agent_type == REVIEWER:
+        target = item.spec.get("target", "")
+        board.move(item.id, "done", ACTOR, result.summary, verdict=result.verdict,
+                   result=payload, evidence_dir=evidence_dir)
+        if target:
+            board.move(target, "done", ACTOR, f"reviewed by {item.id}: {result.summary}", verdict=result.verdict)
+            _on_final(target)
+        return
+
+    if reviewable and registry.get(REVIEWER) is not None:
+        board.move(item.id, "review", ACTOR, "evidence gate passed", verdict=result.verdict,
+                   result=payload, evidence_dir=evidence_dir)
+        board.add_item(item.task_id, REVIEWER, f"Review {item.id}: {item.title}",
+                       {"target": item.id, "evidence_dir": evidence_dir, "claimed_verdict": result.verdict})
+        return
+
+    board.move(item.id, "done", ACTOR, result.summary, verdict=result.verdict,
+               result=payload, evidence_dir=evidence_dir)
+    _on_final(item.id)
+
+
+# ── Passes ────────────────────────────────────────────────────────────────────
+
+async def dispatch_once(drain: bool = True, headless: bool = True) -> DispatchReport:
+    """Run one pass. With ``drain`` it keeps going until nothing is runnable (deps unlock mid-pass)."""
+    report = DispatchReport()
+    if stop_file().exists():
+        report.stopped = True
+        report.messages.append(f"STOP is set: {stop_file().read_text(encoding='utf-8').strip()}")
+        return report
+
+    registry.load_builtin()
+    from oapw.team import appliers
+    appliers.register_all()
+    with _single_dispatcher():
+        report.applied = approvals.apply_answered()
+        _resume_answered(report)
+        _recover_stale()
+
+        limit = asyncio.Semaphore(max(1, team_config().max_parallel))
+        async with AsyncExitStack() as stack:
+            browser = None
+            while not stop_file().exists():
+                _post_task_items()
+                batch = _runnable(report)
+                if not batch:
+                    break
+                if browser is None and any(registry.get(i.agent_type).needs_browser for i in batch):  # type: ignore[union-attr]
+                    from oapw.core.browser import managed_browser
+                    browser = await stack.enter_async_context(managed_browser(headless=headless))
+
+                async def _guarded(it: WorkItem) -> None:
+                    async with limit:
+                        await _run_item(it, browser, report)
+
+                await asyncio.gather(*(_guarded(i) for i in batch))
+                if not drain:
+                    break
+
+        for task in board.list_tasks():
+            if task.status in ("open", "needs_answer"):
+                board.rollup_task(task.id)
+    return report
+
+
+async def dispatch_loop(interval_s: int = 30, headless: bool = True, on_pass=None) -> None:
+    """Keep dispatching until STOP is set. Cheap when idle: no model is called without work."""
+    while not stop_file().exists():
+        report = await dispatch_once(drain=True, headless=headless)
+        if on_pass:
+            on_pass(report)
+        await asyncio.sleep(interval_s)
+
+
+def stop(reason: str) -> None:
+    stop_file().write_text(reason or "stopped", encoding="utf-8")
+    ledger.log("owner", "STOP", reason)
+
+
+def resume() -> None:
+    stop_file().unlink(missing_ok=True)
+    ledger.log("owner", "RESUME", "")

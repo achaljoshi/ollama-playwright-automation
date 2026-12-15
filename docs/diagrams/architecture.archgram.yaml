@@ -1,0 +1,39 @@
+archgram: 1
+title: QA Agent Team — a test run
+description: >-
+  You ask for a test from the web page; the FastAPI server records the task and starts the
+  dispatcher, plain code that claims each work item and runs one QA agent at a time. Agents call
+  the local Ollama model only to plan and judge, retrieve from the project's knowledge base, and
+  reach the application under test only through the policy guard, which refuses production and
+  unsafe writes. The dispatcher checks every result's evidence before it counts, and anything that
+  needs you becomes a card on the board.
+direction: down
+nodes:
+  - { id: you, kind: browser, label: You, note: web page or CLI }
+  - { id: server, kind: service, label: Web server, note: "web/app.py · 127.0.0.1 only", tech: fastapi, frame: local, source: ../../src/oapw/web/app.py }
+  - { id: dispatcher, kind: service, label: Dispatcher, note: plain code · no model, tech: python, frame: local, source: ../../src/oapw/team/dispatcher.py }
+  - { id: board, kind: database, label: Board, note: "tasks · items · cards (team.db)", tech: sqlite, frame: local, source: ../../src/oapw/team/store.py }
+  - { id: agents, kind: agent, variant: multi, label: QA agents, note: fresh context per item, frame: local, source: ../../src/oapw/team/agents }
+  - { id: model, kind: model, label: Ollama, note: plans and judges only, tech: ollama, frame: local, source: ../../src/oapw/team/llm.py }
+  - { id: kb, kind: vector-store, label: Knowledge base, note: ChromaDB · per project, frame: local, source: ../../src/oapw/knowledge/rag.py }
+  - { id: policy, kind: check, label: Policy guard, note: no prod · env write rules, frame: local, source: ../../src/oapw/team/policy.py }
+  - { id: gate, kind: check, label: Evidence gate, note: no evidence · no verdict, frame: local, source: ../../src/oapw/team/gates.py }
+  - { id: app, kind: service, variant: external, label: App under test, note: dev · qa · rc · stg }
+frames:
+  - { id: local, label: On your machine }
+edges:
+  - { from: you, to: server, label: test this, source: '../../src/oapw/web/app.py#@app.post("/api/tasks")' }
+  - { from: server, to: board, label: new task, source: "../../src/oapw/team/service.py#board.create_task(title, env_name" }
+  - { from: server, to: dispatcher, label: start, source: "../../src/oapw/web/app.py#report = await dispatcher.dispatch_once(headless=headless)" }
+  - { from: dispatcher, to: board, label: claim · move, source: "../../src/oapw/team/dispatcher.py#board.claim(item.id, ACTOR)" }
+  - { from: dispatcher, to: agents, label: run item, source: "../../src/oapw/team/dispatcher.py#await asyncio.wait_for(agent.run(ctx)" }
+  - { from: dispatcher, to: gate, label: check, source: "../../src/oapw/team/dispatcher.py#gate = gates.check(Path(evidence_dir), env)" }
+  - { from: agents, to: model, label: plan · judge, source: "../../src/oapw/team/llm.py#self._ollama.generate_structured(" }
+  - { from: agents, to: kb, label: retrieve, source: "../../src/oapw/team/agents/base.py#snippets = await self.rag.retrieve(" }
+  - { from: agents, to: board, label: ask you, style: dashed, source: "../../src/oapw/team/agents/base.py#return approvals.ask(kind, self.item.agent_type" }
+  - { from: agents, to: policy, label: every request, source: "../../src/oapw/team/dispatcher.py#await policy.install(context)" }
+  - { from: policy, to: app, label: allowed only, source: "../../src/oapw/team/policy.py#await route.continue_()" }
+flows:
+  - { name: a test run, steps: [you, server, dispatcher, agents, policy, app] }
+  - { name: the model and the knowledge, steps: [agents, [model, kb]] }
+  - { name: a request to production, steps: [agents, policy], stop: policy }

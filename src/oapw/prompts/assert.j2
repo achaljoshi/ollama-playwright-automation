@@ -2,6 +2,12 @@ Evaluate whether the assertion about the web page is true or false.
 
 Assertion: "{{ assertion }}"
 
+{% if kb_context is defined and kb_context %}
+{{ kb_context }}
+
+Use the expected behavior, field names, and URLs from the knowledge base above to evaluate the assertion. Prefer concrete evidence from the spec over general assumptions.
+
+{% endif %}
 Page content:
 {{ page_text }}
 

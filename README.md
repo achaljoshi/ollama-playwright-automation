@@ -1,4 +1,4 @@
-# oapw — Ollama + Playwright AI Automation Framework
+# QA Agent Team
 
 > **Local-first AI quality engineering platform.** Playwright for browser control, Ollama for private LLM reasoning, multi-layer caching so re-runs feel instant, a knowledge base fed by Jira + Confluence + your dev repos, and a QA Agent that can be told *"regress the login flow on QA"* and figure out the rest — like a junior QA engineer that never sleeps and reads every spec.
 
@@ -6,7 +6,7 @@
 
 ## Table of Contents
 
-- [Why oapw?](#why-oapw)
+- [Why QA Agent Team?](#why-qa-agent-team)
 - [Quick Start](#quick-start)
 - [Features](#features)
 - [Installation](#installation)
@@ -23,15 +23,39 @@
 
 ---
 
-## Why oapw?
+## Why QA Agent Team?
 
-| Pain | oapw solution |
+| Pain | QA Agent Team solution |
 |---|---|
 | Flaky locators break tests overnight | **Self-healing pipeline** — fingerprints every element; on breakage tries DOM scan, role+text fallback, then LLM as last resort |
 | LLM API bills for every CI run | **Multi-layer cache** (L1 memory → L2 SQLite → L3 ChromaDB semantic) — same prompt hits cache in microseconds |
 | AI has no idea what your app does | **Knowledge base** — ingest Jira tickets, Confluence pages, and your C#/TypeScript source code; AI gets relevant context injected at generation time |
 | Test generators write generic assertions | **Jira-linked retrieval** — boosts context docs linked to the ticket being tested |
 | Secrets leak to cloud LLMs | **100% local** — Ollama, ChromaDB, SQLite; nothing leaves your machine |
+
+---
+
+## QA Agent Team (web app)
+
+A team of QA agents for **any** web application — functional, API, exploratory, regression,
+accessibility, performance, visual, passive security and cross-browser — run entirely from a local
+web page. After a one-time install ([docs/getting-started.md](docs/getting-started.md)), open the
+**QA Agent Team** app from Spotlight, Launchpad or the Dock: it starts the web app, Ollama and the
+scheduler and opens `http://127.0.0.1:7130`. Models, browsers and start-at-login are managed on the
+**System** page; nothing else is run from a terminal.
+
+Create a project, connect Jira / Confluence / GitHub / GitLab / Bitbucket / SharePoint / documents,
+sync the knowledge base, add your users and roles, then pick a story and click **Test this**. Every
+knowledge-base update and bug filing waits for your approval; production is never tested.
+
+![You ask for a test; the server starts the dispatcher, plain code that runs one QA agent at a time; agents call the local model only to plan and judge, read the knowledge base, and reach the application only through the policy guard, which refuses production; results pass an evidence gate, and decisions come back to you as cards](docs/diagrams/architecture.svg)
+
+| Read | For |
+|---|---|
+| **[Getting started from scratch](docs/getting-started.md)** | putting any application on the team, step by step |
+| **[Architecture and data flow](docs/architecture-overview.md)** | how it is built, where data lives, the trust boundaries |
+| **[QA team guide](docs/qa-team.md)** | the agents, approvals, roles, commands |
+| **[Executive overview](docs/index.html)** | an interactive tour for stakeholders (publish `docs/` with GitHub Pages) |
 
 ---
 
@@ -53,16 +77,16 @@ ollama pull qwen2.5:3b
 ollama pull nomic-embed-text
 
 # 5. Verify all dependencies
-poetry run oapw doctor
+poetry run qa-team doctor
 
 # 6. Run the test suite
 poetry run pytest tests/unit/ tests/eval/
 ```
 
-Expected output from `oapw doctor`:
+Expected output from `qa-team doctor`:
 
 ```
-╭────────────────────── oapw doctor ──────────────────────╮
+╭────────────────────── qa-team doctor ──────────────────────╮
 │ Check                    Status  Detail                  │
 │ Python ≥ 3.11              ✓    3.12.x                  │
 │ Ollama server              ✓    http://localhost:11434   │
@@ -72,7 +96,7 @@ Expected output from `oapw doctor`:
 │ RAM ≥ 8 GB                 ✓    16 GB detected          │
 │ Cache dir writable         ✓    .oapw/cache             │
 ╰─────────────────────────────────────────────────────────╯
-✓ All checks passed — oapw v0.1.0 ready!
+✓ All checks passed — QA Agent Team v0.1.0 ready!
 ```
 
 ---
@@ -84,7 +108,7 @@ Expected output from `oapw doctor`:
 - `OapwConfig` — pydantic-settings; env vars (`OAPW_*`), `.env` file, sane defaults
 - `L1Cache` (in-memory LRU) + `L2Cache` (SQLite WAL) + `CacheManager` with bucket-level TTLs
 - `BrowserManager` with `async with managed_browser()` context manager
-- `oapw doctor` CLI health check
+- `qa-team doctor` CLI health check
 
 ### Phase 2 — AI-Powered Browser Actions
 - `AiPage` — wraps Playwright `Page` with `.ai()`, `.ai_extract()`, `.ai_assert()` methods
@@ -121,20 +145,20 @@ Expected output from `oapw doctor`:
 - **pytest plugin** — install-once entry point; ready-made fixtures: `oapw_page`, `oapw_hybrid`, `oapw_factory`, `oapw_api_context`, `oapw_pii_masker`, `oapw_config`
 
 ### Phase 6 — Test Generator
-- `JiraTestGenerator` (`oapw generate from-jira`) — fetches a Jira ticket, retrieves KB RAG context, generates a pytest file via LLM, syntax-checks it, writes it to disk, and records a traceability link
-- `UserStoryGenerator` (`oapw generate from-story`) — turns plain-text user stories into pytest files with optional KB context injection
-- `SmokeTestCrawler` (`oapw generate smoke`) — crawls a live site with Playwright, follows internal links up to `max_pages`, and generates a smoke test per discovered page
+- `JiraTestGenerator` (`qa-team generate from-jira`) — fetches a Jira ticket, retrieves KB RAG context, generates a pytest file via LLM, syntax-checks it, writes it to disk, and records a traceability link
+- `UserStoryGenerator` (`qa-team generate from-story`) — turns plain-text user stories into pytest files with optional KB context injection
+- `SmokeTestCrawler` (`qa-team generate smoke`) — crawls a live site with Playwright, follows internal links up to `max_pages`, and generates a smoke test per discovered page
 - `EdgeCaseMutator` — 10 mutation types: `empty_input`, `boundary_values`, `special_characters`, `invalid_format`, `wrong_credentials`, `sql_injection_attempt`, `xss_attempt`, `concurrent_submission`, `session_expiry`, `max_length_exceeded`; per-mutation L2 cache; JSON-envelope LLM response with plain Python fallback
-- **`oapw generate` CLI sub-app** — `from-jira TICKET [--out DIR] [--mutate N]`, `from-story TEXT [--out DIR] [--feature NAME]`, `smoke URL [--out DIR] [--max-pages N]`
+- **`qa-team generate` CLI sub-app** — `from-jira TICKET [--out DIR] [--mutate N]`, `from-story TEXT [--out DIR] [--feature NAME]`, `smoke URL [--out DIR] [--max-pages N]`
 
 ### Phase 7 — Agent System
 - **AgentRunner**: top-level orchestrator tying Planner + Executor together with loop guards and human-in-loop hooks
 - **LoopGuard**: sliding-window cycle detection + hard step-budget cap to prevent runaway execution
 - **HookRegistry**: event-driven callback system — PLAN_READY, STEP_FAILED, LOOP_DETECTED, etc.
 - **Hook decisions**: CONTINUE / ABORT / RETRY / OVERRIDE — human or automated handler returns what the runner should do next
-- **ConsoleHook**: interactive stdin/stdout hook for `oapw run --interactive` mode
+- **ConsoleHook**: interactive stdin/stdout hook for `qa-team run --interactive` mode
 - **LLM replan**: on step failure, optionally asks the LLM to generate revised remaining steps
-- **`oapw run goal`**: CLI command to run the AI agent against a live browser
+- **`qa-team run goal`**: CLI command to run the AI agent against a live browser
 
 ### Phase 9 — Multi-Faceted Verification
 - **AccessibilityChecker**: injects axe-core, runs WCAG 2.0 AA audit, groups violations by impact (critical/serious/moderate/minor)
@@ -145,7 +169,7 @@ Expected output from `oapw doctor`:
 ### Phase 10 — Productionization
 - **4 new pytest fixtures** — `oapw_accessibility`, `oapw_performance`, `oapw_visual`, `oapw_qa_agent` — wire the verification classes and QA agent into pytest with zero boilerplate
 - **Optional extras** — `allure` (Allure reports), `visual` (Pillow pixel-diff), `full` (all extras); install with `poetry install --extras full`
-- **`oapw init`** — scaffolds a new project (conftest.py, .env.example, tests/) in one command
+- **`qa-team init`** — scaffolds a new project (conftest.py, .env.example, tests/) in one command
 - **GitHub Actions template** — `.github/workflows/oapw.yml` with unit + optional integration jobs and Allure upload
 - **Example projects** — `examples/` with full working test files for every fixture
 
@@ -158,7 +182,7 @@ Expected output from `oapw doctor`:
 - **QaMemory**: persistent SQLite-backed run history and known-issue tracking with flaky-test detection
 - **SmartExecutor**: runs pytest files or natural-language goals via AgentRunner
 - **ConsoleReporter**: Rich-formatted run summary with per-test judgment and investigation details
-- **`oapw qa`**: single CLI command — `oapw qa "regression of login on QA"`
+- **`qa-team qa`**: single CLI command — `qa-team qa "regression of login on QA"`
 
 ---
 
@@ -176,8 +200,8 @@ Expected output from `oapw doctor`:
 ### Scaffold a new project (recommended starting point)
 
 ```bash
-# After installing oapw, bootstrap a new test project in one step
-oapw init
+# After installing QA Agent Team, bootstrap a new test project in one step
+qa-team init
 # Creates: conftest.py, .env.example, tests/__init__.py, tests/test_example.py
 ```
 
@@ -260,24 +284,24 @@ See **[docs/configuration.md](docs/configuration.md)** for the full reference.
 ## CLI Reference
 
 ```
-oapw doctor               Verify all runtime dependencies
-oapw version              Print framework version
-oapw init                 Scaffold a new project (conftest.py, .env.example, tests/)
+qa-team doctor               Verify all runtime dependencies
+qa-team version              Print framework version
+qa-team init                 Scaffold a new project (conftest.py, .env.example, tests/)
 
-oapw cache stats          Show L1/L2 hit rates and sizes
-oapw cache prune          Remove expired entries from SQLite cache
-oapw cache clear          Wipe all cached data (L1 + L2)
+qa-team cache stats          Show L1/L2 hit rates and sizes
+qa-team cache prune          Remove expired entries from SQLite cache
+qa-team cache clear          Wipe all cached data (L1 + L2)
 
-oapw kb sync              Sync Jira, Confluence, and/or code repos
-oapw kb stats             Show knowledge base document count
-oapw kb clear             Remove all documents from the knowledge base
-oapw kb coverage          Show which Jira tickets have traced tests
+qa-team kb sync              Sync Jira, Confluence, and/or code repos
+qa-team kb stats             Show knowledge base document count
+qa-team kb clear             Remove all documents from the knowledge base
+qa-team kb coverage          Show which Jira tickets have traced tests
 
-oapw auth atlassian       Store Atlassian API token in OS keyring
-oapw auth bitbucket       Store Bitbucket App Password in OS keyring
+qa-team auth atlassian       Store Atlassian API token in OS keyring
+qa-team auth bitbucket       Store Bitbucket App Password in OS keyring
 
-oapw run goal GOAL        Run the AI agent to achieve a goal in a live browser
-oapw qa GOAL              Run the autonomous QA Agent for a natural-language goal
+qa-team run goal GOAL        Run the AI agent to achieve a goal in a live browser
+qa-team qa GOAL              Run the autonomous QA Agent for a natural-language goal
 ```
 
 See **[docs/cli-reference.md](docs/cli-reference.md)** for full option details and examples.
@@ -332,7 +356,7 @@ context = retriever.format_context(snippets)
 
 ### pytest fixtures (zero-boilerplate)
 
-All fixtures are registered automatically when oapw is installed. Just request them in your test:
+All fixtures are registered automatically when QA Agent Team is installed. Just request them in your test:
 
 ```python
 async def test_login_full(oapw_page, oapw_factory, oapw_accessibility, oapw_performance):
@@ -389,7 +413,7 @@ tests = store.tests_for_ticket("AUTH-42")
 
 ## Self-Healing Locators
 
-When a UI changes and a cached locator stops working, oapw automatically tries:
+When a UI changes and a cached locator stops working, QA Agent Team automatically tries:
 
 1. **Fingerprint scan** — searches the live DOM for an element with the same semantic fingerprint (role, label, placeholder) stored when the locator was first resolved
 2. **Role + text fallback** — tries `page.get_by_role()` with the stored role and name variants
@@ -410,23 +434,23 @@ See **[docs/self-healing.md](docs/self-healing.md)** for the full design and con
 
 ```bash
 # Store Atlassian API token once
-oapw auth atlassian --email you@company.com
+qa-team auth atlassian --email you@company.com
 
 # Sync Jira tickets
-oapw kb sync --jira "project = AUTH AND issuetype = Story" --max 100
+qa-team kb sync --jira "project = AUTH AND issuetype = Story" --max 100
 
 # Sync Confluence pages
-oapw kb sync --confluence "label = qa AND space = ENG"
+qa-team kb sync --confluence "label = qa AND space = ENG"
 
 # Sync both with component weighting
-oapw kb sync \
+qa-team kb sync \
   --jira "project = AUTH" \
   --confluence "space = ENG" \
   --component "Authentication"
 
 # Check what's indexed
-oapw kb stats
-oapw kb coverage
+qa-team kb stats
+qa-team kb coverage
 ```
 
 See **[docs/knowledge-base.md](docs/knowledge-base.md)** for the full guide.
@@ -439,10 +463,10 @@ Index your application source code so the AI understands how the app works:
 
 ```bash
 # Store Bitbucket credentials once
-oapw auth bitbucket --username your-bitbucket-username
+qa-team auth bitbucket --username your-bitbucket-username
 
 # Sync one or more repos
-oapw kb sync \
+qa-team kb sync \
   --repo https://bitbucket.org/workspace/backend-api \
   --repo https://bitbucket.org/workspace/frontend-app \
   --branch main \
@@ -551,7 +575,7 @@ src/oapw/
 │   └── generate_test.j2
 │
 └── cli/
-    └── main.py         # oapw CLI (typer + rich)
+    └── main.py         # qa-team CLI (typer + rich)
 
 tests/
 ├── unit/               # 200 fast unit tests (all mocked)

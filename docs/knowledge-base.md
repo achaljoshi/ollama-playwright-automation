@@ -31,7 +31,7 @@ poetry install --extras knowledge
 ollama pull nomic-embed-text
 
 # Verify
-oapw doctor
+qa-team doctor
 ```
 
 ---
@@ -41,7 +41,7 @@ oapw doctor
 ### 1. Store Atlassian credentials
 
 ```bash
-oapw auth atlassian --email you@company.com
+qa-team auth atlassian --email you@company.com
 # Enter your API token when prompted
 ```
 
@@ -56,7 +56,7 @@ OAPW_ATLASSIAN_URL=https://your-company.atlassian.net
 
 1. Visit https://id.atlassian.com/manage-profile/security/api-tokens
 2. Create a new token
-3. Run `oapw auth atlassian --email you@company.com` and paste it
+3. Run `qa-team auth atlassian --email you@company.com` and paste it
 
 ---
 
@@ -64,16 +64,19 @@ OAPW_ATLASSIAN_URL=https://your-company.atlassian.net
 
 ```bash
 # Sync all stories in a project
-oapw kb sync --jira "project = AUTH"
+qa-team kb sync --jira "project = AUTH"
 
 # Sync by sprint
-oapw kb sync --jira "project = AUTH AND sprint in openSprints()"
+qa-team kb sync --jira "project = AUTH AND sprint in openSprints()"
 
 # Sync specific issue types
-oapw kb sync --jira "project = AUTH AND issuetype in (Story, Bug) AND status != Done"
+qa-team kb sync --jira "project = AUTH AND issuetype in (Story, Bug) AND status != Done"
 
-# Increase the limit (default: 50)
-oapw kb sync --jira "project = AUTH" --max 200
+# Sync all tickets in a project (no limit by default)
+qa-team kb sync --jira "project in (FN, CH)"
+
+# Cap at a specific number if needed
+qa-team kb sync --jira "project = FN" --max 500
 ```
 
 ### What gets indexed per ticket
@@ -105,17 +108,17 @@ The text is structured to make semantic search highly effective.
 
 ```bash
 # Sync pages by label
-oapw kb sync --confluence "label = qa"
+qa-team kb sync --confluence "label = qa"
 
 # Sync a specific space
-oapw kb sync --confluence "space = BACKEND AND type = page"
+qa-team kb sync --confluence "space = BACKEND AND type = page"
 
 # Sync with component weighting
 # Pages whose author or labels match "Authentication" are ranked higher
-oapw kb sync --confluence "label = qa AND space = ENG" --component "Authentication"
+qa-team kb sync --confluence "label = qa AND space = ENG" --component "Authentication"
 
 # Combine label and space filters
-oapw kb sync --confluence "label = design AND label = qa AND space = PROD"
+qa-team kb sync --confluence "label = design AND label = qa AND space = PROD"
 ```
 
 ### Confluence page weighting
@@ -135,7 +138,7 @@ Higher-weighted pages appear first in search results.
 ## Combined sync
 
 ```bash
-oapw kb sync \
+qa-team kb sync \
   --jira "project = AUTH AND sprint in openSprints()" \
   --confluence "space = ENG AND label = qa" \
   --component "Authentication" \
@@ -144,15 +147,72 @@ oapw kb sync \
 
 ---
 
+## Syncing Code Repositories
+
+```bash
+# Sync all repos defined in .env (BITBUCKET_REPO_1..N, BITBUCKET_BRANCH)
+qa-team kb sync --all-repos
+
+# Sync a specific repo on a branch
+qa-team kb sync --repo git@bitbucket.org:workspace/backend-api.git --branch qa
+
+# Sync multiple repos explicitly
+qa-team kb sync \
+  --repo git@bitbucket.org:workspace/backend-api.git \
+  --repo git@bitbucket.org:workspace/frontend-app.git \
+  --branch qa
+```
+
+The first sync clones the repo and indexes all files. Every subsequent sync is **incremental** — it compares the current git SHA to the last-indexed SHA and only re-processes changed files. A repo with 3,000 files where only 5 changed re-syncs in seconds.
+
+### Daily sync (recommended)
+
+```bash
+# In the morning — pull latest code + any new Jira tickets
+qa-team kb sync --all-repos
+qa-team kb sync --jira "project in (FN, CH) ORDER BY updated DESC"
+```
+
+### Re-indexing a repo from scratch
+
+If a repo synced with errors and you need to clear and re-index:
+
+```bash
+poetry run python scripts/clear_repo_cache.py <repo-name>
+qa-team kb sync --repo git@bitbucket.org:workspace/<repo-name>.git --branch qa
+```
+
+---
+
 ## Checking the knowledge base
 
 ```bash
 # Document count
-oapw kb stats
-# Knowledge base: 847 documents indexed
+qa-team kb stats
+#    📋  Jira Knowledge Base
+# ╭─────────┬──────────────────╮
+# │ Project │ Chunks (tickets) │
+# ├─────────┼──────────────────┤
+# │ CH      │            3,509 │
+# │ FN      │            3,918 │
+# ├─────────┼──────────────────┤
+# │         │            7,427 │
+# ╰─────────┴──────────────────╯
+#
+#             💻  Code Repository Knowledge Base
+# ╭───────────────────────────────┬───────────────┬────────╮
+# │ Repository                    │ Files indexed │ Chunks │
+# ├───────────────────────────────┼───────────────┼────────┤
+# │ fca-operations-api            │         3,762 │ 19,137 │
+# │ example-backend       │           457 │  1,395 │
+# ├───────────────────────────────┼───────────────┼────────┤
+# │                               │         8,268 │ 30,723 │
+# ╰───────────────────────────────┴───────────────┴────────╯
+#
+# Total: 38,150 documents  (7,427 Jira  +  30,723 code chunks)
 
 # Test coverage by Jira ticket
-oapw kb coverage
+qa-team kb coverage
 ```
 
 ---
@@ -222,7 +282,7 @@ store.link_test(
 )
 ```
 
-Then `oapw kb coverage` shows which tickets are covered.
+Then `qa-team kb coverage` shows which tickets are covered.
 
 ---
 
@@ -230,7 +290,11 @@ Then `oapw kb coverage` shows which tickets are covered.
 
 ```bash
 # Wipe everything (start fresh)
-oapw kb clear --yes
+qa-team kb clear --yes
+
+# Clear and re-index a single repo (keeps all other KB content intact)
+poetry run python scripts/clear_repo_cache.py <repo-name>
+qa-team kb sync --repo git@bitbucket.org:workspace/<repo-name>.git --branch qa
 ```
 
 You can also clear just one source type programmatically:

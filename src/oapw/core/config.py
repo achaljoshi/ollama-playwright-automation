@@ -52,6 +52,12 @@ class OapwConfig(BaseSettings):
     agent_max_step_retries: int = Field(default=2, description="Max retries for a failed step before consulting the hook")
     agent_loop_window: int = Field(default=6, description="Sliding window size for cycle detection in LoopGuard")
 
+    # ── KB-aware agent settings ───────────────────────────────────────────────
+    ollama_judge_model: str = Field(default="", description="LLM for JudgmentEngine (falls back to ollama_default_model)")
+    ollama_script_model: str = Field(default="", description="LLM for script generation (falls back to ollama_default_model)")
+    agent_script_max_iterations: int = Field(default=3, description="Max self-fix iterations in script mode")
+    agent_screenshot_on_assert: bool = Field(default=True, description="Screenshot on every assertion step")
+
     # ── Application under test ────────────────────────────────────────────────
     app_base_url: str = Field(default="http://localhost:3000", description="Base URL of the application under test (used by ApiClient)")
     app_api_base_url: str = Field(default="", description="API base URL if different from app_base_url (e.g. http://localhost:8080/api)")

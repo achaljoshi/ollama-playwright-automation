@@ -1,6 +1,6 @@
 # Local Setup Guide
 
-> Step-by-step guide to install oapw on your machine, run your first AI-powered test, and build a Knowledge Base from your Jira, Confluence, and source code.
+> Step-by-step guide to install QA Agent Team on your machine, run your first AI-powered test, and build a Knowledge Base from your Jira, Confluence, and source code.
 
 ---
 
@@ -9,9 +9,9 @@
 1. [Prerequisites](#prerequisites)
 2. [Install Python & Poetry](#install-python--poetry)
 3. [Install Ollama & Pull Models](#install-ollama--pull-models)
-4. [Install oapw](#install-oapw)
+4. [Install QA Agent Team](#install-qa-agent-team)
 5. [Configure Your Environment](#configure-your-environment)
-6. [Verify with `oapw doctor`](#verify-with-oapw-doctor)
+6. [Verify with `qa-team doctor`](#verify-with-qa-team-doctor)
 7. [Scaffold a New Project](#scaffold-a-new-project)
 8. [Write Your First Test](#write-your-first-test)
 9. [Building the Knowledge Base](#building-the-knowledge-base)
@@ -128,7 +128,7 @@ export OLLAMA_NUM_PARALLEL=1
 
 ---
 
-## Install oapw
+## Install QA Agent Team
 
 ### Clone the repository
 
@@ -165,7 +165,7 @@ poetry run playwright install chromium
 Create a `.env` file in the project root:
 
 ```bash
-cp .env.example .env   # if oapw init was run, this already exists
+cp .env.example .env   # if qa-team init was run, this already exists
 ```
 
 Then edit `.env` with your values:
@@ -191,16 +191,16 @@ OAPW_ATLASSIAN_EMAIL=you@company.com
 
 ---
 
-## Verify with `oapw doctor`
+## Verify with `qa-team doctor`
 
 ```bash
-poetry run oapw doctor
+poetry run qa-team doctor
 ```
 
 Expected output when everything is working:
 
 ```
-╭──────────────────────────────── oapw doctor ─────────────────────────────────╮
+╭──────────────────────────────── qa-team doctor ─────────────────────────────────╮
 │ Check                    Status  Detail                                       │
 │ Python ≥ 3.11              ✓    3.12.4                                       │
 │ Ollama server              ✓    http://localhost:11434                        │
@@ -210,7 +210,7 @@ Expected output when everything is working:
 │ RAM ≥ 8 GB                 ✓    16 GB detected                               │
 │ Cache dir writable         ✓    .oapw/cache                                  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-✓ All checks passed — oapw v0.1.0 ready!
+✓ All checks passed — QA Agent Team v0.1.0 ready!
 ```
 
 If any check fails, see [Troubleshooting](#troubleshooting).
@@ -219,13 +219,13 @@ If any check fails, see [Troubleshooting](#troubleshooting).
 
 ## Scaffold a New Project
 
-If you're starting a new test project (rather than running the oapw repo's own tests), use `oapw init` to create the boilerplate:
+If you're starting a new test project (rather than running this repo's own tests), use `qa-team init` to create the boilerplate:
 
 ```bash
 mkdir my-qa-tests && cd my-qa-tests
 poetry init --no-interaction
 poetry add oapw --extras knowledge
-poetry run oapw init
+poetry run qa-team init
 ```
 
 This creates:
@@ -250,7 +250,7 @@ poetry run pytest tests/ -v
 
 ## Write Your First Test
 
-All oapw fixtures are available automatically — no imports needed in your test file.
+All QA Agent Team fixtures are available automatically — no imports needed in your test file.
 
 ### Minimal test
 
@@ -301,7 +301,7 @@ async def test_login_full(oapw_page, oapw_factory, oapw_accessibility, oapw_perf
 ### Run only unit tests (no live browser needed)
 
 ```bash
-# From the oapw repo itself
+# From this repo itself
 poetry run pytest tests/unit/ tests/eval/ -q
 ```
 
@@ -341,13 +341,13 @@ poetry run python -c "import chromadb; print('ChromaDB OK')"
 
 1. Go to https://id.atlassian.com/manage-profile/security/api-tokens
 2. Click **Create API token**
-3. Give it a name (e.g. `oapw-local`)
+3. Give it a name (e.g. `qa-agent-team-local`)
 4. Copy the generated token
 
 **Store it in your OS keyring:**
 
 ```bash
-poetry run oapw auth atlassian --email you@company.com
+poetry run qa-team auth atlassian --email you@company.com
 # Atlassian API token: [paste token here — input is hidden]
 # ✓ Token saved for you@company.com
 ```
@@ -367,13 +367,13 @@ Sync the Jira tickets most relevant to what you're testing. Use JQL to target sp
 
 ```bash
 # Sync all stories in a project (up to 50)
-poetry run oapw kb sync --jira "project = AUTH"
+poetry run qa-team kb sync --jira "project = AUTH"
 
 # Sync the current sprint only
-poetry run oapw kb sync --jira "project = AUTH AND sprint in openSprints()"
+poetry run qa-team kb sync --jira "project = AUTH AND sprint in openSprints()"
 
 # Sync all open bugs and stories (up to 200 tickets)
-poetry run oapw kb sync \
+poetry run qa-team kb sync \
   --jira "project = AUTH AND issuetype in (Story, Bug) AND status != Done" \
   --max 200
 ```
@@ -397,14 +397,14 @@ Sync design docs, test plans, and architecture pages that describe how your app 
 
 ```bash
 # Sync all pages with the "qa" label
-poetry run oapw kb sync --confluence "label = qa"
+poetry run qa-team kb sync --confluence "label = qa"
 
 # Sync a specific space
-poetry run oapw kb sync --confluence "space = BACKEND AND type = page"
+poetry run qa-team kb sync --confluence "space = BACKEND AND type = page"
 
 # Sync with component weighting
 # Pages whose author or label matches "Authentication" are ranked higher in search
-poetry run oapw kb sync \
+poetry run qa-team kb sync \
   --confluence "space = ENG AND label = qa" \
   --component "Authentication"
 ```
@@ -412,7 +412,7 @@ poetry run oapw kb sync \
 **Tip — combine Jira and Confluence in one command:**
 
 ```bash
-poetry run oapw kb sync \
+poetry run qa-team kb sync \
   --jira "project = AUTH AND sprint in openSprints()" \
   --confluence "space = ENG AND label = qa" \
   --component "Authentication" \
@@ -428,7 +428,7 @@ Index your source code so the AI understands component names, API endpoints, fie
 **Store Bitbucket credentials (if using Bitbucket):**
 
 ```bash
-poetry run oapw auth bitbucket --username your-bb-username
+poetry run qa-team auth bitbucket --username your-bb-username
 # Bitbucket App Password: [paste here — input is hidden]
 ```
 
@@ -438,19 +438,19 @@ poetry run oapw auth bitbucket --username your-bb-username
 
 ```bash
 # Single repo (public or HTTPS)
-poetry run oapw kb sync \
+poetry run qa-team kb sync \
   --repo https://github.com/your-org/your-app \
   --branch main
 
 # Multiple repos with Bitbucket auth
-poetry run oapw kb sync \
+poetry run qa-team kb sync \
   --repo https://bitbucket.org/workspace/backend-api \
   --repo https://bitbucket.org/workspace/frontend-app \
   --branch develop \
   --username your-bitbucket-username
 
 # Full sync: Jira + Confluence + code
-poetry run oapw kb sync \
+poetry run qa-team kb sync \
   --jira "project = AUTH AND sprint in openSprints()" \
   --confluence "space = ENG AND label = qa" \
   --repo https://bitbucket.org/workspace/backend-api \
@@ -480,11 +480,11 @@ Subsequent syncs are **incremental** — only files changed since the last sync 
 
 ```bash
 # Check document count
-poetry run oapw kb stats
+poetry run qa-team kb stats
 # Knowledge base: 2531 documents indexed
 
 # Check test-to-ticket coverage
-poetry run oapw kb coverage
+poetry run qa-team kb coverage
 ```
 
 ---
@@ -494,7 +494,7 @@ poetry run oapw kb coverage
 ### Generate a test from a Jira ticket
 
 ```bash
-poetry run oapw generate from-jira AUTH-42 --out tests/e2e/
+poetry run qa-team generate from-jira AUTH-42 --out tests/e2e/
 ```
 
 The generator automatically retrieves the ticket's acceptance criteria + related Confluence pages + code snippets from the KB and injects them into the LLM prompt. Generated tests are significantly more specific than without KB context.
@@ -503,7 +503,7 @@ The generator automatically retrieves the ticket's acceptance criteria + related
 
 ```bash
 # Run a natural-language regression goal
-poetry run oapw qa "regression of the login flow on QA" --top-k 10
+poetry run qa-team qa "regression of the login flow on QA" --top-k 10
 ```
 
 The agent: parses the goal → selects relevant tests from the KB → executes them → judges failures with LLM + KB context → optionally drafts a Jira bug report.
@@ -546,10 +546,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: pip install poetry && poetry install --extras knowledge
       - run: |
-          poetry run oapw auth atlassian \
+          poetry run qa-team auth atlassian \
             --email ${{ secrets.ATLASSIAN_EMAIL }} \
             --token ${{ secrets.ATLASSIAN_TOKEN }}
-          poetry run oapw kb sync \
+          poetry run qa-team kb sync \
             --jira "project = AUTH AND sprint in openSprints()" \
             --confluence "space = ENG AND label = qa" \
             --max 200
@@ -562,7 +562,7 @@ jobs:
 
 ## Troubleshooting
 
-### `oapw doctor` fails — Ollama server not reachable
+### `qa-team doctor` fails — Ollama server not reachable
 
 ```
 ✗ Ollama server    http://localhost:11434 — connection refused
@@ -583,7 +583,7 @@ ollama serve
 
 ---
 
-### `oapw doctor` fails — model not pulled
+### `qa-team doctor` fails — model not pulled
 
 ```
 ✗ Model: qwen2.5:3b   not found
@@ -597,7 +597,7 @@ ollama pull qwen2.5:3b
 
 ---
 
-### `oapw doctor` fails — RAM check
+### `qa-team doctor` fails — RAM check
 
 ```
 ✗ RAM ≥ 8 GB   4 GB detected
@@ -609,7 +609,7 @@ ollama pull qwen2.5:3b
 OAPW_RAM_GB=8
 ```
 
-> This just changes what `oapw doctor` reports. Running large models on less than 8 GB will be slow.
+> This just changes what `qa-team doctor` reports. Running large models on less than 8 GB will be slow.
 
 ---
 
@@ -650,7 +650,7 @@ KeyringError: No stored token for you@company.com
 **Fix:** Store the token again:
 
 ```bash
-poetry run oapw auth atlassian --email you@company.com
+poetry run qa-team auth atlassian --email you@company.com
 ```
 
 Then verify `.env` has:
@@ -684,7 +684,7 @@ If tests generate wrong actions due to a cached plan:
 
 ```bash
 # Wipe all cached LLM responses, plans, and locators
-poetry run oapw cache clear --yes
+poetry run qa-team cache clear --yes
 ```
 
 ---
@@ -695,8 +695,8 @@ poetry run oapw cache clear --yes
 |---|---|
 | Run the full test suite | `poetry run pytest tests/unit/ tests/eval/ -q` |
 | Run a single AI-powered test | `poetry run pytest tests/test_login.py -v` |
-| Generate a test from a Jira ticket | `poetry run oapw generate from-jira AUTH-42` |
-| Run an autonomous regression | `poetry run oapw qa "regression of login on QA"` |
+| Generate a test from a Jira ticket | `poetry run qa-team generate from-jira AUTH-42` |
+| Run an autonomous regression | `poetry run qa-team qa "regression of login on QA"` |
 | Watch the browser during debugging | Set `OAPW_BROWSER_HEADLESS=false` in `.env` |
 | Full CLI reference | [docs/cli-reference.md](cli-reference.md) |
 | Configuration reference | [docs/configuration.md](configuration.md) |

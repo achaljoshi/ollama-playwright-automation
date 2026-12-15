@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QA Agent Team</title>
+  <link rel="stylesheet" href="/static/app.css?v=__V__">
+  <script>window.OAPW_TOKEN = "__OAPW_TOKEN__";</script>
+</head>
+<body>
+  <aside class="side">
+    <div class="brand"><span class="logo">◆</span> QA Agent Team</div>
+    <label class="proj-label" for="project-pick">Project</label>
+    <select id="project-pick" aria-label="Active project"></select>
+    <nav id="nav">
+      <span class="nav-group">Testing</span>
+      <a href="#/" data-view="home">Dashboard</a>
+      <a href="#/stories" data-view="stories">Stories</a>
+      <a href="#/runs" data-view="runs">Test runs</a>
+      <a href="#/approvals" data-view="approvals">Approvals <span id="cards-badge" class="badge" hidden></span></a>
+      <a href="#/suite" data-view="suite">Regression suite</a>
+      <a href="#/insights" data-view="insights">Insights</a>
+      <a href="#/release" data-view="release">Release go/no-go</a>
+      <a href="#/compare" data-view="compare">Compare environments</a>
+      <a href="#/record" data-view="record">Record a flow</a>
+      <span class="nav-group">Knowledge</span>
+      <a href="#/ask" data-view="ask">Ask the KB</a>
+      <a href="#/knowledge" data-view="knowledge">Knowledge base</a>
+      <a href="#/connections" data-view="connections">Connections</a>
+      <span class="nav-group">Configure</span>
+      <a href="#/setup" data-view="setup">Setup</a>
+      <a href="#/users" data-view="users">Users &amp; roles</a>
+      <a href="#/testdata" data-view="testdata">Test data</a>
+      <a href="#/schedules" data-view="schedules">Schedules</a>
+      <a href="#/system" data-view="system">System</a>
+      <a href="#/activity" data-view="activity">Activity</a>
+      <a href="#/projects" data-view="projects">Projects</a>
+    </nav>
+    <div class="side-foot" id="health"></div>
+  </aside>
+  <main>
+    <div id="stop-banner" class="banner danger" hidden></div>
+    <div id="view"></div>
+  </main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="lightbox" hidden><img alt=""></div>
+  <script src="/static/app.js?v=__V__"></script>
+  <script src="/static/pages3.js?v=__V__"></script>
+  <script src="/static/pages2.js?v=__V__"></script>
+  <script src="/static/pages4.js?v=__V__"></script>
+</body>
+</html>

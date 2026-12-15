@@ -18,6 +18,7 @@ from oapw.core.ollama_client import OllamaClient, get_ollama_client
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
+    from oapw.knowledge.rag import RAGRetriever
 
 from pydantic import BaseModel
 
@@ -31,9 +32,11 @@ class Planner:
         self,
         ollama: OllamaClient | None = None,
         model: str | None = None,
+        rag: "RAGRetriever | None" = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()
         self._model = model or get_config().ollama_default_model
+        self._rag = rag
         self._cache = get_cache()
 
     async def plan(self, goal: str, page: "Page") -> Plan:
@@ -49,11 +52,13 @@ class Planner:
 
         url = page.url
         dom_ctx = await get_dom_context(page)
+        kb_context = await self._fetch_kb_context(goal)
         prompt = prompts.render(
             "planner.j2",
             goal=goal,
             url=url,
             dom_context=dom_ctx,
+            kb_context=kb_context,
         )
 
         response = await self._ollama.generate_structured(
@@ -66,3 +71,12 @@ class Planner:
         plan = Plan(goal=goal, steps=response.steps)
         self._cache.set_plan(cache_key, plan.model_dump())
         return plan
+
+    async def _fetch_kb_context(self, query: str) -> str:
+        if self._rag is None:
+            return ""
+        try:
+            snippets = await self._rag.retrieve(query, top_k=5)
+            return self._rag.format_context(snippets, max_chars=2000)
+        except Exception:
+            return ""

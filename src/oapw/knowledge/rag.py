@@ -45,9 +45,14 @@ class RAGRetriever:
         for r in results:
             if r.score < min_score:
                 continue
+            # Replaced or retired knowledge stays in the store as history but is never retrieved.
+            if r.metadata.get("superseded_by") or r.metadata.get("retired"):
+                continue
             score = r.score
             if linked_jira and r.metadata.get("jira_id") in linked_jira:
                 score = min(1.0, score * 1.2)
+            if r.metadata.get("source") == "learned":       # owner-approved, observed on the real app
+                score = min(1.0, score * 1.1)
             snippets.append(KnowledgeSnippet(
                 id=r.id,
                 text=r.text,

@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QA Agent Team · A QA team that knows your product</title>
+<meta name="description" content="Local AI agents that plan, test and review web applications from your own Jira, Confluence and code, and ask a person before changing anything.">
+<style>
+:root{--bg:#f7f8fb;--panel:#fff;--ink:#0f172a;--muted:#5b6474;--line:#e4e7ee;--soft:#eef1fb;--brand:#4338ca;--brand-2:#6d28d9;
+--good:#0a7d22;--bad:#b42318;--warn:#8a5a00;--info:#0369a1;--radius:14px;--shadow:0 1px 2px rgba(15,23,42,.05),0 8px 24px rgba(15,23,42,.06)}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1020;--panel:#121a2e;--ink:#e6e9f2;--muted:#9aa4b8;--line:#243050;--soft:#18213d;--brand:#8b93ff;--brand-2:#b794ff;
+--good:#53c556;--bad:#ff7a6e;--warn:#f5c04a;--info:#4cc3ff;--shadow:none}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
+body{margin:0;font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+a{color:var(--brand)}img{max-width:100%}
+.wrap{max-width:1120px;margin:0 auto;padding:0 22px}
+header.top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+header.top .wrap{display:flex;align-items:center;gap:18px;height:58px}
+.logo{font-weight:800;display:flex;gap:8px;align-items:center;text-decoration:none;color:var(--ink)}.logo span{color:var(--brand)}
+nav.links{display:flex;gap:16px;margin-left:auto;flex-wrap:wrap}nav.links a{color:var(--muted);text-decoration:none;font-size:14px}nav.links a:hover{color:var(--ink)}
+@media (max-width:820px){nav.links{display:none}}
+section{padding:64px 0;border-bottom:1px solid var(--line)}
+h1{font-size:clamp(34px,5vw,56px);line-height:1.08;margin:0 0 16px;letter-spacing:-.02em}
+h2{font-size:clamp(26px,3vw,36px);margin:0 0 10px;letter-spacing:-.01em}h3{margin:0 0 6px;font-size:18px}
+.lede{font-size:clamp(17px,2vw,20px);color:var(--muted);max-width:760px}
+.eyebrow{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--brand);font-weight:700;margin-bottom:10px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+.btn:hover{border-color:var(--brand)}.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn:focus-visible,button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;gap:16px}.g3{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}.g4{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}
+.muted{color:var(--muted)}.small{font-size:14px}
+/* KPI row */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-top:34px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.kpi b{display:block;font-size:40px;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.kpi span{color:var(--muted);font-size:14px}
+.facts-note{font-size:13px;color:var(--muted);margin-top:8px}
+/* problem/answer */
+.pa{display:grid;grid-template-columns:1fr 1fr;gap:0;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--panel)}
+.pa>div{padding:18px 20px;border-top:1px solid var(--line)}.pa>div:nth-child(-n+2){border-top:0}
+.pa .q{background:var(--soft)}.pa h4{margin:0 0 4px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+@media (max-width:700px){.pa{grid-template-columns:1fr}.pa>div:nth-child(2){border-top:1px solid var(--line)}}
+/* verdict chips: colour + icon + word */
+.v{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.v.pass{color:var(--good)}.v.fail{color:var(--bad)}.v.unv{color:var(--warn)}.v.run{color:var(--info)}.v.wait{color:var(--muted)}.v.block{color:var(--bad)}
+/* simulator */
+.sim{display:grid;grid-template-columns:320px 1fr;gap:18px;margin-top:22px}@media (max-width:900px){.sim{grid-template-columns:1fr}}
+.story{border-left:4px solid var(--brand)}.story code{font-size:13px}
+.story ul{padding-left:18px;margin:8px 0 0}.story li{margin:3px 0;font-size:14px}
+.lanes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}@media (max-width:900px){.lanes{grid-template-columns:repeat(2,1fr)}}
+.lane{background:var(--soft);border-radius:10px;padding:8px;min-height:150px}
+.lane h5{margin:0 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.it{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 8px;margin-bottom:6px;font-size:13px;opacity:.45;transition:opacity .3s,border-color .3s,transform .3s}
+.it.on{opacity:1}.it.now{border-color:var(--brand);transform:translateY(-1px);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 25%,transparent)}
+.it button{all:unset;cursor:pointer;display:block}.it .t{font-weight:600;display:block;margin-bottom:4px}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0}
+.log{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;height:190px;overflow:auto;font-size:14px}
+.log p{margin:0 0 6px}.log .who{font-weight:700}
+.result{margin-top:14px;display:none}.result.show{display:block}
+.detail{margin-top:10px;padding:12px 14px;border-radius:10px;background:var(--soft);font-size:14px;display:none}.detail.show{display:block}
+.progress{height:6px;border-radius:99px;background:var(--line);overflow:hidden;flex:1;min-width:120px}.progress i{display:block;height:100%;width:0;background:var(--brand);transition:width .4s}
+.sample{font-size:12px;font-weight:700;color:var(--warn);border:1px dashed currentColor;border-radius:6px;padding:2px 8px}
+/* agents */
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}
+.chip{font:inherit;font-size:14px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--brand);border-color:var(--brand);color:#fff}
+.agent{cursor:pointer}.agent .tag{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.agent .model{font-size:12px;border-radius:6px;padding:1px 7px;background:var(--soft);margin-left:6px}
+.agent .why{display:none;margin-top:8px;font-size:14px;color:var(--muted)}.agent[aria-expanded="true"] .why{display:block}
+/* roles */
+.roles{display:grid;grid-template-columns:260px 1fr;gap:18px;margin-top:20px}@media (max-width:800px){.roles{grid-template-columns:1fr}}
+.tabs{display:flex;flex-direction:column;gap:8px}.tabs button{text-align:left}
+.mock{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel)}
+.mock .bar{display:flex;gap:6px;padding:9px 12px;background:var(--soft);border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.mock .body{display:grid;grid-template-columns:170px 1fr}.mock nav{border-right:1px solid var(--line);padding:10px}
+.mock nav div{padding:6px 8px;border-radius:6px;font-size:14px}.mock nav div.hid{opacity:.35;text-decoration:line-through}
+.mock main{padding:14px}.mock table{width:100%;border-collapse:collapse;font-size:14px}.mock td{padding:7px 6px;border-top:1px solid var(--line)}
+.finding{margin-top:12px;padding:12px 14px;border-radius:10px;border:1px solid var(--bad);display:none}.finding.show{display:block}
+/* safety */
+.guard{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}@media (max-width:800px){.guard{grid-template-columns:1fr}}
+.rules li{margin:8px 0}.wire{display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap}
+.node{padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);font-size:14px;font-weight:600}
+.pipe{flex:1;min-width:40px;height:3px;background:var(--line);position:relative;border-radius:2px}
+.pipe i{position:absolute;top:-4px;left:0;width:11px;height:11px;border-radius:50%;background:var(--brand);opacity:0}
+.pipe.go i{animation:travel 1.1s ease-in forwards}@keyframes travel{0%{left:0;opacity:1}100%{left:calc(100% - 11px);opacity:1}}
+.node.blocked{border-color:var(--bad);color:var(--bad)}.node.ok{border-color:var(--good);color:var(--good)}
+/* approvals */
+.cardq .opts{display:flex;flex-direction:column;gap:8px;margin-top:10px}.cardq .opts button{text-align:left}
+.cardq .out{margin-top:10px;font-size:14px;display:none}.cardq .out.show{display:block}
+/* diagrams */
+.dtabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.diagram{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px;text-align:center}
+.diagram img{max-height:820px}
+/* steps */
+ol.steps{counter-reset:s;list-style:none;padding:0;margin:20px 0 0;display:grid;gap:12px}
+ol.steps li{counter-increment:s;position:relative;padding:14px 16px 14px 58px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+ol.steps li::before{content:counter(s);position:absolute;left:16px;top:14px;width:28px;height:28px;border-radius:50%;background:var(--brand);color:#fff;font-weight:700;text-align:center;line-height:28px}
+footer{padding:40px 0;color:var(--muted);font-size:14px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="logo" href="#top"><span aria-hidden="true">◆</span> QA Agent Team</a>
+  <nav class="links" aria-label="Sections">
+    <a href="#why">Why</a><a href="#run">Watch a run</a><a href="#team">The team</a><a href="#roles">Roles</a>
+    <a href="#knowledge">Knowledge</a><a href="#safety">Safety</a><a href="#architecture">Architecture</a><a href="#start">Get started</a>
+  </nav>
+</div></header>
+
+<main id="top">
+<!-- ── Hero ───────────────────────────────────────────────────────────── -->
+<section><div class="wrap">
+  <div class="eyebrow">Local AI for quality engineering</div>
+  <h1>A QA team that already knows your product.</h1>
+  <p class="lede">Specialised AI agents plan, test and review your web applications using your own Jira stories,
+    Confluence pages and source code. They run on your own machine, never touch production, and ask a person
+    before anything permanent changes.</p>
+  <div class="row" style="margin-top:22px">
+    <a class="btn primary" href="#run">▶ Watch a test run</a>
+    <a class="btn" href="#architecture">How it is built</a>
+    <a class="btn" href="#start">Set it up</a>
+  </div>
+  <div class="kpis" role="list" aria-label="Facts about the platform">
+    <div class="kpi" role="listitem"><b>20</b><span>specialised agents, one job each</span></div>
+    <div class="kpi" role="listitem"><b>13</b><span>kinds of testing, from UI to cross-user data</span></div>
+    <div class="kpi" role="listitem"><b>8</b><span>knowledge sources: Jira to SharePoint</span></div>
+    <div class="kpi" role="listitem"><b>0</b><span>calls to a cloud AI: models run locally</span></div>
+    <div class="kpi" role="listitem"><b>100%</b><span>of learned knowledge &amp; Jira bugs approved by a person</span></div>
+  </div>
+  <p class="facts-note">These describe how the platform is built, not results from a customer.</p>
+</div></section>
+
+<!-- ── Why ────────────────────────────────────────────────────────────── -->
+<section id="why"><div class="wrap">
+  <div class="eyebrow">Why</div>
+  <h2>Automation that understands the requirement, not just the click path</h2>
+  <p class="lede">Classic test automation repeats the steps it was given. This team reads what the business
+    wrote down, decides what to test, and shows its evidence.</p>
+  <div class="pa" style="margin-top:24px">
+    <div class="q"><h4>Today</h4>Scripts break when the screen changes, and someone rewrites them.</div>
+    <div><h4>With the team</h4>Agents find elements by meaning and heal locators themselves; cases are re-planned from the story.</div>
+    <div class="q"><h4>Today</h4>Testers chase acceptance criteria across Jira, Confluence and code.</div>
+    <div><h4>With the team</h4>One knowledge base per product; every expectation cites the ticket, page or file it came from.</div>
+    <div class="q"><h4>Today</h4>Role-based apps are tested as one user; access gaps slip through.</div>
+    <div><h4>With the team</h4>Every role signs in separately; pages hidden from a role but still reachable are flagged.</div>
+    <div class="q"><h4>Today</h4>"AI testing" is a black box whose pass you cannot trust.</div>
+    <div><h4>With the team</h4>No evidence, no verdict; an independent reviewer re-judges every result and rejects passes that could not have failed.</div>
+  </div>
+</div></section>
+
+<!-- ── Simulator ──────────────────────────────────────────────────────── -->
+<section id="run"><div class="wrap">
+  <div class="eyebrow">Watch a test run</div>
+  <h2>From "test this" to decisions on your desk</h2>
+  <p class="lede">Press play to follow one story through the team. <span class="sample">Sample data · fictional "Acme Portal"</span></p>
+  <div class="sim">
+    <div>
+      <div class="card story">
+        <div class="small muted">Story · Ready for QA</div>
+        <h3><code>ACME-142</code> Workers can reset their password</h3>
+        <div class="small muted">Acceptance criteria</div>
+        <ul>
+          <li>A reset link is emailed for a known address</li>
+          <li>Unknown addresses get the same message (no account leak)</li>
+          <li>The link expires after 30 minutes</li>
+          <li>Only admins can reset another user's password</li>
+        </ul>
+      </div>
+      <div class="controls">
+        <button class="btn primary" id="play" type="button">▶ Play</button>
+        <button class="btn" id="step" type="button">Step</button>
+        <button class="btn" id="reset" type="button">Reset</button>
+      </div>
+      <div class="row small"><span class="muted" id="phase">Ready</span><div class="progress" aria-hidden="true"><i id="bar"></i></div></div>
+    </div>
+    <div>
+      <div class="lanes" id="lanes" aria-label="Pipeline"></div>
+      <div class="log" id="log" role="log" aria-live="polite" aria-label="What the team is doing"><p class="muted">Press Play or Step.</p></div>
+      <div class="result card" id="result">
+        <h3>Outcome</h3>
+        <p class="small muted">Click a result to see the evidence behind it.</p>
+        <div id="outcome" class="row"></div>
+        <div class="detail" id="detail" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+</div></section>
+
+<!-- ── Team ───────────────────────────────────────────────────────────── -->
+<section id="team"><div class="wrap">
+  <div class="eyebrow">The team</div>
+  <h2>Twenty agents, each with one job</h2>
+  <p class="lede">Like a real QA team: someone plans, someone checks the environment, specialists test, and a
+    reviewer who never saw the tester's reasoning signs off. Click an agent to see why it matters.</p>
+  <div class="filters" role="group" aria-label="Filter agents" id="filters"></div>
+  <div class="grid g3" id="agents"></div>
+</div></section>
+
+<!-- ── More ───────────────────────────────────────────────────────────── -->
+<section id="more"><div class="wrap">
+  <div class="eyebrow">Built in</div>
+  <h2>Beyond running tests</h2>
+  <p class="lede">The parts that make a test team useful to the rest of the company.</p>
+  <div class="grid g3">
+    <div class="card"><h3>Release go/no-go</h3><div class="small">One page per Jira release: stories tested, results, open bugs, regression, a score with its reasons. Download as PDF for the release meeting.</div></div>
+    <div class="card"><h3>Tests new builds by itself</h3><div class="small">Notices a new build on a test environment and runs the health check plus the regression cases recent code changes could affect.</div></div>
+    <div class="card"><h3>No duplicate bugs</h3><div class="small">Before a bug draft reaches you, open Jira bugs are searched by meaning; you can add the evidence to the existing one instead.</div></div>
+    <div class="card"><h3>Watch the failure</h3><div class="small">Every failed browser test keeps a video and a step-by-step trace (page, network, console), viewable on this machine.</div></div>
+    <div class="card"><h3>Likely cause</h3><div class="small">Links a failure to the recent commits most likely behind it, so the bug reaches the right developer.</div></div>
+    <div class="card"><h3>Learns from you</h3><div class="small">Your corrections and bug decisions become examples the local model sees next time, so it gets better at your application.</div></div>
+    <div class="card"><h3>Self-healing regression</h3><div class="small">When a saved test struggles because a screen changed, it proposes updated steps for your approval.</div></div>
+    <div class="card"><h3>Teach by showing</h3><div class="small">Click through a flow once in a recorded browser; it becomes a plain-language test case for the regression suite.</div></div>
+    <div class="card"><h3>Compare environments</h3><div class="small">Same pages, same role, two environments: differences in pages, menus, errors, speed and build, plus regression results.</div></div>
+    <div class="card"><h3>Daily digest</h3><div class="small">The last day of testing to Teams, Slack or email, each one approved by you unless you choose otherwise.</div></div>
+    <div class="card"><h3>Share a project</h3><div class="small">Export a project for a teammate: set-up, suite and learned knowledge. Passwords and tokens never travel.</div></div>
+    <div class="card"><h3>No terminal</h3><div class="small">After a one-time install, open the app from the Dock; models, browsers and start-at-login are managed from its System page.</div></div>
+  </div>
+</div></section>
+
+<!-- ── Roles ──────────────────────────────────────────────────────────── -->
+<section id="roles"><div class="wrap">
+  <div class="eyebrow">Roles &amp; access</div>
+  <h2>Every role tested as itself</h2>
+  <p class="lede">Business apps show different menus to different people. The team signs in as each role, learns
+    what it sees, and proves that each role reaches only what it should. <span class="sample">Sample data</span></p>
+  <div class="roles">
+    <div>
+      <div class="tabs" role="tablist" aria-label="Roles" id="roletabs"></div>
+      <button class="btn" type="button" id="discover" style="margin-top:14px;width:100%">🔍 Discover roles</button>
+      <p class="small muted">Discovery signs in as every role, then tries each role on the pages only other roles were shown.</p>
+    </div>
+    <div>
+      <div class="mock" aria-label="Acme Portal as the selected role">
+        <div class="bar"><span>●</span><span>●</span><span>●</span><span style="margin-left:8px" id="mockurl">qa.acme-portal.test</span></div>
+        <div class="body"><nav id="mocknav" aria-label="Sample app menu"></nav><main><table id="mocktable"></table></main></div>
+      </div>
+      <div class="finding" id="finding" role="alert"></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- ── Knowledge ──────────────────────────────────────────────────────── -->
+<section id="knowledge"><div class="wrap">
+  <div class="eyebrow">Knowledge</div>
+  <h2>It learns from what your organisation already wrote</h2>
+  <p class="lede">Connect your sources once; the team keeps a knowledge base per product. What the agents learn
+    while testing is only added when you approve it, and what it replaces is kept as history.</p>
+  <div class="grid g4" style="margin-top:22px">
+    <div class="card"><h3>Jira</h3><p class="small muted">Stories, acceptance criteria, bugs</p></div>
+    <div class="card"><h3>Confluence</h3><p class="small muted">Specs, how-tos, decisions</p></div>
+    <div class="card"><h3>GitHub · GitLab · Bitbucket</h3><p class="small muted">Routes, validation rules, messages</p></div>
+    <div class="card"><h3>SharePoint &amp; files</h3><p class="small muted">PDF, Word, PowerPoint, Excel, feature files</p></div>
+  </div>
+  <div class="diagram" style="margin-top:22px"><img src="diagrams/knowledge-flow.svg" alt="Connectors import your sources into the knowledge base; what agents learn goes to proposal cards, and only your answer runs the appliers that add knowledge, file a Jira bug or save a role's access matrix" loading="lazy"></div>
+</div></section>
+
+<!-- ── Safety ─────────────────────────────────────────────────────────── -->
+<section id="safety"><div class="wrap">
+  <div class="eyebrow">Safety &amp; governance</div>
+  <h2>Guardrails in code, not in a prompt</h2>
+  <div class="guard" style="margin-top:20px">
+    <ul class="rules">
+      <li><b>Production is never tested.</b> Refused by name and blocked at the network layer, reads included.</li>
+      <li><b>Writes follow the environment.</b> Full on dev and QA, an allow-list on release, sign-in only on staging.</li>
+      <li><b>No evidence, no verdict.</b> Every pass or fail cites screenshots, page text or HTTP exchanges.</li>
+      <li><b>A second opinion on every result.</b> A fresh reviewer re-judges from raw evidence.</li>
+      <li><b>People decide.</b> Knowledge changes, Jira bugs and baselines wait for an approval card.</li>
+      <li><b>Nothing leaves the machine</b> except requests to your own test environments and sources.</li>
+      <li><b>One switch stops everything.</b> STOP halts all work and refuses every write.</li>
+    </ul>
+    <div class="card">
+      <h3>Try it</h3>
+      <p class="small muted">An agent follows a link that points at production.</p>
+      <div class="wire" aria-hidden="true">
+        <div class="node">Agent</div><div class="pipe" id="p1"><i></i></div><div class="node" id="guardnode">Policy guard</div>
+        <div class="pipe" id="p2"><i></i></div><div class="node" id="target">app.acme.com</div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn" type="button" id="toprod">Request production</button>
+        <button class="btn" type="button" id="toqa">Request QA</button>
+      </div>
+      <p class="small" id="guardmsg" aria-live="polite" style="min-height:1.6em;margin-top:10px"></p>
+    </div>
+  </div>
+  <h3 style="margin-top:36px">Decisions come to you as cards</h3>
+  <p class="muted small">Two examples. Pick an answer to see what happens.</p>
+  <div class="grid g3" style="margin-top:12px" id="cards"></div>
+</div></section>
+
+<!-- ── Architecture ───────────────────────────────────────────────────── -->
+<section id="architecture"><div class="wrap">
+  <div class="eyebrow">Architecture</div>
+  <h2>How it is built</h2>
+  <p class="lede">The language model only plans and judges. Plain code dispatches the work, enforces the safety
+    rules, checks the evidence and holds every change for approval. Every box and line below is checked against the
+    source code.</p>
+  <div class="dtabs" role="tablist" aria-label="Diagrams" id="dtabs"></div>
+  <div class="diagram"><img id="dimg" src="diagrams/architecture.svg" alt=""></div>
+</div></section>
+
+<!-- ── Start ──────────────────────────────────────────────────────────── -->
+<section id="start"><div class="wrap">
+  <div class="eyebrow">Get started</div>
+  <h2>Any web application, about an hour</h2>
+  <ol class="steps">
+    <li><b>Install once</b>, then open the <b>QA Agent Team</b> app from the Dock. It starts everything it needs; models and browsers download from its System page. Runs on an 8 GB laptop.</li>
+    <li><b>Create a project</b> and add your environments and their URLs. Production is marked as never tested.</li>
+    <li><b>Add users &amp; roles</b>: one test account per role and environment; verify each can sign in.</li>
+    <li><b>Connect your sources</b> (Jira, Confluence, repositories, SharePoint, files) and sync the knowledge base.</li>
+    <li><b>Pick a story and click "Test this".</b> Review the results and answer the cards.</li>
+  </ol>
+  <div class="row" style="margin-top:22px">
+    <a class="btn primary" href="getting-started.md" data-md>Read the setup guide</a>
+    <a class="btn" href="architecture-overview.md" data-md>Architecture &amp; data flow</a>
+    <a class="btn" href="qa-team.md" data-md>The QA team guide</a>
+  </div>
+</div></section>
+</main>
+<footer><div class="wrap">QA Agent Team · local-first QA agents built on Playwright and Ollama · this page uses fictional sample data in its demonstrations.</div></footer>
+
+<script>
+"use strict";
+/* Everything below is fictional sample data for the "Acme Portal" demonstration. */
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) { if (k === "text") e.textContent = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v); }
+  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
+const V = { pass: ["✓", "passed"], fail: ["✗", "failed"], unv: ["?", "unverified"], run: ["●", "running"], wait: ["…", "waiting"], block: ["⛔", "blocked"] };
+const chip = (k, word) => el("span", { class: "v " + k }, V[k][0] + " " + (word || V[k][1]));
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* On GitHub Pages (served without Jekyll, see .nojekyll) the guides open in GitHub's own Markdown view:
+   https://OWNER.github.io/REPO/ -> https://github.com/OWNER/REPO/blob/HEAD/docs/FILE.md */
+if (/\.github\.io$/.test(location.hostname)) {
+  const owner = location.hostname.split(".")[0];
+  const repo = location.pathname.split("/").filter(Boolean)[0] || `${owner}.github.io`;
+  document.querySelectorAll("a[data-md]").forEach((a) => { a.href = `https://github.com/${owner}/${repo}/blob/HEAD/docs/${a.getAttribute("href")}`; });
+}
+
+/* ── Simulator ── */
+const LANES = ["Plan", "Environment gate", "Tests", "Quality", "Review", "Follow-up"];
+const ITEMS = [
+  { id: "plan", lane: 0, t: "Orchestrator" }, { id: "design", lane: 0, t: "Test Designer" },
+  { id: "smoke", lane: 1, t: "Smoke" },
+  { id: "tc1", lane: 2, t: "TC1 Reset link sent" }, { id: "tc2", lane: 2, t: "TC2 No account leak" },
+  { id: "tc3", lane: 2, t: "TC3 Link expires" }, { id: "tc4", lane: 2, t: "TC4 Worker can't reset others" },
+  { id: "a11y", lane: 3, t: "Accessibility" }, { id: "rev", lane: 4, t: "Reviewer" },
+  { id: "cur", lane: 5, t: "Curator" }, { id: "bug", lane: 5, t: "Bug Reporter" },
+];
+const EVIDENCE = {
+  tc1: ["pass", "Reviewer: the page says “Check your inbox” and the mail log shows one reset email to the test user. Expected per ACME-142 and Confluence “Account recovery”."],
+  tc2: ["fail", "Reviewer, real bug: for an unknown address the page says “No account found”, while the story requires the same message as for known addresses. Evidence: screenshot + HTTP 404 body. A bug draft and a knowledge-drift card were raised."],
+  tc3: ["unv", "Reviewer: cannot be proven within one run (30-minute expiry). Marked unverified, never guessed. Suggested: a scheduled re-check."],
+  tc4: ["pass", "Signed in as the worker role: the reset action for another user is refused (HTTP 403). Signed in as admin: allowed."],
+  a11y: ["pass", "axe-core on the reset page: no critical or serious issues; 2 minor ones listed."],
+};
+const STEPS = [
+  { p: "Plan", on: ["plan"], now: "plan", who: "Orchestrator", say: "Reads ACME-142 and related tickets from the knowledge base. The story is ready; it chooses UI tests, roles & access, and accessibility." },
+  { p: "Environment gate", on: ["smoke"], now: "smoke", who: "Smoke", say: "Checks every QA service and that each test user can still sign in. All healthy, so testing may start." },
+  { p: "Plan", on: ["design"], now: "design", who: "Test Designer", say: "Writes 4 cases from the acceptance criteria, Confluence and the code's error messages, including a negative case for the worker role." },
+  { p: "Tests", on: ["tc1", "tc2"], now: "tc2", who: "Functional agent", say: "Runs each case in a real browser and saves screenshots, page text and HTTP exchanges as evidence." },
+  { p: "Tests", on: ["tc3", "tc4", "a11y"], now: "tc4", who: "Access & accessibility", say: "Signs in as admin and as worker separately; audits the page with axe-core." },
+  { p: "Review", on: ["rev"], now: "rev", who: "Reviewer", say: "Never sees the tester's reasoning. Re-judges each result from raw evidence and asks the opposite question, so a pass that could not fail is downgraded." },
+  { p: "Follow-up", on: ["cur", "bug"], now: "bug", who: "Curator & Bug Reporter", say: "Raises your cards: a bug draft with evidence (duplicate check done), a drift card because the spec and the app disagree, and an offer to add the passing cases to the regression suite." },
+];
+let at = 0, timer = null;
+function buildLanes() {
+  const lanes = $("#lanes"); lanes.replaceChildren();
+  LANES.forEach((name, i) => lanes.append(el("div", { class: "lane" }, el("h5", { text: name }),
+    ...ITEMS.filter((x) => x.lane === i).map((x) => el("div", { class: "it", id: "it-" + x.id },
+      el("button", { type: "button", onclick: () => showDetail(x.id), "aria-label": x.t }, el("span", { class: "t", text: x.t }), el("span", { id: "st-" + x.id }, chip("wait"))))))));
+}
+function setStatus(id, k, word) { const s = $("#st-" + id); if (s) s.replaceChildren(chip(k, word)); }
+function apply(n) {
+  const s = STEPS[n];
+  document.querySelectorAll(".it.now").forEach((e) => e.classList.remove("now"));
+  for (const id of s.on) { $("#it-" + id).classList.add("on"); setStatus(id, "run"); }
+  $("#it-" + s.now).classList.add("now");
+  if (n > 0) { const prev = STEPS[n - 1]; for (const id of prev.on) setStatus(id, EVIDENCE[id] ? EVIDENCE[id][0] : "pass", EVIDENCE[id] ? undefined : "done"); }
+  const log = $("#log"); if (n === 0) log.replaceChildren();
+  log.append(el("p", {}, el("span", { class: "who", text: s.who + ": " }), s.say)); log.scrollTop = log.scrollHeight;
+  $("#phase").textContent = `Step ${n + 1} of ${STEPS.length} · ${s.p}`;
+  $("#bar").style.width = `${((n + 1) / STEPS.length) * 100}%`;
+}
+function finish() {
+  for (const id of STEPS[STEPS.length - 1].on) setStatus(id, "pass", "done");
+  document.querySelectorAll(".it.now").forEach((e) => e.classList.remove("now"));
+  setStatus("rev", "pass", "done");
+  const out = $("#outcome"); out.replaceChildren(
+    ...["tc1", "tc2", "tc3", "tc4", "a11y"].map((id) => el("button", { class: "btn", type: "button", onclick: () => showDetail(id) },
+      chip(EVIDENCE[id][0]), ITEMS.find((x) => x.id === id).t)));
+  $("#result").classList.add("show");
+  $("#log").append(el("p", {}, el("b", { text: "Done. " }), "3 passed, 1 real bug found, 1 honestly unverified, and 3 cards waiting for you."));
+  $("#phase").textContent = "Finished"; stop();
+}
+function showDetail(id) {
+  const d = $("#detail"); const e = EVIDENCE[id];
+  if (!e) { d.textContent = ITEMS.find((x) => x.id === id).t + ": part of the plan and follow-up; it produces no verdict of its own."; }
+  else { d.replaceChildren(chip(e[0]), " ", el("b", { text: ITEMS.find((x) => x.id === id).t }), el("br"), e[1]); }
+  d.classList.add("show"); $("#result").classList.add("show");
+}
+function next() { if (at < STEPS.length) { apply(at); at++; } else finish(); }
+function stop() { clearInterval(timer); timer = null; $("#play").textContent = "▶ Play"; }
+$("#play").addEventListener("click", () => {
+  if (timer) { stop(); return; }
+  if (at >= STEPS.length) reset();
+  $("#play").textContent = "❚❚ Pause"; next(); timer = setInterval(next, reduced ? 600 : 2200);
+});
+$("#step").addEventListener("click", () => { stop(); next(); });
+function reset() { stop(); at = 0; buildLanes(); $("#log").replaceChildren(el("p", { class: "muted", text: "Press Play or Step." }));
+  $("#result").classList.remove("show"); $("#detail").classList.remove("show"); $("#phase").textContent = "Ready"; $("#bar").style.width = "0"; }
+$("#reset").addEventListener("click", reset);
+buildLanes();
+
+/* ── Agents ── */
+const AGENTS = [
+  ["Plan", "Orchestrator", "yes", "Checks the story is ready to test and picks the kinds of testing; for regression, replays the suite, or only the cases recent code changes could affect.", "A vague story becomes a question for you instead of a wasted run."],
+  ["Plan", "Test Designer", "yes", "Writes positive, negative and boundary cases from your tickets, docs and code; one per role where behaviour differs.", "Cases are grounded in what was actually specified, with sources cited."],
+  ["Test", "Smoke", "no", "Checks every service is up and every test user can sign in.", "A broken environment is reported as one issue, not as fifty bugs."],
+  ["Test", "Functional", "yes", "Runs UI cases in a real browser with self-healing element finding.", "Screen changes don't break tests; evidence is captured for every criterion."],
+  ["Test", "API", "partly", "Checks status codes, required fields, latency and authorisation.", "Catches contract breaks the UI hides."],
+  ["Test", "Exploratory", "yes", "Explores like a curious tester: finds server errors, script errors, broken and slow pages.", "Finds what no one wrote a test for, and maps the screens it saw."],
+  ["Test", "Access", "no", "Signs in as each role; proves each reaches only what it should.", "Catches pages hidden from a menu but still reachable."],
+  ["Test", "Test Data", "no", "Creates each run's data through your API before testing, and removes it afterwards.", "Tests never depend on shared data that drifts."],
+  ["Test", "API Contract", "no", "Checks status codes and response shapes against your OpenAPI spec; notices added or removed endpoints.", "Breaking API changes are caught the day they land."],
+  ["Quality", "Cross-user Data", "no", "Replays each user's API reads as every other user, across roles and tenants.", "Catches the costliest bug: one customer seeing another's records."],
+  ["Quality", "Phone & Tablet", "no", "Opens key pages on iPhone, Pixel and iPad: sideways scrolling, tap targets, text size.", "Mobile layout breaks are found before field staff find them."],
+  ["Quality", "Accessibility", "no", "Audits key pages for WCAG issues with axe-core.", "Accessibility is checked every release, not once a year."],
+  ["Quality", "Performance", "no", "Measures web vitals against budgets and an approved baseline.", "Slowdowns are caught before customers notice."],
+  ["Quality", "Visual", "no", "Compares screenshots with approved baselines.", "Layout regressions show up as a diff, not a complaint."],
+  ["Quality", "Security (passive)", "no", "Checks headers, cookies, CORS, error leakage and anonymous API access, with no attacks.", "Common misconfigurations are flagged safely on shared environments."],
+  ["Quality", "Cross-browser", "yes", "Re-runs UI cases on Firefox and WebKit (Safari's engine).", "Browser-specific breakage is found before release."],
+  ["Review", "Reviewer", "judge", "Re-judges every result from raw evidence and asks the opposite question.", "A pass you can trust: guesses become “unverified”, never green."],
+  ["Review", "Curator", "no", "Turns a run into decisions for you: knowledge updates, spec-versus-app drift, suite additions, stale knowledge.", "People make the calls; the team does the paperwork."],
+  ["Review", "Bug Reporter", "partly", "Drafts the Jira bug with steps, expected result, screenshots and a duplicate check.", "Bugs arrive ready to file, and only after you approve them."],
+  ["Review", "Auditor", "judge", "Once a week, looks at how the team itself performed and suggests improvements.", "The team gets better over time, with you deciding what changes."],
+];
+const GROUPS = ["All", "Plan", "Test", "Quality", "Review"];
+let group = "All";
+function renderAgents() {
+  $("#agents").replaceChildren(...AGENTS.filter((a) => group === "All" || a[0] === group).map(([g, n, m, what, why]) => {
+    const c = el("div", { class: "card agent", tabindex: "0", role: "button", "aria-expanded": "false" },
+      el("div", { class: "tag", text: g }), el("h3", {}, n, el("span", { class: "model", text: m === "no" ? "no model" : m === "judge" ? "judge model" : m === "partly" ? "model for wording" : "local model" })),
+      el("div", { class: "small", text: what }), el("div", { class: "why", text: "Why it matters: " + why }));
+    const toggle = () => c.setAttribute("aria-expanded", c.getAttribute("aria-expanded") === "true" ? "false" : "true");
+    c.addEventListener("click", toggle); c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+    return c; }));
+}
+$("#filters").replaceChildren(...GROUPS.map((g) => { const b = el("button", { class: "chip", type: "button", "aria-pressed": String(g === group), text: g });
+  b.addEventListener("click", () => { group = g; document.querySelectorAll("#filters .chip").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); renderAgents(); }); return b; }));
+renderAgents();
+
+/* ── Roles ── */
+const MENU = ["Dashboard", "Projects", "Workers", "Reports", "Payroll", "Admin settings"];
+const ROLES = {
+  "Company admin": { sees: MENU, open: MENU },
+  "Supervisor": { sees: ["Dashboard", "Projects", "Workers", "Reports"], open: ["Dashboard", "Projects", "Workers", "Reports"] },
+  "Worker": { sees: ["Dashboard", "Projects"], open: ["Dashboard", "Projects"] },
+};
+let role = "Company admin", discovered = false;
+function renderRole() {
+  const r = ROLES[role];
+  $("#mockurl").textContent = `qa.acme-portal.test · signed in as ${role.toLowerCase()}`;
+  $("#mocknav").replaceChildren(...MENU.map((m) => el("div", { class: r.sees.includes(m) ? "" : "hid", text: m })));
+  const rows = MENU.map((m) => {
+    let k, word;
+    if (r.sees.includes(m)) { k = "pass"; word = "can open"; }
+    else if (discovered && role === "Worker" && m === "Payroll") { k = "fail"; word = "hidden but opens"; }
+    else if (discovered) { k = "pass"; word = "refused"; }
+    else { k = "wait"; word = "not in menu"; }
+    return el("tr", {}, el("td", { text: "/" + m.toLowerCase().replace(/ /g, "-") }), el("td", {}, chip(k, word)));
+  });
+  $("#mocktable").replaceChildren(el("caption", { class: "sr", text: "Pages and access for " + role }), ...rows);
+  const f = $("#finding");
+  if (discovered && role === "Worker") {
+    f.replaceChildren(chip("fail", "access gap"), " ", el("b", { text: "Worker can open /payroll." }),
+      " It is not in the worker's menu, but the page opens when its address is typed. Reported with screenshots; the learned access matrix is offered to you for approval.");
+    f.classList.add("show");
+  } else f.classList.remove("show");
+}
+$("#roletabs").replaceChildren(...Object.keys(ROLES).map((name) => { const b = el("button", { class: "btn", type: "button", role: "tab", "aria-selected": String(name === role), text: name });
+  b.addEventListener("click", () => { role = name; document.querySelectorAll("#roletabs .btn").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    document.querySelectorAll("#roletabs .btn").forEach((x) => x.classList.toggle("primary", x === b)); renderRole(); });
+  if (name === role) b.classList.add("primary"); return b; }));
+$("#discover").addEventListener("click", () => { discovered = true; role = "Worker";
+  document.querySelectorAll("#roletabs .btn").forEach((x) => { const on = x.textContent === "Worker"; x.setAttribute("aria-selected", String(on)); x.classList.toggle("primary", on); });
+  $("#discover").textContent = "✓ Roles discovered"; renderRole(); });
+renderRole();
+
+/* ── Policy demo ── */
+function send(prod) {
+  const p1 = $("#p1"), p2 = $("#p2"), g = $("#guardnode"), t = $("#target"), msg = $("#guardmsg");
+  [p1, p2].forEach((p) => p.classList.remove("go")); g.className = "node"; t.className = "node";
+  t.textContent = prod ? "app.acme.com (production)" : "qa.acme-portal.test";
+  void p1.offsetWidth; p1.classList.add("go"); msg.textContent = "";
+  setTimeout(() => {
+    if (prod) { g.classList.add("blocked"); msg.replaceChildren(chip("block", "blocked"), " Production host: refused before it leaves the machine, and written to the ledger."); }
+    else { g.classList.add("ok"); p2.classList.add("go"); setTimeout(() => { t.classList.add("ok"); msg.replaceChildren(chip("pass", "allowed"), " A QA host for this run: the request goes through."); }, reduced ? 0 : 1100); }
+  }, reduced ? 0 : 1100);
+}
+$("#toprod").addEventListener("click", () => send(true)); $("#toqa").addEventListener("click", () => send(false));
+
+/* ── Approval cards ── */
+const CARDS = [
+  { kind: "Drift", title: "ACME-142: same message for unknown addresses", body: "The knowledge base says unknown addresses get the same message. The app on QA says “No account found”.",
+    opts: [["App is right: update the knowledge base", "The knowledge base is updated, the old text kept as history, and future tests expect the new behaviour."],
+           ["App is wrong: draft a bug", "A bug draft with steps, expected result, screenshots and a duplicate check is prepared for you to file in Jira."],
+           ["Needs a business decision", "Recorded for the product owner; nothing changes until it is decided."]] },
+  { kind: "Bug draft", title: "[qa] Password reset reveals whether an account exists", body: "Steps, expected (cites ACME-142), actual, 2 screenshots attached. No duplicate found.",
+    opts: [["File it in Jira", "Filed in the project's Jira with the screenshots attached. You can edit the wording first."],
+           ["Discard", "Nothing is filed. The finding stays in the run's report."]] },
+];
+$("#cards").replaceChildren(...CARDS.map((c) => { const out = el("div", { class: "out", "aria-live": "polite" });
+  return el("div", { class: "card cardq" }, el("div", { class: "tag small muted", text: c.kind }), el("h3", { text: c.title }), el("p", { class: "small", text: c.body }),
+    el("div", { class: "opts" }, ...c.opts.map(([label, result], i) => el("button", { class: "btn", type: "button", onclick: () => { out.replaceChildren(chip("pass", "applied"), " ", result); out.classList.add("show"); } }, `${i + 1}. ${label}`))), out); }));
+
+/* ── Diagrams ── */
+const DIAGRAMS = [
+  ["A test run", "diagrams/architecture.svg", "You ask for a test; the server starts the dispatcher, plain code that runs one agent at a time; agents use the local model only to plan and judge, read the knowledge base, and reach the app only through the policy guard, which refuses production; an evidence gate checks results and questions become cards."],
+  ["Knowledge", "diagrams/knowledge-flow.svg", "Connectors import your sources into the knowledge base; learned knowledge goes to proposal cards, and only your answer adds it, files a Jira bug or saves an access matrix."],
+  ["One run, part 1", "diagrams/test-run-plan.svg", "You say test this; the planners ask the local model whether the story is ready; Smoke checks the environment; the Test Designer asks the model for cases from the knowledge base."],
+  ["One run, part 2", "diagrams/test-run-execute.svg", "Cases run if Smoke passed, otherwise they are held as an environment issue; results pass the evidence gate and an independent review; the Curator turns the run into cards for you."],
+];
+function showDiagram(i) { const [, src, alt] = DIAGRAMS[i]; const img = $("#dimg"); img.src = src; img.alt = alt;
+  document.querySelectorAll("#dtabs .chip").forEach((b, j) => { b.setAttribute("aria-selected", String(i === j)); b.setAttribute("aria-pressed", String(i === j)); }); }
+$("#dtabs").replaceChildren(...DIAGRAMS.map(([label], i) => { const b = el("button", { class: "chip", type: "button", role: "tab", "aria-pressed": String(i === 0), "aria-selected": String(i === 0), text: label });
+  b.addEventListener("click", () => showDiagram(i)); return b; }));
+showDiagram(0);
+</script>
+</body>
+</html>

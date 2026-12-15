@@ -62,6 +62,7 @@ class RepoConfig:
     name: str = ""                    # override auto-detected slug
     username: str = ""                # Bitbucket username for auth
     local_path: Path | None = None    # if already cloned, skip git clone
+    token_url: str = field(default="", repr=False)   # pre-authenticated clone URL (GitHub/GitLab/Bitbucket token)
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -104,9 +105,10 @@ class CodeIngestor:
         branch: str = "main",
         name: str = "",
         username: str = "",
+        token_url: str = "",
     ) -> "CodeIngestor":
         """Register a repository for syncing. Returns self for chaining."""
-        self._repos.append(RepoConfig(url=url, branch=branch, name=name, username=username))
+        self._repos.append(RepoConfig(url=url, branch=branch, name=name, username=username, token_url=token_url))
         return self
 
     # ── Git helpers ───────────────────────────────────────────────────────────
@@ -132,6 +134,8 @@ class CodeIngestor:
         # SSH URLs need no credential injection
         if repo.url.startswith("git@") or repo.url.startswith("ssh://"):
             return repo.url
+        if repo.token_url:
+            return repo.token_url
         if not repo.username:
             return repo.url
         password = load_credential(repo.username)

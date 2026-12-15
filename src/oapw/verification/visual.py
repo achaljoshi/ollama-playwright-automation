@@ -243,15 +243,12 @@ def _compute_diff(
 
         return diff_ratio, diff_path
 
-    except ImportError:
-        # Pillow not installed — fall back to raw byte comparison
+    except Exception:
+        # Pillow/numpy missing, or an image that cannot be decoded: never report "identical" by default.
+        # Fall back to comparing the raw bytes: identical files are a 0 diff, anything else is a change.
         bytes_a = baseline.read_bytes()
         bytes_b = current.read_bytes()
         if bytes_a == bytes_b:
             return 0.0, None
-        # Rough estimate: compare file sizes
         size_diff = abs(len(bytes_a) - len(bytes_b)) / max(len(bytes_a), 1)
-        return min(1.0, size_diff), None
-
-    except Exception:
-        return 0.0, None
+        return (min(1.0, size_diff) if size_diff else 1.0), None   # same size, different bytes: changed

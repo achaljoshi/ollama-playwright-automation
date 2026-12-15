@@ -43,6 +43,14 @@ if TYPE_CHECKING:
     pass
 
 
+def _get_rag_safe():
+    try:
+        from oapw.knowledge.rag import get_rag_retriever
+        return get_rag_retriever()
+    except Exception:
+        return None
+
+
 class _JudgmentResponse(BaseModel):
     classification: JudgmentClassification
     confidence: float = 0.5
@@ -73,11 +81,18 @@ class JudgmentEngine:
         kb: object | None = None,
         use_kb: bool = True,
     ) -> None:
+        cfg = get_config()
         self._ollama = ollama or get_ollama_client()
-        self._model = model or get_config().ollama_default_model
-        self._kb = kb
+        self._model = model or (cfg.ollama_judge_model or cfg.ollama_default_model)
         self._use_kb = use_kb
         self._cache = get_cache()
+        # Auto-wire RAGRetriever if no KB supplied and use_kb is on
+        if kb is not None:
+            self._kb = kb
+        elif use_kb:
+            self._kb = _get_rag_safe()
+        else:
+            self._kb = None
 
     async def judge(
         self,
@@ -145,6 +160,25 @@ class JudgmentEngine:
             )
             snippets = [r.get("text", "") for r in results if r.get("text")]
             return "\n\n".join(snippets[:3]), ""
+        except Exception:
+            return "", ""
+
+    # ── KB search shim — RAGRetriever uses .retrieve(), judgment.py calls .search() ──
+
+    async def _fetch_kb_context(
+        self, test_name: str, query: str, jira_refs: list[str]
+    ) -> tuple[str, str]:
+        if self._kb is None:
+            return "", ""
+        try:
+            # Support both RAGRetriever (.retrieve) and legacy store (.search)
+            if hasattr(self._kb, "retrieve"):
+                snippets = await self._kb.retrieve(query, top_k=3)  # type: ignore[union-attr]
+                text = "\n\n".join(s.text for s in snippets)
+            else:
+                results = await self._kb.search(query=query, top_k=3, linked_jira=jira_refs or None)  # type: ignore[union-attr]
+                text = "\n\n".join(r.get("text", "") for r in results if r.get("text"))
+            return text, ""
         except Exception:
             return "", ""
 

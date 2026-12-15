@@ -67,6 +67,7 @@ class AssertionResult(BaseModel):
     passed: bool
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     explanation: str = ""
+    screenshot: Any = Field(default=None, exclude=True)  # Path | None, not serialised
 
 
 class StepResult(BaseModel):
@@ -77,6 +78,7 @@ class StepResult(BaseModel):
     locator_used: str | None = None
     duration_ms: float = 0.0
     attempt: int = Field(default=1, description="Attempt number (1 = first try)")
+    screenshot: Any = Field(default=None, exclude=True)  # Path | None, not serialised
 
 
 # ── Run-level models ──────────────────────────────────────────────────────────

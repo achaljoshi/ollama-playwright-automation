@@ -1,0 +1,236 @@
+/* QA Agent Team — release go/no-go, environment comparison, recording a flow, test data, the deploy
+   watcher, the daily digest and lessons. Loaded after pages2.js; starts the router. */
+"use strict";
+
+const envSelect = (value) => h("select", {}, ...(S.state.envs || []).map((e) => h("option", { value: e, text: e, selected: e === value })));
+const CALL = { "GO": "passed", "CONDITIONAL": "unverified", "NO-GO": "failed" };
+
+// ── Release go/no-go ─────────────────────────────────────────────────────────
+async function releasePage(view) {
+  const version = h("input", { placeholder: "fix version, e.g. 2026.12", list: "release-versions" });
+  const options = h("datalist", { id: "release-versions" });
+  const env = envSelect();
+  const out = h("div", {});
+  api("GET", "/api/release/versions").then((vs) => fill(options, ...vs.map((v) => h("option", { value: v })))).catch(() => {});
+  const q = () => `version=${encodeURIComponent(version.value.trim())}&env=${encodeURIComponent(env.value)}`;
+  const show = async () => {
+    if (!version.value.trim()) { toast("Pick a release", true); return; }
+    fill(out, panel(h("p", { class: "muted", text: "Reading the release from Jira…" })));
+    try {
+      const r = await api("GET", `/api/release?${q()}`);
+      fill(out,
+        panel(h("div", { class: "row spread" },
+            h("div", { class: "row" }, h("span", { class: "v " + CALL[r.call], style: "font-size:22px;padding:6px 16px", text: r.call }),
+              h("div", {}, h("div", { class: "stat", text: `${r.score} / 100` }), h("div", { class: "muted", text: Object.entries(r.parts).map(([k, v]) => `${k} ${v}`).join(" · ") }))),
+            h("div", { class: "row" },
+              h("a", { href: `/api/release/report.html?${q()}`, target: "_blank", rel: "noopener" }, h("button", { text: "Open the one-page report" })),
+              h("a", { href: `/api/release/report.pdf?${q()}` }, h("button", { class: "primary", text: "Download PDF" })))),
+          r.reasons.length ? h("ul", {}, ...r.reasons.map((x) => h("li", { text: x }))) : h("p", { text: "No open risks found." })),
+        h("div", { class: "grid g4" },
+          panel(h("div", { class: "stat-label", text: "Stories tested" }), h("div", { class: "stat", text: `${r.tested}/${r.story_count}` })),
+          panel(h("div", { class: "stat-label", text: "Results passing" }), h("div", { class: "stat", text: `${Math.round(r.pass_rate * 100)}%` })),
+          panel(h("div", { class: "stat-label", text: "Open bugs" }), h("div", { class: "stat", text: r.bugs.length })),
+          panel(h("div", { class: "stat-label", text: `Regression passing on ${r.env}` }), h("div", { class: "stat", text: `${r.regression.passed}/${r.regression.cases}` }),
+            r.regression.not_run ? h("div", { class: "muted", text: `${r.regression.not_run} not run here yet` }) : null)),
+        panel(h("h2", { text: "Stories" }), r.stories.length ? h("table", {}, h("tr", {}, ...["Story", "Summary", "Jira status", `Latest run on ${r.env}`, ""].map((t) => h("th", { text: t }))),
+          ...r.stories.map((s) => h("tr", {}, h("td", {}, h("a", { href: s.url, target: "_blank", rel: "noopener", class: "mono", text: s.key })),
+            h("td", { text: s.summary }), h("td", { text: s.status }),
+            h("td", {}, s.run ? h("a", { href: `#/runs/${s.run.task}` }, verdict(s.run.failed ? "failed" : s.run.status === "done" ? "passed" : "running",
+              `${s.run.task}: ${s.run.passed}✓ ${s.run.failed}✗ ${s.run.unverified}?`)) : verdict("failed", "not tested")),
+            h("td", {}, s.run ? null : h("button", { class: "small", text: "Test this", onclick: () =>
+              act(() => api("POST", "/api/stories/test", { keys: [s.key], env: r.env }), `Testing ${s.key}`) })))))
+          : h("p", { class: "muted", text: "No stories in this release." })),
+        panel(h("h2", { text: "Open bugs in the release" }), r.bugs.length ? h("table", {}, ...r.bugs.map((b) => h("tr", {},
+          h("td", {}, h("a", { href: b.url, target: "_blank", rel: "noopener", class: "mono", text: b.key })), h("td", { text: b.priority }),
+          h("td", { text: b.summary }), h("td", { text: b.status })))) : h("p", { class: "muted", text: "None." })));
+    } catch (e) { fill(out, panel(h("p", { text: e.message }))); }
+  };
+  fill(view, h("h1", { text: "Release go/no-go" }),
+    h("p", { class: "sub", text: "One page for a Jira release on one environment: which stories were tested and how, open bugs, the regression suite, and a score with the reasons. Download it as a PDF for the release meeting." }),
+    panel(h("div", { class: "row" }, field("Release (fix version)", version), options, field("Environment", env),
+      h("button", { class: "primary", text: "Build the report", onclick: show }))), out);
+}
+
+// ── Compare environments ─────────────────────────────────────────────────────
+async function comparePage(view, id) {
+  const [history, project] = await Promise.all([api("GET", "/api/compare"), api("GET", "/api/project")]);
+  const envs = S.state.envs || [];
+  const a = envSelect(envs[0]), b = envSelect(envs[1] || envs[0]);
+  const role = h("select", {}, h("option", { value: "", text: "first test user" }), ...project.role_names.map((r) => h("option", { value: r, text: r })));
+  const log = h("div", {});
+  const result = h("div", {});
+  const showResult = async (rid) => {
+    const r = await api("GET", `/api/compare/${rid}`);
+    const sev = { high: "failed", medium: "unverified", low: "none", info: "none" };
+    fill(result, panel(h("div", { class: "row spread" }, h("h2", { text: `${r.a} vs ${r.b}` }), h("span", { class: "muted", text: time(r.at) })),
+      h("p", { class: "muted", text: `Builds: ${r.a} ${r.versions[r.a]} · ${r.b} ${r.versions[r.b]}. Signed in as: ${r.a} ${r.signed_in[r.a] || "nobody"} · ${r.b} ${r.signed_in[r.b] || "nobody"}.` }),
+      r.differences.length ? h("table", {}, h("tr", {}, ...["Page", "What differs", r.a, r.b, ""].map((t) => h("th", { text: t }))),
+        ...r.differences.map((d) => h("tr", {}, h("td", { class: "mono", text: d.page }), h("td", { text: d.what }),
+          h("td", { text: String(d.a) }), h("td", { text: String(d.b) }), h("td", {}, verdict(sev[d.severity], d.severity)))))
+        : h("p", {}, verdict("passed", "no differences"), " on the pages compared."),
+      h("h3", { text: "Regression cases with different results" }),
+      r.suite.length ? h("table", {}, ...r.suite.map((s) => h("tr", {}, h("td", { class: "mono", text: s.case }),
+        h("td", {}, verdict(s.a === "passed" ? "passed" : s.a === "failed" ? "failed" : "none", `${r.a}: ${s.a}`)),
+        h("td", {}, verdict(s.b === "passed" ? "passed" : s.b === "failed" ? "failed" : "none", `${r.b}: ${s.b}`)))))
+        : h("p", { class: "muted", text: "Same results (or not run on both)." })));
+  };
+  fill(view, h("h1", { text: "Compare environments" }),
+    h("p", { class: "sub", text: "Opens the same pages in two environments as the same role and lists what differs: status, where a page ends up, titles and headings, the menu, script errors, load time and the build, plus regression results. Catches configuration and data drift before a release." }),
+    panel(h("div", { class: "row" }, field("Environment A", a), field("Environment B", b), field("Signed in as", role),
+      h("button", { class: "primary", text: "Compare", disabled: envs.length < 2, onclick: () =>
+        act(() => api("POST", "/api/compare", { a: a.value, b: b.value, role: role.value }), "Comparison started")
+          .then((j) => jobLog(j.id, log, async () => { const hs = await api("GET", "/api/compare"); if (hs.length) showResult(hs[0].id); })) })),
+      envs.length < 2 ? h("p", { class: "muted", text: "Add a second test environment in Setup first." }) : null,
+      h("p", { class: "muted", style: "font-size:12px", text: `Pages: home + the key pages from Setup (${(project.key_pages || []).length}).` }), log),
+    result,
+    history.length ? panel(h("h2", { text: "Earlier comparisons" }), h("table", {}, ...history.map((x) => h("tr", { class: "click", onclick: () => showResult(x.id) },
+      h("td", { class: "muted", text: time(x.at) }), h("td", { text: `${x.a} vs ${x.b}` }), h("td", { text: `${x.differences} difference(s)` }),
+      h("td", { text: `${x.suite} case(s) differ` }))))) : null);
+  if (history.length) showResult(history[0].id);
+}
+
+// ── Teach by showing ─────────────────────────────────────────────────────────
+async function recordPage(view) {
+  const project = await api("GET", "/api/project");
+  const env = envSelect();
+  const role = h("select", {}, h("option", { value: "", text: "not signed in" }), ...project.role_names.map((r) => h("option", { value: r, text: r })));
+  const title = h("input", { placeholder: "optional: e.g. Create a job for a new customer", style: "min-width:320px" });
+  const log = h("div", {});
+  fill(view, h("h1", { text: "Record a flow" }),
+    h("p", { class: "sub", text: "Show the team a flow once. A browser window opens, already signed in as the role you pick; do the flow, add checks with the Inspector's 'Assert visibility' / 'Assert text' buttons, then close the window. It becomes a test case in plain words, for you to approve into the regression suite (and, if you like, the knowledge base)." }),
+    panel(h("div", { class: "row" }, field("Environment", env), field("Sign in as", role), field("Name of the flow", title),
+      h("button", { class: "primary", text: "Open the recorder", onclick: () =>
+        act(() => api("POST", "/api/record", { env: env.value, role: role.value, title: title.value }), "Recorder opening — look for the new browser window")
+          .then((j) => jobLog(j.id, log, () => loadState())) })),
+      h("p", { class: "muted", style: "font-size:12px", text: "Passwords you type are never kept (they become <password>). The signed-in session given to the recorder is deleted when the window closes. Production is refused." }),
+      log));
+}
+
+// ── Test data ────────────────────────────────────────────────────────────────
+function requestEditor(req, services) {
+  const method = h("select", {}, ...["POST", "PUT", "PATCH", "DELETE", "GET"].map((m) => h("option", { value: m, text: m, selected: m === (req.method || "POST") })));
+  const service = h("select", {}, h("option", { value: "", text: "main API" }), ...services.map((s) => h("option", { value: s, text: s, selected: s === req.service })));
+  const path = h("input", { value: req.path || "", placeholder: "/api/customers  or  /api/customers/{{customer_id}}", style: "min-width:280px" });
+  const body = h("textarea", { value: req.body || "", placeholder: '{"name": "{{run}} customer"}', style: "min-height:50px" });
+  const save = h("input", { value: Object.entries(req.save || {}).map(([k, v]) => `${k}=${v}`).join(", "), placeholder: "customer_id=id, job_id=data.id" });
+  const box = h("div", { class: "env-box" },
+    h("div", { class: "row" }, method, service, path, h("button", { class: "small", text: "✕", "aria-label": "Remove call", onclick: () => box.remove() })),
+    field("Body (JSON)", body), field("Save from the answer (name=key.path, …)", save));
+  box.read = () => ({ method: method.value, service: service.value, path: path.value.trim(), body: body.value.trim(),
+    save: Object.fromEntries(save.value.split(",").map((x) => x.split("=").map((y) => y.trim())).filter(([k, v]) => k && v)) });
+  return box;
+}
+
+function recipeEditor(r, envs, services) {
+  const name = h("input", { value: r.name || "", placeholder: "customer-with-job" });
+  const desc = h("input", { value: r.description || "", placeholder: "A customer with one open job", style: "min-width:280px" });
+  const auto = h("input", { type: "checkbox", checked: !!r.auto });
+  const envSet = new Set(r.envs || []);
+  const envChips = pickChips(envs.map((e) => [e, e]), envSet);
+  envChips.forEach((b) => { const on = envSet.has(b.textContent); b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+  const setup = h("div", {}, ...(r.setup || []).map((q) => requestEditor(q, services)));
+  const teardown = h("div", {}, ...(r.teardown || []).map((q) => requestEditor(q, services)));
+  const box = h("div", { class: "panel" },
+    h("div", { class: "row spread" }, h("div", { class: "row" }, field("Name", name), field("What it creates", desc)),
+      h("div", { class: "row" },
+        h("button", { class: "small", text: "Try it", onclick: async () => {
+          const env = prompt(`Environment to create '${name.value}' on (${envs.join(", ")})`, envs[0] || "");
+          if (env) act(() => api("POST", "/api/testdata/try", { recipe: name.value.trim(), env }), "Trying it (save first)")
+            .then((t) => { location.hash = `#/runs/${t.task}`; });
+        } }),
+        h("button", { class: "small danger", text: "Remove", onclick: () => box.remove() }))),
+    h("div", { class: "row", style: "margin-top:6px" }, h("span", { class: "muted", text: "Environments (none = all):" }), envChips,
+      h("label", { class: "row", style: "margin-left:auto" }, auto, "Use in every run")),
+    h("h3", { text: "Setup: calls that create the data" }), setup, h("button", { class: "small", text: "+ Call", onclick: () => setup.append(requestEditor({}, services)) }),
+    h("h3", { text: "Teardown: calls that remove it (run after the tests, even if they failed)" }), teardown,
+    h("button", { class: "small", text: "+ Call", onclick: () => teardown.append(requestEditor({ method: "DELETE" }, services)) }));
+  box.read = () => ({ name: name.value.trim(), description: desc.value.trim(), auto: auto.checked, envs: [...envSet],
+    setup: [...setup.children].map((c) => c.read()), teardown: [...teardown.children].map((c) => c.read()) });
+  return box;
+}
+
+async function testdataPage(view) {
+  const t = await api("GET", "/api/testdata");
+  const list = h("div", {}, ...t.recipes.map((r) => recipeEditor(r, t.envs, t.services)));
+  const save = () => act(() => api("PUT", "/api/testdata", { recipes: [...list.children].map((b) => b.read()) }), "Test data saved").then(() => testdataPage(view));
+  fill(view, h("div", { class: "row spread" }, h("h1", { text: "Test data" }), h("button", { class: "primary", text: "Save", onclick: save })),
+    h("p", { class: "sub", text: "Data a run creates through your API before testing, and removes afterwards, so tests never depend on shared data that drifts. {{run}} is a unique tag for the run (e.g. qa-T12-4f9c). Values saved from an answer ({{customer_id}}) can be used by the next calls and are given to the tests. Writes follow the environment's mode: a read-mostly environment refuses them." }),
+    list,
+    h("div", { class: "row" }, h("button", { text: "+ Recipe", onclick: () => list.append(recipeEditor({ setup: [{ method: "POST" }], teardown: [{ method: "DELETE" }] }, t.envs, t.services)) }),
+      h("button", { class: "primary", text: "Save", onclick: save })));
+}
+
+// ── Schedules: deploy watcher and daily digest ───────────────────────────────
+async function deployPanel() {
+  const d = await api("GET", "/api/deploys");
+  const out = h("div", {});
+  return panel(h("h2", { text: "Deploy watcher" }),
+    h("p", { class: "muted", text: "Environments with 'Test new builds automatically' (Setup) are checked every 2 minutes. A new build starts a run by itself." }),
+    d.watched.length ? h("table", {}, h("tr", {}, ...["Environment", "Build now", "Runs", ""].map((x) => h("th", { text: x }))),
+      ...d.watched.map((w) => h("tr", {}, h("td", { text: w.env }), h("td", { class: "mono", text: w.last ? w.last.version : "not read yet" }),
+        h("td", { class: "muted", text: w.types.join(", ") }),
+        h("td", {}, h("button", { class: "small", text: "Check now", onclick: () => act(() => api("POST", "/api/deploys/check", { env: w.env }))
+          .then((r) => fill(out, h("p", { class: "muted", text: r.changed ? `New build ${r.version} (was ${r.was}): run ${r.task} started.` : `${r.env}: ${r.version}${r.note ? " — " + r.note : " (unchanged)"}` }))) })))))
+      : h("p", {}, "No environment is watched yet. ", h("a", { href: "#/setup", text: "Turn it on in Setup" }), "."),
+    out,
+    d.history.length ? h("details", {}, h("summary", { text: `Builds seen (${d.history.length})` }), h("table", {}, ...d.history.map((x) => h("tr", {},
+      h("td", { class: "muted", text: time(x.seen_at) }), h("td", { text: x.env }), h("td", { class: "mono", text: x.version }),
+      h("td", {}, x.task_id ? h("a", { href: `#/runs/${x.task_id}`, text: x.task_id }) : h("span", { class: "muted", text: x.note })))))) : null);
+}
+
+async function digestPanel() {
+  const n = await api("GET", "/api/notify");
+  const inp = (v, ph) => h("input", { value: v || "", placeholder: ph || "" });
+  const f = { daily_at: h("input", { type: "time", value: n.daily_at || "" }), weekdays: h("input", { type: "checkbox", checked: n.weekdays_only }),
+    teams: h("input", { type: "checkbox", checked: n.teams }), slack: h("input", { type: "checkbox", checked: n.slack }),
+    teams_url: h("input", { type: "password", placeholder: n.secrets.teams_webhook ? "•••••• stored" : "Teams incoming webhook URL", autocomplete: "off" }),
+    slack_url: h("input", { type: "password", placeholder: n.secrets.slack_webhook ? "•••••• stored" : "Slack incoming webhook URL", autocomplete: "off" }),
+    email_to: inp((n.email_to || []).join(", "), "qa-lead@example.com, pm@example.com"), smtp_host: inp(n.smtp_host, "smtp.office365.com"),
+    smtp_port: h("input", { type: "number", value: n.smtp_port || 587, style: "width:90px" }), smtp_user: inp(n.smtp_user, "sender account"),
+    smtp_from: inp(n.smtp_from, "qa-bot@example.com"),
+    smtp_pw: h("input", { type: "password", placeholder: n.secrets.smtp_password ? "•••••• stored" : "SMTP password", autocomplete: "new-password" }),
+    auto: h("input", { type: "checkbox", checked: n.auto_send }) };
+  const preview = h("div", {});
+  const save = () => act(() => api("PUT", "/api/notify", { daily_at: f.daily_at.value, weekdays_only: f.weekdays.checked, teams: f.teams.checked,
+    slack: f.slack.checked, email_to: f.email_to.value.split(",").map((x) => x.trim()).filter(Boolean), smtp_host: f.smtp_host.value.trim(),
+    smtp_port: Number(f.smtp_port.value) || 587, smtp_user: f.smtp_user.value.trim(), smtp_from: f.smtp_from.value.trim(), auto_send: f.auto.checked,
+    secrets: { teams_webhook: f.teams_url.value || null, slack_webhook: f.slack_url.value || null, smtp_password: f.smtp_pw.value || null } }), "Digest settings saved");
+  return panel(h("h2", { text: "Daily digest" }),
+    h("p", { class: "muted", text: `The last day of testing in a few lines. Each digest waits for your approval on the Approvals page unless you allow sending without asking. Ready channels: ${n.channels.join(", ") || "none yet"}. Webhook URLs and the SMTP password go to the OS keyring.` }),
+    h("div", { class: "row" }, field("Every day at", f.daily_at), h("label", { class: "row" }, f.weekdays, "Weekdays only")),
+    h("div", { class: "row", style: "margin-top:8px" }, h("label", { class: "row" }, f.teams, "Microsoft Teams"), f.teams_url, h("label", { class: "row" }, f.slack, "Slack"), f.slack_url),
+    h("details", { style: "margin-top:8px" }, h("summary", { text: "Email" }),
+      h("div", { class: "row" }, field("To", f.email_to)), h("div", { class: "row" }, field("SMTP server", f.smtp_host), field("Port", f.smtp_port),
+        field("User", f.smtp_user), field("Password", f.smtp_pw), field("From", f.smtp_from))),
+    h("label", { class: "row", style: "margin-top:8px" }, f.auto, "Send without asking me each time"),
+    h("div", { class: "row", style: "margin-top:10px" }, h("button", { class: "primary", text: "Save digest settings", onclick: save }),
+      h("button", { text: "Preview", onclick: async () => { const d = await api("GET", "/api/notify/preview"); fill(preview, h("div", { class: "log", text: d.text })); } }),
+      h("button", { text: "Prepare one now (for approval)", onclick: () => act(() => api("POST", "/api/notify/propose"), "Digest card created: see Approvals").then(loadState) })),
+    preview);
+}
+
+const _schedules = VIEWS.schedules;
+VIEWS.schedules = async (view) => {
+  await _schedules(view);
+  const [dp, np] = await Promise.all([deployPanel().catch((e) => panel(h("p", { text: e.message }))), digestPanel().catch((e) => panel(h("p", { text: e.message })))]);
+  view.append(dp, np);
+};
+
+// ── Insights: what the team learned from you ─────────────────────────────────
+const _insights = VIEWS.insights;
+VIEWS.insights = async (view) => {
+  await _insights(view);
+  const ls = await api("GET", "/api/lessons").catch(() => []);
+  const said = { verdict: (l) => `correct verdict: ${l.verdict}`, not_a_bug: () => "not a bug", real_bug: () => "a real bug" };
+  view.append(panel(h("h2", { text: `What the team learned from you (${ls.length})` }),
+    h("p", { class: "muted", text: "Your corrections and bug decisions. Before judging a similar check, the model sees the three closest as examples. Delete any that no longer hold." }),
+    ls.length ? h("table", {}, ...ls.map((l) => h("tr", {}, h("td", { class: "muted", text: time(l.created_at) }),
+      h("td", {}, h("b", { text: l.criterion }), l.note ? h("div", { class: "muted", text: l.note }) : null),
+      h("td", {}, h("span", { class: "chip", text: (said[l.kind] || (() => l.kind))(l) })),
+      h("td", { class: "mono muted", text: l.source }),
+      h("td", {}, h("button", { class: "small danger", text: "Delete", onclick: () => act(() => api("DELETE", `/api/lessons/${l.id}`), "Deleted").then(() => route()) })))))
+      : h("p", { class: "muted", text: "Nothing yet. Use 'Correct this verdict' on a run, or answer a bug draft." })));
+};
+
+Object.assign(VIEWS, { release: releasePage, compare: (v) => comparePage(v), record: recordPage, testdata: testdataPage });
+route();

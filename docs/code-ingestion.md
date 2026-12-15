@@ -34,24 +34,28 @@ With code indexed:
 ### 1. Store Bitbucket credentials
 
 ```bash
-oapw auth bitbucket --username your-bitbucket-username
-# Bitbucket App Password: [hidden input]
+qa-team auth bitbucket --username your-bitbucket-username
+# Bitbucket API token: [hidden input]
 ```
 
-**Getting a Bitbucket App Password:**
-1. Go to **Bitbucket** → **Personal Settings** → **App Passwords**
-2. Click **Create app password**
-3. Enable: **Repositories: Read** (only permission needed)
-4. Copy the generated password and paste it when prompted
+**Getting a Bitbucket API token:**
+1. Go to https://id.atlassian.com/manage-profile/security/api-tokens
+2. Click **Create API token**, name it (e.g. "qa-agent-team-repos")
+3. Copy the token and paste it when prompted
+
+> SSH URLs (`git@bitbucket.org:...`) bypass token auth entirely — the local SSH key handles authentication. No `--username` needed for SSH.
 
 ### 2. Sync your repos
 
 ```bash
-oapw kb sync \
-  --repo https://bitbucket.org/workspace/backend-api \
-  --repo https://bitbucket.org/workspace/frontend-app \
-  --branch main \
-  --username your-bitbucket-username
+# Sync all repos from .env (reads BITBUCKET_REPO_1..N and BITBUCKET_BRANCH)
+qa-team kb sync --all-repos
+
+# Or sync specific repos with SSH URLs (no credentials needed)
+qa-team kb sync \
+  --repo git@bitbucket.org:workspace/backend-api.git \
+  --repo git@bitbucket.org:workspace/frontend-app.git \
+  --branch qa
 ```
 
 First sync clones the repos and indexes everything. Subsequent syncs are incremental.
@@ -72,7 +76,7 @@ Store:   cache.set("code", "last_sha:backend-api", current_sha)
 
 ### Incremental sync
 
-On every subsequent `oapw kb sync --repo ...`:
+On every subsequent `qa-team kb sync --repo ...`:
 
 ```
 Pull:    git pull origin main
@@ -239,10 +243,10 @@ for s in snippets:
 
 ```bash
 # Clear everything (all sources)
-oapw kb clear --yes
+qa-team kb clear --yes
 
 # Then re-sync just code
-oapw kb sync --repo https://bitbucket.org/workspace/backend-api --username user
+qa-team kb sync --repo https://bitbucket.org/workspace/backend-api --username user
 ```
 
 Programmatically clear a specific repo:
@@ -305,42 +309,54 @@ Tunable constants in `code_ingest.py` (edit source if needed):
 | Constant | Default | Description |
 |---|---|---|
 | `_MAX_FILE_BYTES` | `300_000` | Skip files larger than this (300 KB) |
+| `_MAX_FILE_LINES` | `3_000` | Skip files with more than this many lines (e.g. EF Core snapshots) |
 | `_BATCH_SIZE` | `20` | ChromaDB upsert batch size |
 | `_SKIP_DIRS` | see source | Directories to skip entirely |
 | `_INDEXABLE_EXTENSIONS` | see source | File extensions to index |
+
+### Embedding model context window
+
+The embedding model (`nomic-embed-text`) is configured to use its full 8,192-token context window:
+
+```python
+# src/oapw/core/ollama_client.py
+payload = {
+    "model": embed_model,
+    "prompt": text,
+    "options": {"num_ctx": 8192},  # prevents 500 errors on large code chunks
+}
+```
+
+Without this, Ollama uses a lower default and returns HTTP 500 for large method chunks.
 
 ---
 
 ## Troubleshooting
 
-### "Authentication failed" when cloning
+### SSH is the recommended authentication method
 
-```bash
-# Verify the credential is stored
-python -c "import keyring; print(keyring.get_password('oapw-bitbucket', 'your-username'))"
-
-# Re-store it
-oapw auth bitbucket --username your-username
-```
+Use `git@bitbucket.org:workspace/repo.git` URLs. SSH keys bypass token auth entirely.
+Verify your SSH key is registered: `ssh -T git@bitbucket.org`
 
 ### "Failed to clone" with a public repo
 
 Public repos don't need credentials. Pass the URL directly without `--username`:
 
 ```bash
-oapw kb sync --repo https://github.com/your-org/public-repo
+qa-team kb sync --repo https://github.com/your-org/public-repo
 ```
 
 ### Repo is up to date but new files aren't indexed
 
 The incremental sync compares git SHAs. If the SHA didn't change (e.g., you checked out the same commit), no files are reprocessed. To force a full re-index:
 
-```python
-from oapw.cache.manager import get_cache
-get_cache().delete("code", "last_sha:your-repo-name")
-```
+```bash
+# Use the helper script to reset a repo's SHA and optionally clear its chunks:
+poetry run python scripts/clear_repo_cache.py your-repo-name
 
-Then run `oapw kb sync --repo ...` again.
+# Then re-sync
+qa-team kb sync --repo git@bitbucket.org:workspace/your-repo-name.git --branch qa
+```
 
 ### ChromaDB not installed
 

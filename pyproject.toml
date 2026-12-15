@@ -1,7 +1,7 @@
 [tool.poetry]
 name = "oapw"
 version = "0.1.0"
-description = "Local-first AI quality engineering platform — Playwright + Ollama + self-healing locators + QA Agent"
+description = "QA Agent Team — local AI agents that test any web application: Playwright + Ollama + a knowledge base"
 authors = ["Achal Joshi <achaljoshi@example.com>"]
 readme = "README.md"
 packages = [{ include = "oapw", from = "src" }]
@@ -17,10 +17,14 @@ rich = "^13.7"
 typer = "^0.12"
 keyring = "^25.2"
 jinja2 = "^3.1"
-chromadb = {version = "^0.5", optional = true}
+chromadb = "^0.5"
 allure-pytest = {version = "^2.13", optional = true}
-Pillow = {version = "^10.0", optional = true}
+Pillow = ">=10.0"
 click = ">=8.1.0,<8.2.0"
+fastapi = ">=0.115"
+uvicorn = ">=0.30"
+tomli-w = ">=1.0"
+pypdf = ">=4.0"
 
 [tool.poetry.extras]
 knowledge = ["chromadb"]
@@ -37,7 +41,8 @@ mypy = "^1.10"
 black = "^24.4"
 
 [tool.poetry.scripts]
-oapw = "oapw.cli.main:app"
+qa-team = "oapw.cli.main:app"
+oapw = "oapw.cli.main:app"   # old name, kept so existing cron jobs and scripts keep working
 
 [tool.poetry.plugins."pytest11"]
 oapw = "oapw.plugin"
