@@ -200,7 +200,8 @@ async def test_full_pipeline_api_case(acme, monkeypatch):
     api = items["api"]
     assert api.stage == "done" and api.verdict == "passed", api.reason
     assert "reviewed by" in api.reason
-    assert board.get_task(task.id).status == "done"
+    states = [(i.id, i.agent_type, i.stage, i.verdict, i.reason[:160]) for i in board.list_items(task.id)]
+    assert board.get_task(task.id).status == "done", states
     assert board.get_task(task.id).plan["types"] == ["api", "functional"]
 
     summary = report.task_summary(task.id)
