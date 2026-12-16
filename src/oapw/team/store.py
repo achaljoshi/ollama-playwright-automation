@@ -133,6 +133,27 @@ CREATE TABLE IF NOT EXISTS deploys (
     note       TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_deploys_env ON deploys(env, seen_at);
+CREATE TABLE IF NOT EXISTS automated (
+    case_id    TEXT PRIMARY KEY,       -- regression suite case
+    file       TEXT NOT NULL,          -- spec file inside the automation repository
+    branch     TEXT NOT NULL DEFAULT '',
+    pr_url     TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT '',   -- proposed | committed | local | discarded
+    at         TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS filed_bugs (
+    key        TEXT PRIMARY KEY,       -- Jira issue key the team filed (or commented on)
+    card_id    TEXT NOT NULL,
+    task_id    TEXT NOT NULL DEFAULT '',
+    item_id    TEXT NOT NULL DEFAULT '',
+    env        TEXT NOT NULL DEFAULT '',
+    filed_at   TEXT NOT NULL,
+    retested   TEXT NOT NULL DEFAULT ''    -- Jira 'updated' value of the last re-test
+);
+CREATE TABLE IF NOT EXISTS tms_map (
+    case_title TEXT PRIMARY KEY,
+    tms_key    TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lessons (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL,          -- verdict | not_a_bug | real_bug

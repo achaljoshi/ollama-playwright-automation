@@ -489,3 +489,96 @@ def test_service_short_names_come_from_the_project_not_the_code():
     assert qa.url("admin") == "https://admin.qa.acme.test"          # <name>_web
     assert qa.url("money") == "https://billing.qa.acme.test"        # the project's own short name
     assert qa.url("unknown") == "" and qa.url("") == ""
+
+
+# ── Source trust ──────────────────────────────────────────────────────────────
+
+def test_jira_and_code_outrank_wiki_pages_and_old_pages_count_less(monkeypatch):
+    from oapw.knowledge import rag
+
+    class Hit:
+        def __init__(self, i, src, score, **meta):
+            self.id, self.text, self.score = i, f"text {i}", score
+            self.metadata = {"source": src, "title": i, **meta}
+
+    class Store:
+        async def search(self, q, top_k, where=None):
+            return [Hit("wiki", "confluence", 0.80, last_modified="2026-12-01"),
+                    Hit("old-wiki", "confluence", 0.79, last_modified="2023-01-01"),
+                    Hit("ticket", "jira", 0.74), Hit("code", "code", 0.73), Hit("fact", "learned", 0.70)]
+    got = asyncio.run(rag.RAGRetriever(Store()).retrieve("q", top_k=5))
+    order = [s.id for s in got]
+    assert order.index("ticket") < order.index("wiki") and order.index("code") < order.index("wiki")
+    assert order.index("fact") < order.index("wiki") and order[-1] == "old-wiki"
+    assert rag.staleness({"last_modified": "2024-12-01"}, dt.date(2026, 12, 16)) == 0.8
+    assert rag.staleness({}, dt.date(2026, 12, 16)) == 1.0
+    text = rag.RAGRetriever(Store()).format_context(got)
+    assert "CODE, JIRA > DOCUMENT > CONFLUENCE, SHAREPOINT, WEBPAGE" in text and "last edited 2026-12-01" in text
+
+    p = projects.current()
+    p.source_weights = {"confluence": 1.0, "jira": 0.85}                       # the owner can change it
+    projects.save(p)
+    projects.activate("acme")
+    assert [s.id for s in asyncio.run(rag.RAGRetriever(Store()).retrieve("q", top_k=2))][0] == "wiki"
+    p.source_weights = {"jira": 5}
+    with pytest.raises(projects.ProjectError):
+        p.validate()
+
+
+def test_confluence_search_follows_paging(monkeypatch):
+    from oapw.enterprise.atlassian_client import AtlassianClient
+    calls = []
+
+    async def fake_get(self, path, params=None):
+        # Confluence Cloud ignores `start` and pages with an opaque cursor in _links.next
+        assert "start" not in params
+        start = int(params.get("cursor") or 0)
+        calls.append(start)
+        limit, total = params["limit"], 60
+        results = [{"id": str(i), "title": f"P{i}"} for i in range(start, min(start + limit, total))]
+        nxt = f"/rest/api/content/search?cql=x&limit={limit}&cursor={start + limit}" if start + limit < total else ""
+        return {"results": results, "_links": {"next": nxt} if nxt else {}}
+    monkeypatch.setattr(AtlassianClient, "_get", fake_get)
+    client = AtlassianClient(base_url="https://x.atlassian.net", email="e", api_token="t")
+    pages = asyncio.run(client.search_confluence("space = ABC", max_results=0))
+    assert len(pages) == 60 and calls == [0, 25, 50]
+    assert len({p.id for p in pages}) == 60
+    assert len(asyncio.run(client.search_confluence("space = ABC", max_results=30))) == 30
+
+    async def same_page(self, path, params=None):                 # a server that keeps repeating itself
+        return {"results": [{"id": "1", "title": "P1"}], "_links": {"next": "/x?cursor=again"}}
+    monkeypatch.setattr(AtlassianClient, "_get", same_page)
+    assert len(asyncio.run(client.search_confluence("space = ABC", max_results=0))) == 1
+
+
+def test_embedding_shortens_text_that_is_too_long():
+    from oapw.core.ollama_client import OllamaError
+    from oapw.knowledge.embeddings import EmbeddingService
+
+    class FakeOllama:
+        def __init__(self):
+            self.sizes = []
+
+        async def embed(self, text, model=None):
+            self.sizes.append(len(text))
+            if len(text) > 1000:
+                raise OllamaError('Ollama embed failed 500: {"error":"the input length exceeds the context length"}')
+            return [0.1, 0.2]
+
+    class NoCache:
+        def get_llm(self, key):
+            return None
+
+        def set_llm(self, key, value):
+            pass
+
+    fake = FakeOllama()
+    svc = EmbeddingService(ollama=fake, cache=NoCache())
+    assert asyncio.run(svc.embed("x" * 3000)) == [0.1, 0.2]
+    assert fake.sizes == [3000, 1500, 750]
+
+    class Down(FakeOllama):
+        async def embed(self, text, model=None):
+            raise OllamaError("Ollama embed failed 503: unavailable")
+    with pytest.raises(OllamaError):                        # other errors are not hidden
+        asyncio.run(EmbeddingService(ollama=Down(), cache=NoCache()).embed("x" * 3000))

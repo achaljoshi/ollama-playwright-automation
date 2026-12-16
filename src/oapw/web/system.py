@@ -134,6 +134,10 @@ def required_models() -> list[dict[str, str]]:
            {"name": cfg.ollama_embed_model, "role": "knowledge base embeddings", "required": "yes"}]
     if judge not in (cfg.ollama_default_model,):
         out.append({"name": judge, "role": "stronger reviewer / test designer (falls back if missing)", "required": "optional"})
+    coder = team_config().coder_model
+    if coder not in (cfg.ollama_default_model, judge):
+        out.append({"name": coder, "role": "writes Playwright TypeScript tests (Automation Engineer; falls back)",
+                    "required": "optional"})
     return out
 
 

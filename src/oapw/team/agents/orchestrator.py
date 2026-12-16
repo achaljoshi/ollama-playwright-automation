@@ -21,7 +21,10 @@ from oapw.team.llm import as_data
 
 DESIGNED = ("functional", "api", "cross_browser")
 PAGE_LEVEL = ("accessibility", "performance", "visual", "security")
-TESTING_TYPES = (*DESIGNED, "exploratory", *PAGE_LEVEL, "access", "data_access", "contract", "responsive", "regression")
+TESTING_TYPES = (*DESIGNED, "exploratory", *PAGE_LEVEL, "access", "data_access", "contract", "responsive", "regression",
+                 "localization", "load", "automation", "coverage")
+# Types that are a task of their own: they replace the usual plan.
+SOLO_TYPES = ("story_review", "bug_retest")
 DEFAULT_TYPES = ("functional", "api")          # what the model may pick when the owner did not say
 
 
@@ -54,8 +57,11 @@ async def fetch_ticket(key: str, refresh: bool = False) -> str:
     return kb_ticket(key)
 
 
+_AGENT_FOR = {"story_review": "story_reviewer", "bug_retest": "bug_retester"}
+
+
 def _available(name: str) -> bool:
-    return name == "regression" or registry.get(name) is not None
+    return name == "regression" or registry.get(_AGENT_FOR.get(name, name)) is not None
 
 
 @register
@@ -83,10 +89,38 @@ class Orchestrator(QaAgent):
                   for c in cases if registry.get(c.type)]
         return follow, note
 
+    def _solo(self, ctx: AgentContext, requested: list[str]) -> AgentResult | None:
+        """Story reviews and bug re-tests are tasks of their own, with their own small plans."""
+        task = ctx.task
+        if "story_review" in requested:
+            key = ctx.item.spec.get("key") or task.source_ref or task.title
+            follow = [FollowUp("story_reviewer", f"Review story {key}", {"key": key})]
+            plan = {"focus": f"review {key} before it is built", "types": ["story_review"]}
+        elif "bug_retest" in requested:
+            bug = ctx.item.spec.get("bug") or task.source_ref
+            follow = [FollowUp("smoke", f"Smoke {ctx.env.name}", {"login": True}),
+                      FollowUp("bug_retester", f"Re-test {bug}", {"bug": bug}, ["@0"])]
+            plan = {"focus": f"re-test {bug}", "types": ["bug_retest"]}
+        else:
+            return None
+        ref = ctx.evidence.json("plan", plan)
+        ctx.evidence.record("task planned", "passed", [ref], str(plan["focus"]), method="deterministic")
+        return AgentResult(verdict="passed", summary=f"planned {plan['types'][0].replace('_', ' ')}",
+                           follow_ups=follow, data={"task_plan": plan})
+
     async def run(self, ctx: AgentContext) -> AgentResult:
         task = ctx.task
         requested = [t for t in ctx.item.spec.get("types", []) if _available(t)]
-        needs_design = not requested or any(t in DESIGNED for t in requested)
+        solo = self._solo(ctx, requested)
+        if solo is not None:
+            return solo
+        if requested == ["coverage"]:
+            follow_c = [FollowUp("coverage", f"Coverage on {ctx.env.name}", {})]
+            return AgentResult(verdict="passed", summary="planned coverage analysis", follow_ups=follow_c,
+                               data={"task_plan": {"focus": "coverage", "types": ["coverage"]}})
+        automate_existing = requested == ["automation"] and bool(ctx.item.spec.get("suite_ids"))
+        needs_design = (not requested or any(t in DESIGNED for t in requested) or requested == ["automation"]) \
+            and not automate_existing
 
         ticket = ""
         readiness = Readiness(focus=task.title, test_types=list(DEFAULT_TYPES))
@@ -148,7 +182,8 @@ class Orchestrator(QaAgent):
             gate = "@1"
             notes.append(f"test data: {', '.join(recipes)}")
 
-        designed = [t for t in types if t in ("functional", "api")]
+        designed = [t for t in types if t in ("functional", "api")] or (
+            ["functional"] if types == ["automation"] and not automate_existing else [])
         if designed or "cross_browser" in types:
             follow.append(FollowUp("test_designer", f"Design tests: {task.title}", {
                 "focus": focus, "types": designed or ["functional"], "cross_browser": "cross_browser" in types,
@@ -168,13 +203,27 @@ class Orchestrator(QaAgent):
             follow.append(FollowUp("contract", f"API contract (OpenAPI) on {ctx.env.name}", {}, [gate]))
         if "responsive" in types:
             follow.append(FollowUp("responsive", f"Phone and tablet layouts on {ctx.env.name}", {"login": True}, [gate]))
+        if "localization" in types:
+            follow.append(FollowUp("localization", f"Languages on {ctx.env.name}", {"login": True}, [gate]))
+        if "load" in types:
+            follow.append(FollowUp("load", f"Light load on {ctx.env.name}",
+                                   {k: v for k, v in ctx.item.spec.items() if k in ("users", "seconds")}, [gate]))
+        if "coverage" in types:
+            follow.append(FollowUp("coverage", f"Coverage on {ctx.env.name}", {}, [gate]))
+        if "automation" in types:
+            ids = [s for s in ctx.item.spec.get("suite_ids", []) if s]
+            for sid in ids:
+                follow.append(FollowUp("automation", f"Automate {sid}", {"suite_id": sid}, [gate]))
+            if not ids:
+                notes.append("passing designed cases will be automated after the run")
         if "regression" in types:
             items, note = await self._regression(ctx, gate)
             follow += items
             notes.append(note)
 
         plan = {"focus": focus, "types": types, "missing": readiness.missing, "ticket_found": bool(ticket),
-                "kb_sources": ctx.kb_used[:10], "notes": notes}
+                "kb_sources": ctx.kb_used[:10], "notes": notes,
+                "automate_after": "automation" in types and not ctx.item.spec.get("suite_ids")}
         ref = ctx.evidence.json("plan", plan)
         ctx.evidence.record("task planned", "passed", [ref], f"types: {', '.join(types)}" +
                             (f"; {'; '.join(notes)}" if notes else ""), method="deterministic")

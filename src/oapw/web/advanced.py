@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -304,3 +305,142 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
             return await bundle.import_bundle(data, slug, log)
 
         return h.jobs.start("import", f"Import project {slug}", work).view()
+
+
+def register_integrations(app: FastAPI, h) -> None:  # noqa: C901
+    """Automation repository, test mailbox, test management, server logs, locales and the watchers."""
+    from dataclasses import asdict
+
+    def _view(p: projects.Project) -> dict[str, Any]:
+        from oapw.team import automation
+        return {
+            "automation": {**asdict(p.automation), "has_token": bool(projects.scoped_secret(p.slug, "automation")),
+                           "workspace": str(automation.workspace() / "project")},
+            "mailbox": {**asdict(p.mailbox), "has_secret": bool(projects.scoped_secret(p.slug, "mailbox"))},
+            "test_management": {**asdict(p.test_management), "has_secret": bool(projects.scoped_secret(p.slug, "tms"))},
+            "locales": list(p.locales),
+            "stories": {"review_statuses": p.stories.review_statuses, "retest_bugs": p.stories.retest_bugs,
+                        "retest_statuses": p.stories.retest_statuses},
+            "envs": {e.name: {"logs": asdict(e.logs), "allow_load": e.allow_load, "mode": e.mode,
+                              "has_key": bool(projects.scoped_secret(p.slug, f"logs-{e.name}"))}
+                     for e in p.test_environments},
+            "automated": list(automation.automated().values()),
+        }
+
+    @app.get("/api/integrations")
+    async def integrations_get() -> dict:
+        return _view(h.need_project())
+
+    @app.put("/api/integrations")
+    async def integrations_put(body: dict = Body(...)) -> dict:
+        h.no_jobs()
+        p = h.need_project()
+        try:
+            for key, cls in (("automation", projects.AutomationRepo), ("mailbox", projects.Mailbox),
+                             ("test_management", projects.TestManagement)):
+                if key in body:
+                    current_value = asdict(getattr(p, key))
+                    fields = {k: v for k, v in body[key].items() if k in cls.__dataclass_fields__}
+                    setattr(p, key, cls(**{**current_value, **fields}))
+            if "locales" in body:
+                p.locales = [str(x).strip() for x in body["locales"] if str(x).strip()]
+            if "stories" in body:
+                for k in ("review_statuses", "retest_bugs", "retest_statuses"):
+                    if k in body["stories"]:
+                        setattr(p.stories, k, body["stories"][k])
+            for name, e in (body.get("envs") or {}).items():
+                env = p.environments.get(name)
+                if env is None or env.is_production:
+                    continue
+                if "logs" in e:
+                    env.logs = projects.LogSource(**{k: v for k, v in e["logs"].items() if k in projects.LogSource.__dataclass_fields__})
+                if "allow_load" in e:
+                    env.allow_load = bool(e["allow_load"])
+            projects.save(p)
+            for scope, value in (body.get("secrets") or {}).items():
+                if value:
+                    projects.set_scoped_secret(p.slug, scope, str(value).strip())
+        except (projects.ProjectError, TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return _view(projects.activate(p.slug))
+
+    @app.post("/api/integrations/test")
+    async def integrations_test(body: dict = Body(...)) -> dict:
+        p = h.need_project()
+        what = body.get("what", "")
+        try:
+            if what == "automation":
+                from oapw.team import automation
+                if not p.automation.repo_url:
+                    raise ValueError("add the repository URL first")
+                url = automation._auth_url(p.automation)
+                code, out = await asyncio.to_thread(automation._run, ["git", "ls-remote", "--heads", url,
+                                                                      p.automation.base_branch], automation.workspace(), None, 60)
+                if code or not out.strip():
+                    raise ValueError(f"cannot read the repository or branch '{p.automation.base_branch}': "
+                                     f"{automation._redact(out, url)[-200:]}")
+                return {"ok": True, "message": f"connected: branch {p.automation.base_branch} found"}
+            if what == "mailbox":
+                import datetime as dt
+
+                from oapw.team import mailbox
+                await mailbox.messages(p.mailbox, projects.scoped_secret(p.slug, "mailbox"), "probe@example.com",
+                                       dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5))
+                return {"ok": True, "message": f"{p.mailbox.type} mailbox answered"}
+            if what == "logs":
+                from oapw.team import logs
+                env = p.environments.get(body.get("env", ""))
+                if env is None or not env.logs.type:
+                    raise ValueError("choose a log source for this environment first")
+                msg = await logs.test_connection(env.logs, projects.scoped_secret(p.slug, f"logs-{env.name}"))
+                return {"ok": True, "message": msg}
+            raise ValueError("what must be automation, mailbox or logs")
+        except Exception as exc:
+            return {"ok": False, "message": f"{type(exc).__name__}: {str(exc)[:300]}"}
+
+    def _tasks(titles: list[str], env: str, types: list[str], options_for) -> list[str]:
+        from oapw.team.envs import EnvError
+        from oapw.team.service import create_task
+        out = []
+        for t in titles:
+            try:
+                out.append(create_task(t, env, types, options_for(t)).id)
+            except (EnvError, ValueError) as exc:
+                raise HTTPException(400, str(exc)) from exc
+        if out:
+            h.start_dispatch(loop=False)
+        return out
+
+    @app.post("/api/automation")
+    async def automate(body: dict = Body(...)) -> dict:
+        h.need_project()
+        ids = [str(x) for x in body.get("suite_ids", []) if x]
+        if not ids:
+            raise HTTPException(400, "Pick at least one regression case.")
+        return {"tasks": _tasks([f"Automate {', '.join(ids[:5])}" + (" …" if len(ids) > 5 else "")], body.get("env", ""),
+                                ["automation"], lambda t: {"suite_ids": ids})}
+
+    @app.post("/api/stories/review")
+    async def review(body: dict = Body(...)) -> dict:
+        p = h.need_project()
+        env = body.get("env") or (p.test_environments[0].name if p.test_environments else "")
+        keys = [k.strip().upper() for k in body.get("keys", []) if k.strip()]
+        return {"tasks": _tasks(keys, env, ["story_review"], lambda k: {"key": k})}
+
+    @app.post("/api/bugs/retest")
+    async def retest(body: dict = Body(...)) -> dict:
+        h.need_project()
+        keys = [k.strip().upper() for k in body.get("keys", []) if k.strip()]
+        if not keys:
+            raise HTTPException(400, "Give a bug key, e.g. ABC-123.")
+        return {"tasks": _tasks(keys, body.get("env", ""), ["bug_retest"], lambda k: {"bug": k})}
+
+    @app.get("/api/coverage")
+    async def coverage(env: str = "") -> dict:
+        h.need_project()
+        import json as _json
+
+        from oapw.team.store import team_dir
+        files = sorted((team_dir() / "coverage").glob("*.json")) if (team_dir() / "coverage").is_dir() else []
+        reports = {f.stem: _json.loads(f.read_text(encoding="utf-8")) for f in files}
+        return reports if not env else reports.get(env, {})

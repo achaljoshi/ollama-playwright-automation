@@ -19,6 +19,8 @@ BUILTIN_MODULES: tuple[str, ...] = (
     "orchestrator", "test_designer", "smoke", "functional", "api", "reviewer",
     "curator", "bug_reporter", "exploratory", "quality", "cross_browser", "auditor", "access",
     "testdata", "data_access", "contract", "responsive",
+    "automation", "story_reviewer", "bug_retester", "server_logs", "coverage", "email_check", "localization",
+    "tms_sync", "load",
 )
 
 

@@ -308,7 +308,27 @@ def uploads_dir() -> Path:
     return path
 
 
-async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, Any]:
+def jira_since(conn: ConnectorConfig, full: bool = False) -> str:
+    """The day to re-sync Jira from: one day before the last fully successful sync ("" = everything)."""
+    import datetime as dt
+    if full or not conn.last_sync or not conn.last_status.startswith("ok") or "error" in conn.last_status:
+        return ""
+    try:
+        return (dt.datetime.fromisoformat(conn.last_sync) - dt.timedelta(days=1)).strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def incremental_jql(jql: str, since: str) -> str:
+    """Limit a query to tickets updated since a day, keeping its ORDER BY at the end."""
+    if not since:
+        return jql
+    m = re.search(r"\s+ORDER\s+BY\s+.*$", jql, re.I | re.S)
+    base, order = (jql[:m.start()], m.group(0)) if m else (jql, "")
+    return f'({base.strip()}) AND updated >= "{since}"{order}'
+
+
+async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = False) -> dict[str, Any]:
     """Import this connector's content into the active project's knowledge base."""
     gaps = missing(project, conn)
     if gaps:
@@ -318,7 +338,10 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
 
     if conn.type == "jira":
         from oapw.enterprise.jira_ingest import JiraIngestor
-        for jql in _list(conn, "queries"):
+        since = jira_since(conn, full)
+        log(f"Jira: only tickets updated since {since}" if since else "Jira: every ticket (full sync)")
+        for base_jql in _list(conn, "queries"):
+            jql = incremental_jql(base_jql, since)
             log(f"Jira: {jql}")
             last = [0]
 
@@ -336,7 +359,7 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
         from oapw.enterprise.confluence_ingest import ConfluenceIngestor
         for cql in _list(conn, "queries"):
             log(f"Confluence: {cql}")
-            cr = await ConfluenceIngestor(client=atlassian_client(project, conn)).ingest_query(cql, max_results=1000)
+            cr = await ConfluenceIngestor(client=atlassian_client(project, conn)).ingest_query(cql, max_results=0)
             log(f"  ✓ {cr.added}/{cr.total} pages" + (f" ({cr.errors} errors)" if cr.errors else ""))
             summary["added"] += cr.added
             summary["errors"] += cr.errors
@@ -352,7 +375,7 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log) -> dict[str, A
         for rs in await ingestor.sync_all():
             mark = "✓" if not rs.errors else ("✗" if not rs.files_indexed else "⚠")
             log(f"  {mark} {rs.repo_name}: {rs.files_indexed} files, {rs.chunks_added} chunks"
-                + (f" ({rs.errors} errors)" if rs.errors else ""))
+                + (f" ({rs.errors} errors)" if rs.errors else "") + (f" — {rs.error}" if rs.error else ""))
             summary["added"] += rs.chunks_added
             summary["errors"] += rs.errors
 

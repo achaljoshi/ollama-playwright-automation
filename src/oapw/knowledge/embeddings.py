@@ -45,7 +45,20 @@ class EmbeddingService:
         cached = self._get_cache().get_llm(key)
         if cached and isinstance(cached, list):
             return cached
-        vector = await self._get_ollama().embed(text, model=_EMBED_MODEL)
+        from oapw.core.ollama_client import OllamaError
+        piece = text
+        for _ in range(4):
+            try:
+                vector = await self._get_ollama().embed(piece, model=_EMBED_MODEL)
+                break
+            except OllamaError as exc:
+                # Dense text (tables, minified code) can hold more tokens than the model takes:
+                # embed the first half instead of losing the whole chunk.
+                if "context length" not in str(exc) or len(piece) < 200:
+                    raise
+                piece = piece[: len(piece) // 2]
+        else:
+            raise OllamaError("text too long to embed, even after shortening it")
         self._get_cache().set_llm(key, vector)
         return vector
 

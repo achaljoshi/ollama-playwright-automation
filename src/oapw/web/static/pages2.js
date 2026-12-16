@@ -73,13 +73,33 @@ function uploadPanel(onDone) {
   return h("div", {}, drop, h("div", { style: "margin-top:10px" }, list));
 }
 
+/** How much the agents trust each source when ranking results and when sources disagree. */
+async function trustPanel() {
+  const p = await api("GET", "/api/project");
+  const levels = [[1.0, "High"], [0.9, "Normal"], [0.85, "Lower"], [0.7, "Low"]];
+  const names = { jira: "Jira", code: "Code (repositories)", confluence: "Confluence", sharepoint: "SharePoint", document: "Uploaded documents", webpage: "Web pages" };
+  const picks = {};
+  const row = (src) => {
+    const w = p.source_weights[src];
+    const sel = h("select", { "aria-label": `Trust for ${names[src] || src}` }, ...levels.map(([v, t]) => h("option", { value: v, text: t, selected: Math.abs(v - w) < 0.001 })));
+    if (!levels.some(([v]) => Math.abs(v - w) < 0.001)) sel.prepend(h("option", { value: w, text: `Custom (${w})`, selected: true }));
+    picks[src] = sel;
+    return field(names[src] || src, sel);
+  };
+  return panel(h("h2", { text: "Which sources to trust most" }),
+    h("p", { class: "muted", text: "When the agents look something up, more trusted sources rank higher, and when sources disagree the model is told to believe them in this order. Owner-approved knowledge always ranks first. Pages not edited for over a year count a little less." }),
+    h("div", { class: "row" }, ...Object.keys(p.source_weights).map(row)),
+    h("button", { class: "primary", style: "margin-top:10px", text: "Save trust", onclick: () =>
+      act(() => api("PUT", "/api/project", { source_weights: Object.fromEntries(Object.entries(picks).map(([k, s]) => [k, Number(s.value)])) }), "Saved") }));
+}
+
 async function connections(view) {
   const [types, conns] = await Promise.all([api("GET", "/api/connectors/types"), api("GET", "/api/connectors")]);
   const byType = Object.fromEntries(types.map((t) => [t.type, t]));
   const logBox = h("div", {});
   const editor = h("div", {});
   const reload = () => connections(view);
-  const sync = async (ids) => { const j = await act(() => api("POST", "/api/kb/sync", { connectors: ids }), "Sync started"); jobLog(j.id, logBox, reload); };
+  const sync = async (ids, full) => { const j = await act(() => api("POST", "/api/kb/sync", { connectors: ids, full: !!full }), full ? "Full re-sync started" : "Sync started"); jobLog(j.id, logBox, reload); };
   const card = (c) => {
     const t = byType[c.type];
     const result = h("span", { class: "muted" });
@@ -94,7 +114,9 @@ async function connections(view) {
             const r = await api("POST", `/api/connectors/${c.id}/test`);
             fill(result, verdict(r.ok ? "passed" : "failed", r.ok ? "connected" : "failed"), " ", r.message);
           } }),
-          h("button", { class: "small primary", text: "Sync now", disabled: !!c.missing.length || !c.enabled, onclick: () => sync([c.id]) }),
+          h("button", { class: "small primary", text: c.type === "jira" && c.last_sync ? "Sync changes" : "Sync now", disabled: !!c.missing.length || !c.enabled, onclick: () => sync([c.id]) }),
+          c.type === "jira" && c.last_sync ? h("button", { class: "small", text: "Full re-sync", disabled: !!c.missing.length || !c.enabled,
+            onclick: () => confirm("Re-download and re-index every ticket? This can take a while.") && sync([c.id], true) }) : null,
           h("button", { class: "small", text: "Edit", onclick: () => { fill(editor, panel(h("h2", { text: `Edit ${c.name}` }), connectorForm(t, c, reload))); editor.scrollIntoView({ behavior: "smooth" }); } }),
           h("button", { class: "small", text: c.enabled ? "Disable" : "Enable", onclick: () => act(() => api("PUT", `/api/connectors/${c.id}`, { enabled: !c.enabled }), "Saved").then(reload) }),
           h("button", { class: "small danger", text: "Remove", onclick: async () => {
@@ -116,7 +138,7 @@ async function connections(view) {
         fill(editor, panel(h("h2", { text: `New ${t.label} source` }), h("p", { class: "muted", text: t.description }), connectorForm(t, null, reload)));
         editor.scrollIntoView({ behavior: "smooth" });
       } }, h("b", { text: t.label }), h("div", { class: "muted", style: "font-size:12px", text: t.description }))))),
-    editor);
+    editor, await trustPanel());
   const running = (S.state.jobs || []).find((j) => j.kind === "kb-sync");
   if (running) jobLog(running.id, logBox, reload);
 }
@@ -225,7 +247,10 @@ async function stories(view, jqlOverride) {
       h("td", {}, h("span", { class: "chip", text: s.status })),
       h("td", { class: "muted", text: time(s.updated) }),
       h("td", {}, last ? h("a", { href: `#/runs/${last.task}` }, verdict(last.status === "done" ? "passed" : last.status === "open" ? "running" : last.status, `${last.task} · ${last.env}`)) : h("span", { class: "muted", text: "not tested" })),
-      h("td", {}, h("button", { class: "small primary", text: "Test this", onclick: () => testKeys([s.key]) })));
+      h("td", {}, h("div", { class: "row" }, h("button", { class: "small primary", text: "Test this", onclick: () => testKeys([s.key]) }),
+        h("button", { class: "small", text: s.type.toLowerCase() === "bug" ? "Re-test" : "Review", onclick: () =>
+          act(() => api("POST", s.type.toLowerCase() === "bug" ? "/api/bugs/retest" : "/api/stories/review", { keys: [s.key], env: env.value }),
+            s.type.toLowerCase() === "bug" ? "Re-test started" : "Story review started").then((r) => { location.hash = `#/runs/${r.tasks[0]}`; }) }))));
   });
   const watch = { on: h("input", { type: "checkbox", checked: cfg.auto_test }), statuses: h("input", { value: (cfg.watch_statuses || []).join(", "), style: "flex:1" }) };
   fill(view,
@@ -235,9 +260,13 @@ async function stories(view, jqlOverride) {
         h("button", { class: "small", text: "Save as default", onclick: () => act(() => api("PUT", "/api/stories/settings", { ...cfg, jql: jql.value }), "Saved") })),
       h("div", { class: "row", style: "margin-top:10px" }, field("Test on", env), h("span", { class: "muted", text: "Testing:" }), chips,
         h("span", { class: "muted", text: "(none = the orchestrator decides)" }),
-        h("button", { class: "primary", style: "margin-left:auto", text: "Test selected", onclick: () => picked.size ? testKeys([...picked]) : toast("Tick at least one story", true) }))),
+        h("button", { class: "primary", style: "margin-left:auto", text: "Test selected", onclick: () => picked.size ? testKeys([...picked]) : toast("Tick at least one story", true) }),
+        h("button", { text: "Review selected", onclick: () => picked.size
+          ? act(() => api("POST", "/api/stories/review", { keys: [...picked], env: env.value }), "Story reviews started").then(() => stories(view, jqlOverride))
+          : toast("Tick at least one story", true) }))),
     panel(rows.length ? h("table", {}, h("tr", {}, ...["", "Key", "Story", "Status", "Updated", "Last run", ""].map((t) => h("th", { text: t }))), ...rows)
       : h("div", { class: "empty", text: "No stories match this query." })),
+    panel(h("p", { class: "muted", style: "margin:0", text: "Review: the Story Reviewer checks a story before it is built (missing or vague acceptance criteria, conflicts) and drafts a Jira comment for your approval. Re-test: for a bug, re-runs its reproduction and nearby regression cases. Automatic reviews and re-tests are set on the Integrations page." })),
     panel(h("h2", { text: "Story watcher" }),
       h("p", { class: "muted", text: "When a story in this query reaches one of these statuses, the team tests it automatically (once per change of the story). Checked every 10 minutes while this app runs." }),
       h("div", { class: "row" }, h("label", { class: "row" }, watch.on, "Auto-test"), field("Statuses (comma-separated)", watch.statuses),
@@ -249,6 +278,10 @@ async function stories(view, jqlOverride) {
 async function suitePage(view) {
   const cases = await api("GET", "/api/suite");
   const st = S.state;
+  const automate = (ids) => act(() => api("POST", "/api/automation", { suite_ids: ids, env: env.value }), "Automation started")
+    .then((r) => { location.hash = `#/runs/${r.tasks[0]}`; });
+  const autoBadge = (a) => !a ? null : a.pr_url ? h("a", { href: a.pr_url, target: "_blank", rel: "noopener", class: "chip", text: "PR ↗" })
+    : h("span", { class: "chip", text: { proposed: "awaiting approval", local: "automated (local)", committed: "committed", discarded: "discarded" }[a.status] || a.status });
   const env = h("select", {}, ...(st.envs || []).map((e) => h("option", { value: e, text: e })));
   const since = h("input", { type: "number", min: 0, value: 0, style: "width:90px" });
   const run = () => act(() => api("POST", "/api/suite/run", { env: env.value, since_days: Number(since.value) || 0, show_browser: S.showBrowser }), "Regression started")
@@ -257,13 +290,17 @@ async function suitePage(view) {
     h("h1", { text: "Regression suite" }),
     h("p", { class: "sub", text: "Cases worth re-running. Add them from a finished run (\"Add to regression suite\") or approve the Curator's proposal. A case that fails, then passes on an automatic re-run, is flaky; after 3 flaky runs it is quarantined." }),
     panel(h("div", { class: "row" }, field("Environment", env), field("Only cases affected by code changed in the last N days (0 = all)", since),
-      h("button", { class: "primary", text: "Run regression", disabled: !cases.length, onclick: run }))),
-    panel(cases.length ? h("table", {}, h("tr", {}, ...["Case", "Title", "Type", "Runs", "Pass / fail / flaky", "Last", ""].map((t) => h("th", { text: t }))),
+      h("button", { class: "primary", text: "Run regression", disabled: !cases.length, onclick: run }),
+      h("button", { text: "Automate the rest (Playwright TypeScript)", disabled: !cases.some((c) => !c.automation || c.automation.status === "discarded"),
+        onclick: () => automate(cases.filter((c) => !c.quarantined && (!c.automation || c.automation.status === "discarded")).map((c) => c.id)) }))),
+    panel(cases.length ? h("table", {}, h("tr", {}, ...["Case", "Title", "Type", "Runs", "Pass / fail / flaky", "Last", "Automated", ""].map((t) => h("th", { text: t }))),
       ...cases.map((c) => h("tr", {}, h("td", { class: "mono", text: c.id }),
         h("td", {}, h("div", { text: c.title }), c.source_task ? h("a", { class: "muted", style: "font-size:12px", href: `#/runs/${c.source_task}`, text: `from ${c.source_task}` }) : null),
         h("td", { text: c.type }), h("td", { text: c.runs }), h("td", { text: `${c.passes} / ${c.fails} / ${c.flaky}` }),
         h("td", {}, c.quarantined ? verdict("unverified", "quarantined") : c.last_verdict ? verdict(c.last_verdict === "flaky" ? "unverified" : c.last_verdict, c.last_verdict) : h("span", { class: "muted", text: "never run" })),
+        h("td", {}, autoBadge(c.automation)),
         h("td", {}, h("div", { class: "row" },
+          !c.automation || c.automation.status === "discarded" ? h("button", { class: "small", text: "Automate", onclick: () => automate([c.id]) }) : null,
           h("button", { class: "small", text: c.quarantined ? "Release" : "Quarantine", onclick: () => act(() => api("POST", `/api/suite/${c.id}/quarantine`, { on: !c.quarantined }), "Saved").then(() => suitePage(view)) }),
           h("button", { class: "small danger", text: "Remove", onclick: () => confirm(`Remove ${c.id} from the suite?`) && act(() => api("DELETE", `/api/suite/${c.id}`), "Removed").then(() => suitePage(view)) }))))))
       : h("div", { class: "empty", text: "The suite is empty. Finish a run, then add its passing cases." })));

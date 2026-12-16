@@ -55,9 +55,13 @@ class TeamLLM:
                 _AVAILABLE = set(await self._ollama.list_models())
             except Exception:
                 _AVAILABLE = set()
-        if not _AVAILABLE or self._wanted in _AVAILABLE or f"{self._wanted}:latest" in _AVAILABLE:
+        def have(m: str) -> bool:
+            return m in _AVAILABLE or f"{m}:latest" in _AVAILABLE
+
+        if not _AVAILABLE or have(self._wanted):
             return self._wanted
-        fallback = resolve_model("default")
+        judge = resolve_model("judge")
+        fallback = judge if self._wanted != judge and have(judge) else resolve_model("default")
         if self._wanted not in _WARNED:
             _WARNED.add(self._wanted)
             ledger.log(self.agent, "model-fallback",

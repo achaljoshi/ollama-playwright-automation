@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,6 +80,7 @@ class SyncResult:
     files_skipped: int = 0
     errors: int = 0
     sha: str = ""
+    error: str = ""                  # why the repository could not be updated (secrets removed)
 
 
 class CodeIngestor:
@@ -150,19 +152,19 @@ class CodeIngestor:
         """Clone the repo if not present; pull if it is. Returns local path."""
         local = self._repos_dir() / repo.name
         if local.exists():
-            logger.info("Pulling %s ...", repo.name)
-            # Fetch all remotes so branches cloned on a different branch are available
-            self._run_git(["fetch", "--all", "--quiet"], cwd=local)
-            # Checkout the target branch — if it only exists on the remote, track it
+            logger.info("Updating %s ...", repo.name)
+            # Fetch from the configured address (with its token), not whatever an old clone's origin points
+            # at: hosts move (e.g. Bitbucket's SSH host) and clones made over SSH break when they do.
+            auth_url = self._auth_url(repo)
+            self._run_git(["fetch", "--quiet", auth_url, f"+refs/heads/{repo.branch}:refs/remotes/origin/{repo.branch}"],
+                          cwd=local)
+            self._run_git(["remote", "set-url", "origin", repo.url], cwd=local)     # no token at rest
             try:
                 self._run_git(["checkout", repo.branch, "--quiet"], cwd=local)
             except RuntimeError:
-                # Branch not tracked locally yet — create a local tracking branch
-                self._run_git(
-                    ["checkout", "-b", repo.branch, f"origin/{repo.branch}", "--quiet"],
-                    cwd=local,
-                )
-            self._run_git(["pull", "--ff-only", "--quiet"], cwd=local)
+                self._run_git(["checkout", "-b", repo.branch, f"origin/{repo.branch}", "--quiet"], cwd=local)
+            # This clone is a read-only cache of the remote: follow it exactly.
+            self._run_git(["reset", "--hard", "--quiet", f"origin/{repo.branch}"], cwd=local)
         else:
             logger.info("Cloning %s → %s ...", repo.url, local)
             auth_url = self._auth_url(repo)
@@ -288,8 +290,10 @@ class CodeIngestor:
         try:
             local = self._ensure_local_repo(repo)
         except Exception as exc:
-            logger.error("Failed to clone/pull %s: %s", repo.url, exc)
+            message = re.sub(r"//[^/@\s]+@", "//***@", str(exc))          # never show a token
+            logger.error("Failed to clone/pull %s: %s", repo.url, message)
             result.errors += 1
+            result.error = message[:300]
             return result
 
         current_sha = self._current_sha(local)

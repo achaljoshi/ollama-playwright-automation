@@ -180,7 +180,11 @@ def apply(card: approvals.Card) -> str:
 
 def check_stale(log=None) -> list[str]:
     """Raise a 'stale' card for learned knowledge whose source tickets changed since approval."""
-    col = _store()._get_collection()
+    from oapw.knowledge.vector_store import KnowledgeStoreUnavailable
+    try:
+        col = _store()._get_collection()
+    except KnowledgeStoreUnavailable:     # no knowledge base installed: nothing learned can be stale
+        return []
     got = col.get(where={"source": "learned"}, include=["metadatas", "documents"])
     raised: list[str] = []
     for doc_id, meta, text in zip(got.get("ids", []), got.get("metadatas", []), got.get("documents", []), strict=False):

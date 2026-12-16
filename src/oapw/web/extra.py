@@ -134,7 +134,7 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         from oapw.knowledge import service as kb
 
         async def work(log, cancel):
-            return await kb.sync_connectors(ids, log)
+            return await kb.sync_connectors(ids, log, full=bool(body.get("full")))
 
         return h.jobs.start("kb-sync", f"Sync {', '.join(ids)}", work).view()
 
@@ -240,8 +240,9 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
     @app.get("/api/suite")
     async def suite_list() -> list:
         h.need_project()
-        from oapw.team import suite
-        return [asdict(c) for c in suite.list_cases()]
+        from oapw.team import automation, suite
+        done = automation.automated()
+        return [{**asdict(c), "automation": done.get(c.id)} for c in suite.list_cases()]
 
     @app.post("/api/suite")
     async def suite_add(body: dict = Body(...)) -> dict:
@@ -439,6 +440,11 @@ def start_scheduler(h) -> None:
                     if n % 20 == 0:
                         from oapw.team import stories
                         created += await stories.watch_tick(log)
+                        for tick in (stories.review_tick, stories.retest_tick):
+                            try:
+                                created += await tick(log)
+                            except Exception as exc:
+                                log(f"{tick.__name__}: {type(exc).__name__}: {exc}")
                     if n % 4 == 0:
                         from oapw.team import deploys
                         created += await deploys.tick(log)

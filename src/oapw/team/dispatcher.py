@@ -84,13 +84,15 @@ def _rag():
 # ── Readiness ─────────────────────────────────────────────────────────────────
 
 def _dependency_state(item: WorkItem) -> tuple[str, str]:
-    """('ready' | 'wait' | 'blocked', reason)."""
+    """('ready' | 'wait' | 'blocked', reason). Items with spec "always" only wait: they report on failures."""
     for dep_id in item.depends_on:
         dep = board.get_item(dep_id)
         if dep is None:
             return "blocked", f"dependency {dep_id} does not exist"
         if dep.stage not in TERMINAL:
             return "wait", ""
+        if item.spec.get("always"):
+            continue
         if dep.stage in ("failed", "blocked"):
             return "blocked", f"dependency {dep.id} ({dep.agent_type}) ended {dep.stage}: {dep.reason}"
         if dep.verdict == "failed":
@@ -234,7 +236,22 @@ def _add_follow_ups(task_id: str, result: AgentResult) -> list[str]:
 
 
 TESTING_AGENTS = ("functional", "api", "exploratory", "accessibility", "performance", "visual", "security",
-                  "cross_browser", "access", "data_access", "contract", "responsive")
+                  "cross_browser", "access", "data_access", "contract", "responsive", "email_check", "localization", "load")
+
+
+def _queue_server_logs(item: WorkItem) -> None:
+    """A failed test on an environment with a log source: read what the server logged meanwhile."""
+    if item.verdict != "failed" or item.agent_type not in TESTING_AGENTS or registry.get("server_logs") is None:
+        return
+    from oapw.project import current
+    task = board.get_task(item.task_id)
+    project = current()
+    env = project.environments.get(task.env) if project and task else None
+    if env is None or not env.logs.type:
+        return
+    if any(i.agent_type == "server_logs" and i.spec.get("target") == item.id for i in board.list_items(item.task_id)):
+        return
+    board.add_item(item.task_id, "server_logs", f"Server logs for {item.id}", {"target": item.id})
 
 
 def _on_final(item_id: str) -> None:
@@ -244,6 +261,7 @@ def _on_final(item_id: str) -> None:
     if item is None:
         return
     recordings.prune(item.evidence_dir, item.verdict)
+    _queue_server_logs(item)
     if not item.spec.get("suite_id"):
         return
     sid = item.spec["suite_id"]
@@ -276,10 +294,30 @@ def _post_task_items() -> None:
             continue
         if not any(i.agent_type in TESTING_AGENTS for i in items):
             continue
-        if any(i.agent_type == "curator" for i in items) or any(i.stage not in TERMINAL for i in items):
+        if any(i.stage not in TERMINAL for i in items):
             continue
-        if registry.get("curator") is not None:
-            board.add_item(task.id, "curator", "Curate results: knowledge, bugs, suite", {})
+        if not any(i.agent_type == "curator" for i in items):
+            if registry.get("curator") is not None:
+                board.add_item(task.id, "curator", "Curate results: knowledge, bugs, suite", {})
+            continue
+        _after_curator(task, items)
+
+
+def _after_curator(task: board.Task, items: list[WorkItem]) -> None:
+    """Once the Curator is done: automate the passing cases (if asked) and offer test-management publishing."""
+    from oapw.project import current
+    project = current()
+    if task.plan.get("automate_after") and not any(i.agent_type == "automation" for i in items) \
+            and registry.get("automation") is not None:
+        for it in items:
+            if it.agent_type in ("functional", "api") and it.verdict == "passed" and it.spec.get("case") \
+                    and not it.spec.get("rerun"):
+                board.add_item(task.id, "automation", f"Automate: {it.title}"[:200],
+                               {"case": it.spec["case"], "source_item": it.id})
+    tm = project.test_management if project else None
+    if tm and tm.type and registry.get("tms_sync") is not None and not any(i.agent_type == "tms_sync" for i in items) \
+            and any(i.agent_type in ("functional", "api") and i.spec.get("case") for i in items):
+        board.add_item(task.id, "tms_sync", "Publish results to test management", {})
 
 
 def _retry_or_end(item: WorkItem, max_attempts: int, end_stage: str, reason: str) -> None:

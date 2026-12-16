@@ -12,12 +12,25 @@ from typing import Any
 import tomli_w
 
 PRODUCTION_NAMES = frozenset({"prod", "production", "prd", "live"})
+# Tickets and code describe what is built now; wiki pages and documents are often not kept up to date.
+DEFAULT_SOURCE_WEIGHTS = {"jira": 1.0, "code": 1.0, "confluence": 0.85, "sharepoint": 0.85, "document": 0.9, "webpage": 0.85}
+SOURCE_WEIGHT_RANGE = (0.5, 1.2)
 MODES = ("full", "allowlist", "read_mostly", "denied")
 _KEYRING_SERVICE = "oapw:persona"
 
 
 class ProjectError(ValueError):
     pass
+
+
+@dataclass
+class LogSource:
+    """Where an environment's server logs can be read (read-only). The key is kept in the OS keyring."""
+    type: str = ""                         # appinsights | seq | elastic | loki ("" = none)
+    url: str = ""                          # Seq/Elastic/Loki base URL (App Insights: leave empty)
+    app_id: str = ""                       # App Insights application id
+    index: str = ""                        # Elastic/OpenSearch index pattern, e.g. "app-logs-*"
+    query: str = ""                        # extra filter: KQL (App Insights), Seq filter, Lucene (Elastic), LogQL selector (Loki)
 
 
 @dataclass
@@ -34,6 +47,8 @@ class Environment:
     version_pattern: str = ""              # regex with one group, or a JSON key path like "build.version"
     deploy_types: list[str] = field(default_factory=lambda: ["smoke", "regression"])
     openapi_url: str = ""                  # OpenAPI/Swagger spec of this environment's API (contract checks)
+    allow_load: bool = False               # light load checks are opt-in per environment
+    logs: LogSource = field(default_factory=LogSource)
 
     @property
     def is_production(self) -> bool:
@@ -117,6 +132,9 @@ class StoriesConfig:
     auto_test: bool = False                 # create a test run when a story reaches a watched status
     auto_env: str = "qa"
     auto_types: list[str] = field(default_factory=list)
+    review_statuses: list[str] = field(default_factory=list)   # e.g. ["Ready for Development"]: Story Reviewer runs
+    retest_bugs: bool = False                                    # re-test bugs the team filed when they are fixed
+    retest_statuses: list[str] = field(default_factory=lambda: ["Ready for QA", "Resolved"])
 
 
 @dataclass
@@ -150,6 +168,39 @@ class DataRecipe:
 
 
 @dataclass
+class AutomationRepo:
+    """Where the Automation Engineer commits Playwright TypeScript tests. The token is kept in the OS keyring."""
+    provider: str = "github"               # github | gitlab | bitbucket | azure | git (push only, no pull request)
+    repo_url: str = ""                     # https clone URL
+    api_url: str = ""                      # only for self-hosted GitHub/GitLab (e.g. https://gitlab.example.com)
+    username: str = ""                     # Bitbucket/Azure DevOps/plain git user for HTTPS auth
+    base_branch: str = "main"
+    folder: str = "tests/e2e"              # where tests go inside the repository
+    branch_prefix: str = "qa-agent/"
+    author_name: str = ""                  # commit author ("" = this machine's git identity)
+    author_email: str = ""
+
+
+@dataclass
+class Mailbox:
+    """A test mailbox the Email checker reads (read-only). Secrets in the OS keyring."""
+    type: str = ""                         # mailpit | mailhog | mailosaur | imap ("" = none)
+    url: str = ""                          # Mailpit/MailHog base URL, or the IMAP host
+    server_id: str = ""                    # Mailosaur server id
+    username: str = ""                     # IMAP user
+    port: int = 993
+
+
+@dataclass
+class TestManagement:
+    """Publish designed cases and results to a test management tool (only after approval)."""
+    __test__ = False
+    type: str = ""                         # xray | zephyr ("" = none)
+    project_key: str = ""
+    client_id: str = ""                    # Xray Cloud API client id (the secret goes to the keyring)
+
+
+@dataclass
 class NotifyConfig:
     """The daily digest. Secrets (webhook URLs, SMTP password) are kept in the OS keyring."""
     daily_at: str = ""                     # HH:MM; "" = no daily digest
@@ -177,6 +228,8 @@ class Project:
     extra_write_hosts: list[str] = field(default_factory=list)
     key_pages: list[str] = field(default_factory=list)        # paths the page-level agents visit
     service_aliases: dict[str, str] = field(default_factory=dict)   # short name -> service key ("admin": "admin_web")
+    # How much the agents trust each knowledge source when ranking and when sources disagree.
+    source_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_SOURCE_WEIGHTS))
     environments: dict[str, Environment] = field(default_factory=dict)
     roles: list[Role] = field(default_factory=list)
     personas: list[Persona] = field(default_factory=list)
@@ -186,6 +239,10 @@ class Project:
     bugs: BugConfig = field(default_factory=BugConfig)
     test_data: list[DataRecipe] = field(default_factory=list)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
+    automation: AutomationRepo = field(default_factory=AutomationRepo)
+    mailbox: Mailbox = field(default_factory=Mailbox)
+    test_management: TestManagement = field(default_factory=TestManagement)
+    locales: list[str] = field(default_factory=list)          # e.g. ["fr-FR", "es-ES"] for localization checks
 
     # ── Derived ───────────────────────────────────────────────────────────────
 
@@ -229,7 +286,9 @@ class Project:
     @classmethod
     def from_dict(cls, slug: str, d: dict[str, Any]) -> Project:
         envs = {
-            name: Environment(name=name, **{k: v for k, v in e.items() if k != "name" and k in Environment.__dataclass_fields__})
+            name: Environment(name=name, **{k: v for k, v in e.items()
+                                            if k not in ("name", "logs") and k in Environment.__dataclass_fields__},
+                              logs=_sub(LogSource, e.get("logs")))
             for name, e in (d.get("environments") or {}).items()
         }
         k = d.get("knowledge") or {}
@@ -238,7 +297,8 @@ class Project:
             repos=[RepoSource(**r) for r in k.get("repos", [])],
             connectors=[ConnectorConfig(**c) for c in k.get("connectors", [])],
         )
-        nested = ("environments", "personas", "knowledge", "stories", "bugs", "roles", "login", "test_data", "notify")
+        nested = ("environments", "personas", "knowledge", "stories", "bugs", "roles", "login", "test_data", "notify",
+                  "automation", "mailbox", "test_management")
         simple = {key: val for key, val in d.items() if key not in nested}
         login = LoginConfig(**{k: v for k, v in (d.get("login") or {}).items() if k in LoginConfig.__dataclass_fields__})
         return cls(slug=slug, environments=envs, knowledge=knowledge,
@@ -247,7 +307,9 @@ class Project:
                    roles=[Role(**{k: v for k, v in r.items() if k in Role.__dataclass_fields__})
                           for r in d.get("roles", [])],
                    login=login,
-                   stories=StoriesConfig(**(d.get("stories") or {})), bugs=BugConfig(**(d.get("bugs") or {})),
+                   stories=_sub(StoriesConfig, d.get("stories")), bugs=_sub(BugConfig, d.get("bugs")),
+                   automation=_sub(AutomationRepo, d.get("automation")), mailbox=_sub(Mailbox, d.get("mailbox")),
+                   test_management=_sub(TestManagement, d.get("test_management")),
                    test_data=[_recipe(r) for r in d.get("test_data", [])],
                    notify=NotifyConfig(**{k: v for k, v in (d.get("notify") or {}).items()
                                           if k in NotifyConfig.__dataclass_fields__}),
@@ -305,8 +367,28 @@ class Project:
             for req in (*r.setup, *r.teardown):
                 if req.method.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
                     raise ProjectError(f"Recipe {r.name}: unknown method {req.method}.")
+        if self.automation.provider not in ("github", "gitlab", "bitbucket", "azure", "git"):
+            raise ProjectError("Automation repository: provider must be github, gitlab, bitbucket, azure or git.")
+        if self.automation.repo_url and not re.match(r"^https://", self.automation.repo_url):
+            raise ProjectError("Automation repository: use the https clone URL.")
+        if self.mailbox.type not in ("", "mailpit", "mailhog", "mailosaur", "imap"):
+            raise ProjectError("Test mailbox: type must be mailpit, mailhog, mailosaur or imap.")
+        if self.test_management.type not in ("", "xray", "zephyr"):
+            raise ProjectError("Test management: type must be xray or zephyr.")
+        for env in self.environments.values():
+            if env.logs.type not in ("", "appinsights", "seq", "elastic", "loki"):
+                raise ProjectError(f"Environment {env.name}: log source must be appinsights, seq, elastic or loki.")
+        lo, hi = SOURCE_WEIGHT_RANGE
+        for src, w in self.source_weights.items():
+            if not isinstance(w, int | float) or not lo <= float(w) <= hi:
+                raise ProjectError(f"Trust for {src} must be between {lo} and {hi}.")
         if self.notify.daily_at and not re.fullmatch(r"\d{1,2}:\d{2}", self.notify.daily_at):
             raise ProjectError("Digest time must look like 08:30.")
+
+
+def _sub(cls: Any, d: dict[str, Any] | None) -> Any:
+    """A nested settings object from its dict, ignoring keys this version does not know."""
+    return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
 
 
 def _recipe(d: dict[str, Any]) -> DataRecipe:
@@ -507,6 +589,22 @@ def connector_secret(slug: str, conn: ConnectorConfig, key: str) -> str:
 
 
 NOTIFY_SECRETS = ("teams_webhook", "slack_webhook", "smtp_password")
+SECRET_SCOPES = ("automation", "mailbox", "tms")         # plus "logs-<env>" for an environment's log source
+
+
+def scoped_secret(slug: str, scope: str, key: str = "token") -> str:
+    """A secret of an integration (automation repo, mailbox, test management, logs) from the OS keyring."""
+    try:
+        import keyring
+        return keyring.get_password(_CONNECTOR_SERVICE, _connector_key(slug, scope, key)) or ""
+    except Exception:
+        return ""
+
+
+def set_scoped_secret(slug: str, scope: str, value: str, key: str = "token") -> None:
+    if scope not in SECRET_SCOPES and not re.fullmatch(r"logs-[a-z0-9_-]+", scope):
+        raise ProjectError(f"unknown secret scope {scope}")
+    set_connector_secret(slug, scope, key, value)
 
 
 def notify_secret(slug: str, key: str) -> str:

@@ -98,7 +98,8 @@ class Contract(QaAgent):
                 r = await ctx.browser_context.request.get(url, headers={k: v for k, v in headers.items()}, timeout=20000)  # type: ignore[union-attr]
                 status, body = r.status, await r.text()
             except Exception as exc:
-                ctx.evidence.record(f"GET {op['path']} answers", "failed", explanation=f"{type(exc).__name__}: {exc}",
+                ref = ctx.evidence.text("call_error", f"GET {url}: {type(exc).__name__}: {exc}")
+                ctx.evidence.record(f"GET {op['path']} answers", "failed", [ref], f"{type(exc).__name__}: {exc}",
                                     method="deterministic")
                 continue
             ref = ctx.evidence.http("GET", url, status, None, body[:6000], (time.monotonic() - start) * 1000)

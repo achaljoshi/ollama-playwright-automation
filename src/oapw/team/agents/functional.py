@@ -80,6 +80,8 @@ class Functional(QaAgent):
     async def run(self, ctx: AgentContext) -> AgentResult:
         case = TestCase.model_validate(ctx.item.spec["case"])
         criteria = case.criteria or [f"{case.title} can be completed"]
+        import datetime as _dt
+        started = _dt.datetime.now().isoformat(timespec="seconds")
         from oapw.team.agents.testdata import describe, setup_vars
         data_note = describe(setup_vars(ctx.task.id))
         if data_note:
@@ -109,6 +111,11 @@ class Functional(QaAgent):
                 ctx.evidence.add_file(Path(shot), "shots")
         steps_ref = ctx.evidence.text("steps", f"Goal:\n{_goal(case)}\n\nStatus: {run.status.value}\n\n" + "\n".join(lines))
         refs, text = await snapshot(ctx, "after_steps")
+        try:                                       # roles and names on screen: what automation locators use
+            aria = await ctx.page.locator("body").aria_snapshot(timeout=5000)  # type: ignore[union-attr]
+            ctx.evidence.text("aria_after_steps", f"URL: {ctx.page.url}\n\n{aria}")  # type: ignore[union-attr]
+        except Exception:
+            pass
         steps_summary = f"{len(run.steps_executed)} steps, {len(run.failed_steps)} failed, status {run.status.value}"
 
         for criterion in criteria:
@@ -124,5 +131,10 @@ class Functional(QaAgent):
         if heal:
             ctx.evidence.note(f"self-healing: proposed updated steps as card {heal}")
         verdict = ctx.evidence.overall
+        follow = []
+        if case.email is not None:
+            from oapw.team.agents.base import FollowUp
+            follow.append(FollowUp("email_check", f"Email: {case.email.subject_contains or case.title}"[:200],
+                                   {"case": case.model_dump(), "since": started, "source_item": ctx.item.id}))
         return AgentResult(verdict=verdict, summary=f"{case.id}: {verdict} ({steps_summary})",
-                           data={"case": case.id, "persona": persona, "heal_card": heal})
+                           data={"case": case.id, "persona": persona, "heal_card": heal}, follow_ups=follow)

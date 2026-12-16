@@ -97,7 +97,8 @@ class Responsive(QaAgent):
             except Exception:
                 pass
         except Exception as exc:
-            ctx.evidence.record(f"[{device}] {label} loads", "failed", explanation=f"{type(exc).__name__}: {str(exc)[:150]}",
+            ref = ctx.evidence.text(f"{device}_{label}_error", f"{url}: {type(exc).__name__}: {exc}")
+            ctx.evidence.record(f"[{device}] {label} loads", "failed", [ref], f"{type(exc).__name__}: {str(exc)[:150]}",
                                 method="deterministic")
             return
         status = resp.status if resp else 0

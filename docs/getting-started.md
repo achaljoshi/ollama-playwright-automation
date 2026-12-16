@@ -195,6 +195,12 @@ Optional, each set up from its page:
 - **Release go/no-go** — pick a Jira fix version and an environment; download the PDF.
 - **Compare environments** — the same pages and role on two environments, side by side.
 - **Daily digest** — Schedules → *Daily digest*: Teams, Slack or email.
+- **Automated tests** — Integrations → *Automation repository* (GitHub, GitLab, Bitbucket, Azure
+  DevOps or any git server); then *Automate* on regression cases. Each test is proven (3 passes, and a
+  failure when an assertion is broken) and arrives as a pull request you review. Needs Node.js.
+- **Story reviews and bug re-tests** — Stories → *Review* / *Re-test*, or automatically from
+  Integrations when stories or the team's bugs reach the statuses you list.
+- **Server logs, emails, test management, languages, load** — all on the Integrations page.
 - **Share the project** — Projects → *Share this project* downloads a bundle for a teammate;
   *Import a shared project* loads one. Passwords and tokens are never in it.
 

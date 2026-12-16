@@ -23,6 +23,11 @@ Use these records in the steps and API paths where they fit (write the actual va
 Write at most {{ max_cases }} cases, of these types only: {{ types | join(", ") }}. Most important first. Mix positive, negative and boundary cases.
 
 For "functional" cases: steps are plain-English browser actions; criteria are observable on screen.
+{% if mailbox is defined and mailbox %}
+When the story says the application sends an email (invitation, password reset, notification, approval),
+add to that UI case an "email" object: {"to": "{user}", "subject_contains": "...", "body_contains": ["..."],
+"link_contains": "/path-of-the-link-to-open-or-empty"}. "{user}" means the case's test user.
+{% endif %}
 For "api" cases: fill "api" with a path relative to the API base (no host), the method, the expected HTTP status codes, and JSON fields that must be present. Use only endpoints that appear in the knowledge base.
 
 Return JSON only:

@@ -90,6 +90,15 @@ administrators, managers, contractors and field staff). The team handles this in
 | Cross-user Data | replays each test user's API reads (record IDs) as every other user; data across tenants fails | none |
 | API Contract | GET operations vs the environment's OpenAPI spec: documented status, response schema; endpoint changes → KB proposal | none |
 | Phone & Tablet | key pages on iPhone 13, Pixel 7, iPad Mini: no sideways scrolling, 24 px tap targets, text ≥ 12 px, viewport, script errors | none |
+| Automation Engineer | Playwright **TypeScript** tests (page objects + specs, role/label locators, credentials from env vars); passes 3× and must fail when an assertion is broken; then a PR/MR card | code model (`qwen2.5-coder:7b`, falls back to the judge, then 3b) |
+| Story Reviewer | before development: missing/vague/untestable criteria, conflicts with tickets, code or docs, forgotten roles; Jira comment draft | judge |
+| Bug Re-tester | re-runs the case that found the bug (or one written from the report) plus up to 3 nearby regression cases; "Fixed / Still failing" comment draft | 3b only for bugs it did not file |
+| Server Logs | for every failed test: errors and exceptions from App Insights, Seq, Elasticsearch/OpenSearch or Loki in that time window; added to the bug draft | none |
+| Coverage Analyst | endpoints (OpenAPI + code routes), pages and roles vs what runs exercised in 30 days; gaps ranked by recent code changes and bugs | none |
+| Email Checker | the email a case expects (Mailpit, MailHog, Mailosaur, IMAP): arrived, subject, phrases, link opens inside the environment | none |
+| Languages | per locale (Integrations → Languages): untranslated share, raw keys/placeholders, cut-off text, `<html lang>` | none |
+| Light Load | opt-in per environment: 5 users × 30 s by default (max 20 × 120 s), GET only; < 1 % errors and p95 under 2 s or 1.5 × baseline | none |
+| Test Management Sync | after a run with designed cases: publish to Xray (Test issues + execution) or Zephyr Scale (cases + cycle) | none |
 | Evidence Reviewer | re-judges every result from raw evidence only, with a can-fail check | judge |
 | Curator | after a run: drift decisions, knowledge proposals, bug drafts, suite proposals, stale knowledge | none |
 | Bug Reporter | drafts the Jira bug with steps, expected (KB-cited), actual, screenshots, duplicate check | 3b |
@@ -109,6 +118,10 @@ Nothing waits silently: every decision is a card, answered on the **Approvals** 
 | Self-healing | a regression case struggled because the screen changed | save the proposed steps · keep as is |
 | Recorded flow | you recorded a flow (Record a flow) | add to the suite · suite + knowledge base · discard |
 | Daily digest | the daily summary is ready (unless you allowed sending without asking) | send · don't send |
+| Automated test | the Automation Engineer proved a Playwright test | commit + pull/merge request · keep locally · discard |
+| Jira comment | a story review or a bug re-test result | post the comment · don't post |
+| Test management | a run's cases and results are ready | publish · don't publish |
+| Coverage gaps | untested areas, most important first | start a run that designs tests for them · not now |
 | Regression suite | passing cases from a run | add them · skip |
 | Baseline | first performance numbers / screenshot of a page | adopt · reject |
 | Access matrix | what each role was found to reach (Discover roles) | save to Users & roles · reject |
@@ -144,6 +157,21 @@ environment, PDF) · **Compare environments** · **Record a flow** · Ask the KB
 Connections · Setup (environments, URLs, OpenAPI spec, deploy watcher) · Users & roles (tenant per
 test user) · **Test data** (recipes) · Schedules (recurring runs, deploy watcher, daily digest) ·
 System · Activity · Projects (share a project as a bundle, import one).
+
+## How the orchestrator uses the new agents
+
+| You ask for… | It plans |
+|---|---|
+| a story review (Stories → Review, or the review watcher) | only the Story Reviewer — no environment is touched |
+| a bug re-test (Stories → Re-test, or the re-test watcher for bugs the team filed) | health check → Bug Re-tester → re-run + nearby cases → report (runs even if the re-run fails) |
+| "Automate" on regression cases | the Automation Engineer per case, after the health check |
+| "Automate (TypeScript)" on a run | the usual run; after the Curator, the passing designed cases are automated |
+| Languages / Light load / Coverage on a run | one item each, after the health check (and test data) |
+| any run | Server Logs for each failed test; Email Checker after each case that expects an email; Test Management Sync after the Curator |
+
+Integrations page: automation repository (provider, https URL, base branch, folder, branch prefix,
+token), test mailbox, test management, story-review and re-test watchers, languages, and per
+environment the server-log source and whether light load checks are allowed.
 
 ## More than running tests
 

@@ -88,6 +88,84 @@ async def test_stories(keys: list[str], env: str, types: list[str] | None = None
     return created
 
 
+def _seen(key: str) -> str:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT updated FROM story_watch WHERE key=?", (key,)).fetchone()
+        return row["updated"] if row else ""
+    finally:
+        conn.close()
+
+
+def _mark(key: str, updated: str, task_id: str) -> None:
+    conn = connect()
+    try:
+        conn.execute("INSERT OR REPLACE INTO story_watch (key, updated, task_id, at) VALUES (?,?,?,?)",
+                     (key, updated, task_id, now()))
+    finally:
+        conn.close()
+
+
+async def review_tick(log=None) -> list[str]:
+    """Story Reviewer: stories that reached a review status (e.g. "Ready for Development") get reviewed once per change."""
+    from oapw.team.service import create_task
+    project = current()
+    if project is None or not project.stories.review_statuses:
+        return []
+    base = project.stories.jql.split(" ORDER BY")[0].strip() or "statusCategory != Done"
+    base = base.replace("assignee = currentUser() AND ", "")          # reviews cover the whole team's stories
+    statuses = ", ".join(f'"{s}"' for s in project.stories.review_statuses)
+    created = []
+    for s in await search(f"({base}) AND status in ({statuses}) ORDER BY updated DESC", limit=25):
+        if _seen(f"review:{s['key']}") == s["updated"]:
+            continue
+        env = project.stories.auto_env if project.stories.auto_env in [e.name for e in project.test_environments] \
+            else project.test_environments[0].name
+        task = create_task(s["key"], env, ["story_review"], {"key": s["key"]})
+        _mark(f"review:{s['key']}", s["updated"], task.id)
+        ledger.log("watcher", "story-review", f"{s['key']} ({s['status']}) → {task.id}", task.id)
+        created.append(task.id)
+        if log:
+            log(f"{s['key']} reached '{s['status']}': review {task.id} created")
+    return created
+
+
+async def retest_tick(log=None) -> list[str]:
+    """Bug Re-tester: bugs the team filed that reached a re-test status are re-tested once per change."""
+    from oapw.team.service import create_task
+    project = current()
+    if project is None or not project.stories.retest_bugs or not project.stories.retest_statuses:
+        return []
+    conn = connect()
+    try:
+        rows = {r["key"]: dict(r) for r in conn.execute("SELECT * FROM filed_bugs")}
+    finally:
+        conn.close()
+    if not rows:
+        return []
+    statuses = ", ".join(f'"{s}"' for s in project.stories.retest_statuses)
+    keys = ", ".join(sorted(rows)[:100])
+    issues, _ = await jira_search(f"key in ({keys}) AND status in ({statuses})", ["status", "updated"], 100)
+    created = []
+    valid = [e.name for e in project.test_environments]
+    for issue in issues:
+        key, updated = issue["key"], issue.get("fields", {}).get("updated", "")
+        if rows[key]["retested"] == updated:
+            continue
+        env = rows[key]["env"] if rows[key]["env"] in valid else project.stories.auto_env
+        task = create_task(key, env, ["bug_retest"], {"bug": key})
+        conn = connect()
+        try:
+            conn.execute("UPDATE filed_bugs SET retested=? WHERE key=?", (updated, key))
+        finally:
+            conn.close()
+        ledger.log("watcher", "bug-retest", f"{key} → {task.id}", task.id)
+        created.append(task.id)
+        if log:
+            log(f"{key} is ready to re-test: run {task.id} created")
+    return created
+
+
 async def watch_tick(log=None) -> list[str]:
     """Create runs for stories that reached a watched status since they were last tested."""
     project = current()

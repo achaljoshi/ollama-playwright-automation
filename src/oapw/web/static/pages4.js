@@ -232,5 +232,98 @@ VIEWS.insights = async (view) => {
       : h("p", { class: "muted", text: "Nothing yet. Use 'Correct this verdict' on a run, or answer a bug draft." })));
 };
 
-Object.assign(VIEWS, { release: releasePage, compare: (v) => comparePage(v), record: recordPage, testdata: testdataPage });
+// ── Integrations ─────────────────────────────────────────────────────────────
+async function integrationsPage(view) {
+  const d = await api("GET", "/api/integrations");
+  const inp = (v, ph, extra) => h("input", { value: v ?? "", placeholder: ph || "", ...(extra || {}) });
+  const pick = (value, options) => h("select", {}, ...options.map(([v, t]) => h("option", { value: v, text: t, selected: v === value })));
+  const secret = (has, ph) => h("input", { type: "password", autocomplete: "new-password", placeholder: has ? "•••••• stored" : ph });
+  const testBtn = (what, env) => {
+    const out = h("span", { class: "muted" });
+    return h("span", { class: "row" }, h("button", { class: "small", text: "Test", onclick: async () => {
+      out.textContent = "testing…";
+      const r = await api("POST", "/api/integrations/test", { what, env });
+      fill(out, verdict(r.ok ? "passed" : "failed", r.ok ? "ok" : "failed"), " ", r.message);
+    } }), out);
+  };
+  const a = d.automation;
+  const au = { provider: pick(a.provider, [["github", "GitHub"], ["gitlab", "GitLab"], ["bitbucket", "Bitbucket"], ["azure", "Azure DevOps"], ["git", "Other git (push only)"]]),
+    repo_url: inp(a.repo_url, "https://github.com/acme/e2e-tests.git", { style: "min-width:340px" }), api_url: inp(a.api_url, "only for self-hosted GitHub/GitLab"),
+    username: inp(a.username, "Bitbucket / Azure DevOps user"), base_branch: inp(a.base_branch, "main"), folder: inp(a.folder, "tests/e2e"),
+    branch_prefix: inp(a.branch_prefix, "qa-agent/"), author_name: inp(a.author_name, "commit author (empty: this machine's git identity)"),
+    author_email: inp(a.author_email, "author email"), token: secret(a.has_token, "access token (repository write + pull requests)") };
+  const m = d.mailbox;
+  const mb = { type: pick(m.type, [["", "None"], ["mailpit", "Mailpit"], ["mailhog", "MailHog"], ["mailosaur", "Mailosaur"], ["imap", "IMAP inbox"]]),
+    url: inp(m.url, "http://mailpit.qa.example.com:8025 or imap.example.com"), server_id: inp(m.server_id, "Mailosaur server id"),
+    username: inp(m.username, "IMAP user"), port: inp(m.port, "993", { type: "number", style: "width:90px" }), secret: secret(m.has_secret, "password / API key") };
+  const t = d.test_management;
+  const tm = { type: pick(t.type, [["", "None"], ["xray", "Xray (Jira Cloud)"], ["zephyr", "Zephyr Scale"]]), project_key: inp(t.project_key, "Jira project key"),
+    client_id: inp(t.client_id, "Xray API client id"), secret: secret(t.has_secret, "Xray client secret / Zephyr API token") };
+  const locales = inp(d.locales.join(", "), "fr-FR, es-ES, de-DE", { style: "min-width:260px" });
+  const sw = { review: inp(d.stories.review_statuses.join(", "), "Ready for Development, Refinement", { style: "min-width:300px" }),
+    retest: h("input", { type: "checkbox", checked: d.stories.retest_bugs }), retestStatuses: inp(d.stories.retest_statuses.join(", "), "Ready for QA, Resolved") };
+  const envRows = Object.entries(d.envs).map(([name, e]) => {
+    const r = { type: pick(e.logs.type, [["", "None"], ["appinsights", "Application Insights"], ["seq", "Seq"], ["elastic", "Elasticsearch / OpenSearch"], ["loki", "Grafana Loki"]]),
+      url: inp(e.logs.url, "base URL (Seq / Elastic / Loki)"), app_id: inp(e.logs.app_id, "App Insights application id"), index: inp(e.logs.index, "index pattern (Elastic)"),
+      query: inp(e.logs.query, "extra filter (optional)"), key: secret(e.has_key, "API key"), load: h("input", { type: "checkbox", checked: e.allow_load }) };
+    r.box = h("div", { class: "env-box" }, h("div", { class: "row" }, h("b", { text: name }), h("span", { class: "chip", text: e.mode }), testBtn("logs", name)),
+      h("div", { class: "row" }, field("Server logs", r.type), field("URL", r.url), field("App id", r.app_id), field("Index", r.index)),
+      h("div", { class: "row" }, field("Filter", r.query), field("Key", r.key)),
+      h("label", { class: "row", style: "margin-top:6px" }, r.load, "Allow light load checks on this environment (a few simultaneous users)"));
+    return [name, r];
+  });
+  const csv = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+  const save = () => act(() => api("PUT", "/api/integrations", {
+    automation: Object.fromEntries(Object.entries(au).filter(([k]) => k !== "token").map(([k, el]) => [k, el.value.trim()])),
+    mailbox: { type: mb.type.value, url: mb.url.value.trim(), server_id: mb.server_id.value.trim(), username: mb.username.value.trim(), port: Number(mb.port.value) || 993 },
+    test_management: { type: tm.type.value, project_key: tm.project_key.value.trim(), client_id: tm.client_id.value.trim() },
+    locales: csv(locales.value),
+    stories: { review_statuses: csv(sw.review.value), retest_bugs: sw.retest.checked, retest_statuses: csv(sw.retestStatuses.value) },
+    envs: Object.fromEntries(envRows.map(([n, r]) => [n, { allow_load: r.load.checked, logs: { type: r.type.value, url: r.url.value.trim(),
+      app_id: r.app_id.value.trim(), index: r.index.value.trim(), query: r.query.value.trim() } }])),
+    secrets: { automation: au.token.value, mailbox: mb.secret.value, tms: tm.secret.value,
+      ...Object.fromEntries(envRows.map(([n, r]) => [`logs-${n}`, r.key.value])) },
+  }), "Integrations saved").then(() => integrationsPage(view));
+  fill(view, h("div", { class: "row spread" }, h("h1", { text: "Integrations" }), h("button", { class: "primary", text: "Save", onclick: save })),
+    h("p", { class: "sub", text: "Where the team commits automated tests, reads emails, server logs and publishes results. Tokens and passwords go to the OS keyring. Everything that writes outside this machine waits for your approval." }),
+    panel(h("div", { class: "row spread" }, h("h2", { text: "Automation repository (Playwright TypeScript)" }), testBtn("automation")),
+      h("p", { class: "muted", text: `Approved tests are committed to a new branch with a pull/merge request. They live in a self-contained folder (package.json, config, page objects, specs); nothing else in the repository changes. Without a repository, tests stay in ${a.workspace}.` }),
+      h("div", { class: "row" }, field("Provider", au.provider), field("Repository (https clone URL)", au.repo_url), field("Base branch", au.base_branch)),
+      h("div", { class: "row" }, field("Folder", au.folder), field("Branch prefix", au.branch_prefix), field("User", au.username), field("Token", au.token)),
+      h("details", {}, h("summary", { text: "More" }), h("div", { class: "row" }, field("API URL", au.api_url), field("Commit author", au.author_name), field("Author email", au.author_email)))),
+    panel(h("div", { class: "row spread" }, h("h2", { text: "Test mailbox" }), testBtn("mailbox")),
+      h("p", { class: "muted", text: "Where the application's emails arrive on test environments. When a story mentions an email, the designed case expects it and the Email checker reads it." }),
+      h("div", { class: "row" }, field("Type", mb.type), field("URL / host", mb.url), field("Server id", mb.server_id), field("User", mb.username), field("Port", mb.port), field("Secret", mb.secret))),
+    panel(h("h2", { text: "Test management" }),
+      h("p", { class: "muted", text: "After each run with designed cases, a card offers to publish the cases and results. Xray uses the Jira connection to create Test issues." }),
+      h("div", { class: "row" }, field("Tool", tm.type), field("Project key", tm.project_key), field("Client id", tm.client_id), field("Secret / token", tm.secret))),
+    panel(h("h2", { text: "Story review and bug re-test" }),
+      h("div", { class: "row" }, field("Review stories that reach these statuses (empty = off)", sw.review)),
+      h("div", { class: "row", style: "margin-top:8px" }, h("label", { class: "row" }, sw.retest, "Re-test bugs the team filed when they reach"), sw.retestStatuses)),
+    panel(h("h2", { text: "Languages" }), h("p", { class: "muted", text: "Locales the Languages check opens the key pages in." }), field("Locales", locales)),
+    panel(h("h2", { text: "Per environment: server logs and load checks" }),
+      h("p", { class: "muted", text: "When a test fails, the server's errors from those minutes are read (read-only) and added to the evidence and the bug draft." }),
+      ...envRows.map(([, r]) => r.box)),
+    d.automated.length ? panel(h("h2", { text: "Automated tests" }), h("table", {}, ...d.automated.map((x) => h("tr", {},
+      h("td", { class: "mono", text: x.case_id }), h("td", { class: "mono", text: x.file }), h("td", {}, h("span", { class: "chip", text: x.status })),
+      h("td", {}, x.pr_url ? h("a", { href: x.pr_url, target: "_blank", rel: "noopener", text: "pull request ↗" }) : null))))) : null,
+    h("div", { class: "row" }, h("button", { class: "primary", text: "Save", onclick: save })));
+}
+
+// ── Insights: coverage ───────────────────────────────────────────────────────
+const _insights2 = VIEWS.insights;
+VIEWS.insights = async (view) => {
+  await _insights2(view);
+  const cov = await api("GET", "/api/coverage").catch(() => ({}));
+  const envs = Object.keys(cov);
+  view.append(panel(h("h2", { text: "Coverage" }),
+    envs.length ? h("table", {}, h("tr", {}, ...["Environment", "API endpoints tested", "Pages tested", "Untested roles", "Biggest gaps", "As of"].map((x) => h("th", { text: x }))),
+      ...envs.map((e) => { const c = cov[e]; return h("tr", {}, h("td", { text: e }), h("td", { text: `${c.api.tested}/${c.api.known}` }),
+        h("td", { text: `${c.pages.tested}/${c.pages.known}` }), h("td", { text: c.roles.untested.join(", ") || "—" }),
+        h("td", { class: "muted", text: c.top.slice(0, 4).map((x) => x.item).join(" · ") }), h("td", { class: "muted", text: time(c.at) })); }))
+      : h("p", { class: "muted", text: "No coverage analysis yet: pick 'Coverage analysis' on a new run." })));
+};
+
+Object.assign(VIEWS, { release: releasePage, compare: (v) => comparePage(v), record: recordPage, testdata: testdataPage,
+  integrations: integrationsPage });
 route();

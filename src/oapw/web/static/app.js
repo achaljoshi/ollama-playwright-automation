@@ -5,7 +5,7 @@
 
 const S = { state: null, refresh: null, selItem: null, showBrowser: false, jobWatch: null };
 const TESTING = ["functional", "api", "exploratory", "accessibility", "performance", "visual", "security", "cross_browser", "access",
-  "data_access", "contract", "responsive"];
+  "data_access", "contract", "responsive", "email_check", "localization", "load"];
 const TYPE_CHOICES = [
   ["functional", "UI flows", "Test cases designed from the story and the KB, run in the browser"],
   ["api", "API", "Contract tests: status codes, fields, auth, latency"],
@@ -20,6 +20,10 @@ const TYPE_CHOICES = [
   ["data_access", "Cross-user data", "Replays each user's API reads as every other user (IDOR)"],
   ["contract", "API contract", "Status codes and response schemas against the OpenAPI spec"],
   ["responsive", "Phone & tablet", "Key pages on iPhone, Pixel and iPad: layout, tap targets, text"],
+  ["localization", "Languages", "Each locale: untranslated text, raw keys, cut-off labels"],
+  ["load", "Light load", "A few simultaneous users (only where allowed): errors and p95"],
+  ["coverage", "Coverage analysis", "What exists vs what was tested; ranked gaps"],
+  ["automation", "Automate (TypeScript)", "Write Playwright tests for the cases that pass"],
   ["smoke", "Health check only", "Only check the environment is up"],
 ];
 const MODE_HELP = {
@@ -274,10 +278,11 @@ async function runs(view) {
   S.refresh = async () => show(await api("GET", "/api/tasks"));
 }
 
-const LANES = [["Plan", ["orchestrator", "test_designer"]], ["Environment gate", ["smoke", "test_data"]],
-  ["Tests", ["functional", "api", "exploratory", "cross_browser", "contract"]],
-  ["Quality", ["accessibility", "performance", "visual", "security", "access", "data_access", "responsive"]], ["Review", ["reviewer"]],
-  ["Follow-up", ["curator", "bug_reporter", "auditor"]]];
+const LANES = [["Plan", ["orchestrator", "test_designer", "story_reviewer"]], ["Environment gate", ["smoke", "test_data"]],
+  ["Tests", ["functional", "api", "exploratory", "cross_browser", "contract", "email_check", "bug_retester"]],
+  ["Quality", ["accessibility", "performance", "visual", "security", "access", "data_access", "responsive", "localization", "load"]],
+  ["Review", ["reviewer", "server_logs"]],
+  ["Follow-up", ["curator", "bug_reporter", "auditor", "automation", "coverage", "tms_sync"]]];
 
 async function runDetail(view, id) {
   const s = await api("GET", `/api/tasks/${id}`);
@@ -414,7 +419,8 @@ function cardView(card, after) {
   const editor = editable ? h("textarea", { style: "min-height:140px", value: original }) : null;
   const kindLabel = { kb_proposal: "knowledge update", bug_draft: "bug draft", promote_script: "regression suite",
     baseline: "baseline", question: "question", role_map: "access matrix", heal_case: "self-healing",
-    recorded_flow: "recorded flow", digest: "daily digest" }[card.kind] || card.kind;
+    recorded_flow: "recorded flow", digest: "daily digest", automation_pr: "automated test", jira_comment: "Jira comment",
+    tms_publish: "test management", coverage_gaps: "coverage gaps" }[card.kind] || card.kind;
   const similar = (card.payload && card.payload.similar) || [];
   return h("div", { class: "panel" },
     h("div", { class: "row spread" }, h("h3", { text: `${card.id} · ${card.title}` }),

@@ -2,8 +2,41 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 from typing import Any
+
+LEARNED_WEIGHT = 1.1          # owner-approved, observed on the real application
+STALE_AFTER_DAYS = (365, 730)  # wiki pages not edited for 1 / 2 years are trusted a little less each step
+
+
+def source_weights() -> dict[str, float]:
+    """The active project's trust per source (defaults: Jira and code above wiki pages and documents)."""
+    from oapw.project.profile import DEFAULT_SOURCE_WEIGHTS
+    try:
+        from oapw.project import current
+        p = current()
+        return {**DEFAULT_SOURCE_WEIGHTS, **(p.source_weights if p else {})}
+    except Exception:
+        return dict(DEFAULT_SOURCE_WEIGHTS)
+
+
+def staleness(metadata: dict[str, Any], today: dt.date | None = None) -> float:
+    """1.0 for documents edited recently; 0.9 after a year, 0.8 after two (only for dated documents)."""
+    when = str(metadata.get("last_modified") or metadata.get("modified") or "")[:10]
+    try:
+        age = ((today or dt.date.today()) - dt.date.fromisoformat(when)).days
+    except ValueError:
+        return 1.0
+    return 0.8 if age > STALE_AFTER_DAYS[1] else 0.9 if age > STALE_AFTER_DAYS[0] else 1.0
+
+
+def trust_order(weights: dict[str, float]) -> str:
+    """'JIRA, CODE > DOCUMENT > CONFLUENCE, …' — highest trust first, equal ones together."""
+    groups: dict[float, list[str]] = {}
+    for src, w in weights.items():
+        groups.setdefault(round(w, 2), []).append(src.upper())
+    return " > ".join(", ".join(sorted(groups[w])) for w in sorted(groups, reverse=True))
 
 
 @dataclass
@@ -39,7 +72,8 @@ class RAGRetriever:
     ) -> list[KnowledgeSnippet]:
         """Find the top_k most relevant knowledge snippets for a query."""
         where: dict | None = {"source": source} if source else None
-        results = await self._get_store().search(query, top_k=top_k * 2, where=where)
+        results = await self._get_store().search(query, top_k=top_k * 3, where=where)
+        weights = source_weights()
 
         snippets: list[KnowledgeSnippet] = []
         for r in results:
@@ -49,10 +83,13 @@ class RAGRetriever:
             if r.metadata.get("superseded_by") or r.metadata.get("retired"):
                 continue
             score = r.score
+            src = r.metadata.get("source", "")
             if linked_jira and r.metadata.get("jira_id") in linked_jira:
                 score = min(1.0, score * 1.2)
-            if r.metadata.get("source") == "learned":       # owner-approved, observed on the real app
-                score = min(1.0, score * 1.1)
+            if src == "learned":
+                score = min(1.0, score * LEARNED_WEIGHT)
+            else:
+                score = min(1.0, score * weights.get(src, 1.0) * staleness(r.metadata))
             snippets.append(KnowledgeSnippet(
                 id=r.id,
                 text=r.text,
@@ -75,9 +112,16 @@ class RAGRetriever:
         if not snippets:
             return ""
         lines = ["## Relevant context from knowledge base\n"]
+        if len({s.source for s in snippets}) > 1:
+            lines.append("When these sources disagree, trust them in this order: LEARNED (approved by the owner) > "
+                         + trust_order(source_weights())
+                         + ". Wiki pages and documents may be out of date; tickets and code show what is built.\n")
         total = 0
         for s in snippets:
             header = f"### {s.title} [{s.source.upper()}] (relevance: {s.score:.2f})"
+            edited = str(s.metadata.get("last_modified") or s.metadata.get("modified") or "")[:10]
+            if edited:
+                header += f" (last edited {edited})"
             if s.url:
                 header += f"\nURL: {s.url}"
             body = s.text[:500]

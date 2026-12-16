@@ -187,12 +187,12 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     @app.get("/api/project")
     async def get_project() -> dict:
         p = need_project()
-        d = p.to_dict()
         from dataclasses import asdict
+        d = p.to_dict()
         d.update(slug=p.slug, data_path=str(p.data_path), environments={
-            name: {"mode": e.mode, "services": e.services, "allow_write_paths": e.allow_write_paths,
-                   "notes": e.notes, "login_url": e.login_url, "is_production": e.is_production}
+            name: {**{k: v for k, v in asdict(e).items() if k != "name"}, "is_production": e.is_production}
             for name, e in p.environments.items()})
+        d["source_weights"] = {**projects.profile.DEFAULT_SOURCE_WEIGHTS, **p.source_weights}
         d["personas"] = [{**pp.__dict__, "has_secret": projects.has_persona_secret(p.slug, pp)} for pp in p.personas]
         d["roles"] = [asdict(r) for r in p.roles]
         d["role_names"] = p.role_names
@@ -486,6 +486,7 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     extra.register_system(app, helpers, port=port, workdir=Path.cwd())
     from oapw.web import advanced
     advanced.register(app, helpers)
+    advanced.register_integrations(app, helpers)
     app.state.helpers = helpers
     return app
 

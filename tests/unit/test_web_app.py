@@ -231,3 +231,43 @@ def test_project_bundle_export_and_import_guard(client, monkeypatch):
     dup = client.post("/api/projects/import-bundle", content=r.content, headers={"Content-Type": "application/zip"})
     assert dup.status_code == 409
     assert client.post("/api/projects/import-bundle", content=b"junk").status_code == 400
+
+
+def test_setup_keeps_deploy_watcher_and_openapi_settings(client):
+    _project(client)
+    env = client.get("/api/project").json()["environments"]["qa"]
+    env.update(deploy_watch=True, version_url="https://api.qa.acme.test/version", openapi_url="https://api.qa.acme.test/openapi.json")
+    env.pop("is_production")
+    assert client.put("/api/project", json={"environments": {"qa": env}}).status_code == 200
+    again = client.get("/api/project").json()
+    qa = again["environments"]["qa"]
+    assert qa["deploy_watch"] is True and qa["openapi_url"].endswith("openapi.json") and qa["deploy_types"] == ["smoke", "regression"]
+    assert again["source_weights"]["jira"] == 1.0 and again["source_weights"]["confluence"] < 1.0
+    assert client.put("/api/project", json={"source_weights": {"jira": 0.9, "confluence": 1.0}}).status_code == 200
+    assert client.get("/api/project").json()["source_weights"]["confluence"] == 1.0
+
+
+def test_integrations_page_saves_settings_and_keeps_secrets_out(client, monkeypatch):
+    _project(client)
+    monkeypatch.setattr(client.app.state.helpers, "start_dispatch", lambda **k: {})      # nothing runs in the background
+    stored = {}
+    monkeypatch.setattr(projects, "set_scoped_secret", lambda slug, scope, value, key="token": stored.__setitem__(scope, value))
+    monkeypatch.setattr(projects, "scoped_secret", lambda slug, scope, key="token": stored.get(scope, ""))
+    body = {"automation": {"provider": "gitlab", "repo_url": "https://gitlab.com/acme/e2e.git", "folder": "e2e"},
+            "mailbox": {"type": "mailpit", "url": "http://mailpit.local:8025"},
+            "test_management": {"type": "xray", "project_key": "AC", "client_id": "cid"},
+            "locales": ["fr-FR", " "], "stories": {"review_statuses": ["Ready for Development"], "retest_bugs": True},
+            "envs": {"qa": {"allow_load": True, "logs": {"type": "seq", "url": "https://seq.qa.acme.test"}}, "prod": {"allow_load": True}},
+            "secrets": {"automation": "glpat-secret", "logs-qa": "seq-key"}}
+    d = client.put("/api/integrations", json=body).json()
+    assert d["automation"]["provider"] == "gitlab" and d["automation"]["has_token"] is True and "glpat" not in str(d)
+    assert d["envs"]["qa"]["allow_load"] and d["envs"]["qa"]["has_key"] and "prod" not in d["envs"]
+    assert d["locales"] == ["fr-FR"] and d["stories"]["retest_bugs"] is True
+    toml = (projects.home() / "projects" / "acme" / "project.toml").read_text()
+    assert "glpat-secret" not in toml and "seq-key" not in toml
+    assert client.put("/api/integrations", json={"automation": {"provider": "svn"}}).status_code == 400
+    assert client.post("/api/automation", json={"suite_ids": []}).status_code == 400
+    r = client.post("/api/stories/review", json={"keys": ["abc-12"], "env": "qa"}).json()
+    assert len(r["tasks"]) == 1
+    assert client.post("/api/bugs/retest", json={"keys": [], "env": "qa"}).status_code == 400
+    assert client.post("/api/integrations/test", json={"what": "nothing"}).json()["ok"] is False

@@ -345,3 +345,16 @@ def test_persona_choice_never_falls_back_to_another_role():
     assert pick_persona(p, "qa", "Administrator").name == "qa-admin"      # role named inside longer text
     assert pick_persona(p, "qa", "auditor") is None
     assert pick_persona(p, "qa").name == "qa-admin"
+
+
+def test_jira_resync_only_fetches_what_changed():
+    conn = projects.ConnectorConfig("jira", "jira")
+    assert connectors.jira_since(conn) == ""                                    # never synced: everything
+    conn.last_sync, conn.last_status = "2026-12-10T09:00:00", "ok: 7427 added"
+    assert connectors.jira_since(conn) == "2026-12-09"                          # one day of overlap
+    assert connectors.jira_since(conn, full=True) == ""
+    conn.last_status = "ok: 10 added, 2 errors"
+    assert connectors.jira_since(conn) == ""                                    # last one was not clean
+    assert connectors.incremental_jql("project = ABC ORDER BY updated DESC", "2026-12-09") == \
+        '(project = ABC) AND updated >= "2026-12-09" ORDER BY updated DESC'
+    assert connectors.incremental_jql("project = ABC", "") == "project = ABC"

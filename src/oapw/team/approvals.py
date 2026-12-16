@@ -26,7 +26,7 @@ from oapw.team import ledger
 from oapw.team.store import connect, dumps, loads, next_id, now
 
 KINDS = ("question", "kb_proposal", "bug_draft", "promote_script", "write_approval", "baseline", "role_map",
-         "heal_case", "recorded_flow", "digest")
+         "heal_case", "recorded_flow", "digest", "automation_pr", "jira_comment", "tms_publish", "coverage_gaps")
 
 Applier = Callable[["Card"], str]
 _APPLIERS: dict[str, Applier] = {}

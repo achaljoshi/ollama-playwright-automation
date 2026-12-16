@@ -56,6 +56,7 @@ class TestDesigner(QaAgent):
             api_url=ctx.env.api_url, roles=roles, types=types, max_cases=MAX_CASES,
             role_access=as_data("roles", "\n".join(role_lines), 2000) if role_lines else "",
             test_data=describe(setup_vars(ctx.task.id)),
+            mailbox=bool(project and project.mailbox.type),
         )
         design = await ctx.llm.structured(prompt, TestDesign, temperature=0.1)
         cases = [c for c in design.cases if c.type in types and (c.criteria or c.api)][:MAX_CASES]

@@ -25,6 +25,7 @@ from oapw.team.store import team_dir
 
 JUDGE = "judge"      # placeholder: resolved to OAPW_OLLAMA_JUDGE_MODEL or qwen2.5:7b
 DEFAULT = "default"  # placeholder: resolved to OAPW_OLLAMA_DEFAULT_MODEL
+CODER = "coder"      # placeholder: a code model (qwen2.5-coder:7b); falls back to the judge, then the default
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,15 @@ _DEFAULTS: dict[str, AgentConfig] = {
     "bug_reporter":  AgentConfig(budget_s=300),
     "curator":       AgentConfig(budget_s=600),
     "auditor":       AgentConfig(model=JUDGE, budget_s=600, max_attempts=1),
+    "automation":    AgentConfig(model=CODER, budget_s=1800, max_attempts=1),
+    "story_reviewer": AgentConfig(model=JUDGE, budget_s=600, max_attempts=1),
+    "bug_retester":  AgentConfig(budget_s=600),
+    "server_logs":   AgentConfig(budget_s=180),
+    "coverage":      AgentConfig(budget_s=900, max_attempts=1),
+    "email_check":   AgentConfig(budget_s=300),
+    "localization":  AgentConfig(budget_s=900),
+    "tms_sync":      AgentConfig(budget_s=300, max_attempts=1),
+    "load":          AgentConfig(budget_s=600, max_attempts=1),
 }
 
 
@@ -66,6 +76,7 @@ _DEFAULTS: dict[str, AgentConfig] = {
 class TeamConfig:
     max_parallel: int = 1           # work items at once; 1 suits 8 GB (browser + model)
     judge_model: str = "qwen2.5:7b"
+    coder_model: str = "qwen2.5-coder:7b"
     keep_alive: str = "5m"          # how long Ollama keeps the current model loaded
 
 
@@ -95,6 +106,8 @@ def agent_config(name: str) -> AgentConfig:
 def resolve_model(model: str) -> str:
     if model == JUDGE:
         return team_config().judge_model
+    if model == CODER:
+        return team_config().coder_model
     if model == DEFAULT:
         return get_config().ollama_default_model
     return model

@@ -29,6 +29,19 @@ class ApiCheck(BaseModel):
         return (v or "GET").upper()
 
 
+class EmailCheck(BaseModel):
+    """An email the case expects the application to send (checked in the test mailbox)."""
+    to: str = ""                            # address, or "{user}" for the case's test user
+    subject_contains: str = ""
+    body_contains: list[str] = Field(default_factory=list)
+    link_contains: str = ""                 # a link in the email to open, e.g. "/reset-password"
+
+    @field_validator("body_contains", mode="before")
+    @classmethod
+    def _as_list(cls, v):
+        return [v] if isinstance(v, str) and v else (v or [])
+
+
 class TestCase(BaseModel):
     __test__ = False                        # not a pytest class
     id: str = ""
@@ -40,6 +53,7 @@ class TestCase(BaseModel):
     steps: list[str] = Field(default_factory=list)
     criteria: list[str] = Field(default_factory=list)
     api: ApiCheck | None = None
+    email: EmailCheck | None = None
     kb_refs: list[str] = Field(default_factory=list)
 
     @field_validator("priority", mode="before")

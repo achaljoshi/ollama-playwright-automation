@@ -28,7 +28,8 @@ def create_task(title: str, env: str, types: list[str] | None = None, options: d
     if wanted and set(wanted) <= {"smoke"}:
         board.add_item(task.id, "smoke", f"Smoke {env_name}", {"login": True})
     else:
-        spec = {k: v for k, v in (options or {}).items() if k in ("since_days", "charter", "discover") and v}
+        spec = {k: v for k, v in (options or {}).items()
+                if k in ("since_days", "charter", "discover", "bug", "key", "suite_ids", "users", "seconds") and v}
         if options and isinstance(options.get("data"), list):
             spec["data"] = [str(x) for x in options["data"]]
         board.add_item(task.id, "orchestrator", f"Plan: {title}",

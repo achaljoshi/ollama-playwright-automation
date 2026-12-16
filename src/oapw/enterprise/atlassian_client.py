@@ -17,6 +17,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
@@ -318,14 +319,32 @@ class AtlassianClient:
         )
 
     async def search_confluence(
-        self, cql: str, max_results: int = 20
+        self, cql: str, max_results: int = 20, page_size: int = 25
     ) -> list[ConfluencePage]:
-        data = await self._get(
-            "/wiki/rest/api/content/search",
-            params={"cql": cql, "limit": max_results, "expand": _CONF_EXPAND},
-        )
+        """Pages matching ``cql``, following Confluence's paging (it returns a few dozen per request).
+
+        ``max_results`` <= 0 means no cap.
+        """
+        items: list[dict] = []
+        seen: set[str] = set()
+        cursor = ""
+        while True:
+            want = page_size if max_results <= 0 else min(page_size, max_results - len(items))
+            if want <= 0:
+                break
+            params = {"cql": cql, "limit": want, "expand": _CONF_EXPAND}
+            if cursor:
+                params["cursor"] = cursor   # Confluence Cloud pages with a cursor; it ignores `start`
+            data = await self._get("/wiki/rest/api/content/search", params=params)
+            batch = [i for i in data.get("results", []) if i.get("id") not in seen]
+            seen.update(i.get("id") for i in batch)
+            items += batch
+            nxt = (data.get("_links") or {}).get("next") or ""
+            cursor = parse_qs(urlparse(nxt).query).get("cursor", [""])[0]
+            if not batch or not cursor:
+                break
         pages: list[ConfluencePage] = []
-        for item in data.get("results", []):
+        for item in items:
             body = _html_to_text(
                 item.get("body", {}).get("storage", {}).get("value") or ""
             )

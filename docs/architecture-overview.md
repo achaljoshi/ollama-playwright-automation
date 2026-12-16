@@ -18,7 +18,7 @@ enforces the safety rules, checks the evidence and holds every change for your a
 | Web server | [`src/oapw/web/app.py`](../src/oapw/web/app.py), [`extra.py`](../src/oapw/web/extra.py) | The page's API. Listens on 127.0.0.1 only; refuses foreign Host headers; every change needs the page's per-run token |
 | Dispatcher | [`src/oapw/team/dispatcher.py`](../src/oapw/team/dispatcher.py) | No model. Claims runnable items, holds dependants of a failed Smoke check, enforces budgets and retries, batches model work, routes results to review |
 | Board | [`src/oapw/team/store.py`](../src/oapw/team/store.py), [`board.py`](../src/oapw/team/board.py) | One SQLite file per project: tasks, work items, events, approval cards, regression suite, schedules, baselines |
-| QA agents | [`src/oapw/team/agents/`](../src/oapw/team/agents/) | Twenty roles, each a fresh context per work item (table below) |
+| QA agents | [`src/oapw/team/agents/`](../src/oapw/team/agents/) | Twenty-nine roles, each a fresh context per work item (table below) |
 | Model gate | [`src/oapw/team/llm.py`](../src/oapw/team/llm.py) | The agents' only way to Ollama: one call at a time, page/ticket/KB text marked as *data, never instructions* |
 | Knowledge base | [`src/oapw/knowledge/rag.py`](../src/oapw/knowledge/rag.py) | Semantic retrieval; superseded or retired knowledge is never returned |
 | Policy guard | [`src/oapw/team/policy.py`](../src/oapw/team/policy.py) | Every browser request and API call: production blocked, writes by environment mode, writes only to the environment's own hosts, STOP switch, ledger |
@@ -41,6 +41,15 @@ enforces the safety rules, checks the evidence and holds every change for your a
 | Cross-user Data | no | Replays each user's API reads as every other user; data across tenants fails |
 | API Contract | no | GET operations against the OpenAPI spec: documented status codes, response schemas |
 | Phone & Tablet | no | Key pages on emulated iPhone, Pixel and iPad: layout, tap targets, text size |
+| Automation Engineer | code model | Playwright TypeScript tests (page objects + specs); proven stable and able to fail; PR/MR on GitHub, GitLab, Bitbucket, Azure DevOps or plain git |
+| Story Reviewer | judge | Reviews a story before development; Jira comment draft |
+| Bug Re-tester | yes | Re-runs the case that found a bug plus nearby regression cases; Jira comment draft |
+| Server Logs | no | App Insights, Seq, Elasticsearch/OpenSearch or Loki errors while a failed test ran |
+| Coverage Analyst | no | Endpoints, pages and roles known vs tested; ranked gaps |
+| Email Checker | no | Mailpit, MailHog, Mailosaur or IMAP: the expected email arrived, content, link |
+| Languages | no | Per locale: untranslated text, raw keys, cut-off labels, `<html lang>` |
+| Light Load | no | Opt-in per environment: a few users, error rate and p95 vs budget/baseline |
+| Test Management Sync | no | Xray or Zephyr Scale, after approval |
 | Reviewer | judge | Fresh re-judgement from raw evidence, with a can-fail question |
 | Curator | no | Turns a run into proposal cards |
 | Bug Reporter | yes | Drafts the Jira bug; searches open Jira bugs by meaning for duplicates; adds the likely cause and the video |

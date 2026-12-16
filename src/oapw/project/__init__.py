@@ -12,6 +12,7 @@ at that project's data folder and environments.
 """
 
 from oapw.project.profile import (
+    AutomationRepo,
     BugConfig,
     ConnectorConfig,
     DataRecipe,
@@ -19,6 +20,8 @@ from oapw.project.profile import (
     Environment,
     KnowledgeSources,
     LoginConfig,
+    LogSource,
+    Mailbox,
     NotifyConfig,
     Persona,
     Project,
@@ -26,6 +29,7 @@ from oapw.project.profile import (
     RepoSource,
     Role,
     StoriesConfig,
+    TestManagement,
     activate,
     active_slug,
     connector_secret,
@@ -40,14 +44,17 @@ from oapw.project.profile import (
     notify_secret,
     persona_secret,
     save,
+    scoped_secret,
     set_active,
     set_connector_secret,
     set_notify_secret,
     set_persona_secret,
+    set_scoped_secret,
 )
 
 __all__ = [
-    "BugConfig", "ConnectorConfig", "DataRecipe", "DataRequest", "NotifyConfig", "notify_secret", "set_notify_secret", "LoginConfig", "Role", "StoriesConfig", "connector_secret", "set_connector_secret",
+    "AutomationRepo", "LogSource", "Mailbox", "TestManagement",
+    "BugConfig", "ConnectorConfig", "DataRecipe", "DataRequest", "NotifyConfig", "notify_secret", "set_notify_secret", "scoped_secret", "set_scoped_secret", "LoginConfig", "Role", "StoriesConfig", "connector_secret", "set_connector_secret",
     "Environment", "KnowledgeSources", "Persona", "Project", "ProjectError", "RepoSource",
     "activate", "active_slug", "create", "current", "delete_persona_secret", "get",
     "has_persona_secret", "home", "import_from_dotenv", "list_projects", "persona_secret", "save",

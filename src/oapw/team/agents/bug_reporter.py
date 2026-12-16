@@ -70,6 +70,13 @@ class BugReporter(QaAgent):
             hint = ""
         if hint:
             lines += [hint, ""]
+        from oapw.team.agents.server_logs import errors_for
+        server = errors_for(target_id)
+        if server:
+            lines.append("Server errors logged while the test ran:")
+            lines += [f"- {e.get('time', '')[:19]} {e.get('level', '')} {e.get('where', '')}: {e.get('message', '')[:300]}"
+                      for e in server[:5]]
+            lines.append("")
         lines.append(f"Found by the QA Agent Team: run {ctx.task.id}, item {target_id}.")
         description = "\n".join(lines)
 

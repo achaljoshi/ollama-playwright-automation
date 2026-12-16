@@ -124,8 +124,8 @@ footer{padding:40px 0;color:var(--muted);font-size:14px}
     <a class="btn" href="#start">Set it up</a>
   </div>
   <div class="kpis" role="list" aria-label="Facts about the platform">
-    <div class="kpi" role="listitem"><b>20</b><span>specialised agents, one job each</span></div>
-    <div class="kpi" role="listitem"><b>13</b><span>kinds of testing, from UI to cross-user data</span></div>
+    <div class="kpi" role="listitem"><b>29</b><span>specialised agents, one job each</span></div>
+    <div class="kpi" role="listitem"><b>16</b><span>kinds of testing, from UI to cross-user data</span></div>
     <div class="kpi" role="listitem"><b>8</b><span>knowledge sources: Jira to SharePoint</span></div>
     <div class="kpi" role="listitem"><b>0</b><span>calls to a cloud AI: models run locally</span></div>
     <div class="kpi" role="listitem"><b>100%</b><span>of learned knowledge &amp; Jira bugs approved by a person</span></div>
@@ -192,7 +192,7 @@ footer{padding:40px 0;color:var(--muted);font-size:14px}
 <!-- ── Team ───────────────────────────────────────────────────────────── -->
 <section id="team"><div class="wrap">
   <div class="eyebrow">The team</div>
-  <h2>Twenty agents, each with one job</h2>
+  <h2>Twenty-nine agents, each with one job</h2>
   <p class="lede">Like a real QA team: someone plans, someone checks the environment, specialists test, and a
     reviewer who never saw the tester's reasoning signs off. Click an agent to see why it matters.</p>
   <div class="filters" role="group" aria-label="Filter agents" id="filters"></div>
@@ -436,6 +436,15 @@ const AGENTS = [
   ["Review", "Reviewer", "judge", "Re-judges every result from raw evidence and asks the opposite question.", "A pass you can trust: guesses become “unverified”, never green."],
   ["Review", "Curator", "no", "Turns a run into decisions for you: knowledge updates, spec-versus-app drift, suite additions, stale knowledge.", "People make the calls; the team does the paperwork."],
   ["Review", "Bug Reporter", "partly", "Drafts the Jira bug with steps, expected result, screenshots and a duplicate check.", "Bugs arrive ready to file, and only after you approve them."],
+  ["Plan", "Story Reviewer", "judge", "Reviews a story before it is built: missing or vague acceptance criteria, conflicts, forgotten roles.", "The cheapest bug is the one found before any code is written."],
+  ["Plan", "Coverage Analyst", "no", "Maps endpoints, pages and roles against what was tested and ranks the gaps by recent changes and bugs.", "Shows where nobody is looking."],
+  ["Test", "Email Checker", "no", "Checks the email a flow should send: it arrived, says the right thing, and its link works.", "Invitations and resets break silently; this notices."],
+  ["Test", "Bug Re-tester", "partly", "When a bug is marked fixed, re-runs the case that found it plus nearby regression cases.", "Fixed means fixed, and nothing next to it broke."],
+  ["Quality", "Languages", "no", "Opens key pages in each language: untranslated text, raw keys, cut-off labels.", "Every market gets a finished product."],
+  ["Quality", "Light Load", "no", "A few simultaneous users on key pages and API reads, only where allowed: errors and p95 time.", "Slowdowns under load show up before release."],
+  ["Review", "Server Logs", "no", "When a test fails, reads what the server logged at that moment and adds it to the bug.", "Developers get the stack trace, not just a screenshot."],
+  ["Review", "Automation Engineer", "coder", "Writes Playwright TypeScript tests with page objects, proves them stable and able to fail, opens a pull request.", "Exploratory findings become automated tests your team owns."],
+  ["Review", "Test Management Sync", "no", "Publishes cases and results to Xray or Zephyr Scale after approval.", "Results land where the release process already looks."],
   ["Review", "Auditor", "judge", "Once a week, looks at how the team itself performed and suggests improvements.", "The team gets better over time, with you deciding what changes."],
 ];
 const GROUPS = ["All", "Plan", "Test", "Quality", "Review"];
@@ -443,7 +452,7 @@ let group = "All";
 function renderAgents() {
   $("#agents").replaceChildren(...AGENTS.filter((a) => group === "All" || a[0] === group).map(([g, n, m, what, why]) => {
     const c = el("div", { class: "card agent", tabindex: "0", role: "button", "aria-expanded": "false" },
-      el("div", { class: "tag", text: g }), el("h3", {}, n, el("span", { class: "model", text: m === "no" ? "no model" : m === "judge" ? "judge model" : m === "partly" ? "model for wording" : "local model" })),
+      el("div", { class: "tag", text: g }), el("h3", {}, n, el("span", { class: "model", text: m === "no" ? "no model" : m === "judge" ? "judge model" : m === "coder" ? "code model" : m === "partly" ? "model for wording" : "local model" })),
       el("div", { class: "small", text: what }), el("div", { class: "why", text: "Why it matters: " + why }));
     const toggle = () => c.setAttribute("aria-expanded", c.getAttribute("aria-expanded") === "true" ? "false" : "true");
     c.addEventListener("click", toggle); c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });

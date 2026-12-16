@@ -50,6 +50,16 @@ def _attach(c: httpx.Client, key: str, files: list[str]) -> None:
                    files={"file": (path.name, path.read_bytes())})
 
 
+def add_comment(project: Project, key: str, text: str) -> str:
+    """Post a plain comment on an issue (story reviews, re-test results)."""
+    site, auth = _connect(project)
+    with httpx.Client(base_url=site, timeout=30, headers={"Authorization": auth, "Accept": "application/json"}) as c:
+        r = c.post(f"/rest/api/3/issue/{key}/comment", json={"body": _adf(text)})
+        if r.status_code not in (200, 201):
+            raise FilingError(f"Jira refused the comment ({r.status_code}): {r.text[:300]}")
+    return key
+
+
 def comment_bug(project: Project, key: str, payload: dict[str, Any]) -> str:
     """Add an approved draft to an existing issue as a comment (the same problem seen again)."""
     site, auth = _connect(project)

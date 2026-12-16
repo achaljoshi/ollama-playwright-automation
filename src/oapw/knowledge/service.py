@@ -99,7 +99,7 @@ def delete(doc_id: str) -> bool:
     return True
 
 
-async def sync_connectors(conn_ids: list[str], log: Log) -> dict[str, Any]:
+async def sync_connectors(conn_ids: list[str], log: Log, full: bool = False) -> dict[str, Any]:
     """Sync the given connectors of the active project; record when and how each sync went."""
     from oapw import project as projects
     from oapw.knowledge import connectors
@@ -117,7 +117,7 @@ async def sync_connectors(conn_ids: list[str], log: Log) -> dict[str, Any]:
             continue
         log(f"── {conn.name or conn.type} ({connectors.TYPES[conn.type].label})")
         try:
-            summary = await connectors.sync(project, conn, lambda m: log(connectors.redact(m)))
+            summary = await connectors.sync(project, conn, lambda m: log(connectors.redact(m)), full=full)
             status = f"ok: {summary['added']} added" + (f", {summary['errors']} errors" if summary["errors"] else "")
         except Exception as exc:
             summary, status = {"error": str(exc)}, f"failed: {connectors.redact(str(exc))[:200]}"
