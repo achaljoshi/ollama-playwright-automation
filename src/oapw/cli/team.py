@@ -202,7 +202,7 @@ def team_answer(
 def team_agents() -> None:
     """Registered agents with their model, write permission and budget."""
     from oapw.team import agents as registry
-    from oapw.team.config import agent_config, resolve_model, team_config
+    from oapw.team.config import agent_config, agent_model, team_config
 
     registry.load_builtin()
     table = Table(title=f"QA agents (max parallel: {team_config().max_parallel})", box=box.ROUNDED)
@@ -211,7 +211,7 @@ def team_agents() -> None:
     for name in registry.names():
         cls = registry.get(name)
         cfg = agent_config(name)
-        table.add_row(name, resolve_model(cfg.model), "yes" if cfg.writes else "no",
+        table.add_row(name, agent_model(name), "yes" if cfg.writes else "no",
                       f"{cfg.budget_s}s", str(cfg.max_attempts), cls.description if cls else "")
     console.print(table)
 

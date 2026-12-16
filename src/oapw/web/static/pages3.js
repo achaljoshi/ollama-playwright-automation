@@ -113,6 +113,53 @@ async function usersPage(view) {
 
 Object.assign(VIEWS, { users: usersPage });
 
+// ── Model router: which model does what ────────────────────────────────────
+function routerPanel(s, reload) {
+  const r = s.router;
+  if (!r) return null;
+  const installed = new Set(s.models.filter((m) => m.installed).map((m) => m.name));
+  const names = [...new Set([...installed, ...Object.values(r.models), ...Object.values(r.recommended)])]
+    .filter((n) => !n.startsWith("nomic-embed")).sort();
+  const TIER_TEXT = { strong: "Strong: thinks (plans, designs tests, judges evidence)", fast: "Fast: acts (steps through pages, drafts)",
+    code: "Code: writes Playwright TypeScript" };
+  const pickers = {};
+  const tierRow = (tier) => {
+    pickers[tier] = h("select", { "aria-label": `${tier} model` }, ...names.map((n) => h("option", { value: n, selected: r.models[tier] === n,
+      text: n + (installed.has(n) ? "" : " (not downloaded)") + (r.recommended[tier] === n ? " · recommended" : "") })));
+    return field(TIER_TEXT[tier], pickers[tier]);
+  };
+  const intentPick = {};
+  const rows = r.intents.map((i) => {
+    intentPick[i.name] = h("select", { "aria-label": `tier for ${i.name}` },
+      ...["strong", "fast", "code"].map((t) => h("option", { value: t, text: t + (t === i.default_tier ? " (default)" : ""), selected: i.tier === t })));
+    return h("tr", {}, h("td", {}, h("b", { text: i.name })), h("td", { class: "muted", text: i.label }), h("td", {}, intentPick[i.name]),
+      h("td", { class: "mono", text: i.model }));
+  });
+  const saver = h("input", { type: "checkbox", checked: r.memory_saver });
+  const maxCases = h("input", { type: "number", min: 1, max: 20, value: (s.settings && s.settings.max_cases) || 10, style: "width:70px",
+    "aria-label": "Test cases per story" });
+  const save = () => act(() => api("POST", "/api/system/settings", {
+    models: Object.fromEntries(Object.entries(pickers).map(([t, el]) => [t, el.value])),
+    intent_tiers: Object.fromEntries(Object.entries(intentPick).map(([n, el]) => [n, el.value])),
+    memory_saver: saver.checked, max_cases: Number(maxCases.value) }), "Model routing saved").then(reload);
+  const loaded = (s.loaded || []).filter((n) => !n.startsWith("nomic-embed"));
+  return panel(
+    h("div", { class: "row spread" }, h("h2", { text: "Which model does what" }),
+      h("span", { class: "muted", text: `This machine: ${r.memory_gb} GB memory` })),
+    h("p", { class: "muted", text: "Every model call says what it is for, and the router picks the model: the strong model where quality decides the result (test design, judging evidence, reviews), the fast one for the many small steps of driving a browser. A model that is not downloaded falls back to the next tier." }),
+    h("div", { class: "row" }, tierRow("strong"), tierRow("fast"), tierRow("code")),
+    h("table", { style: "margin-top:10px" }, h("tr", {}, ...["Intent", "Used for", "Tier", "Model"].map((t) => h("th", { text: t }))), ...rows),
+    h("label", { class: "row", style: "margin-top:10px" }, saver,
+      "Memory saver: one model in memory at a time, unloaded when idle and when the queue is empty (keeps the machine usable)"),
+    h("label", { class: "row", style: "margin-top:6px" }, "Test cases designed per story (most:", maxCases,
+      h("span", { class: "muted", text: ") Each UI case takes a few minutes on a small machine." })),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", text: "Save model routing", onclick: save }),
+      h("span", { class: "muted", text: loaded.length ? `In memory now: ${loaded.join(", ")}` : "No model in memory" }),
+      loaded.length ? h("button", { class: "small", text: "Free memory now", onclick: () =>
+        act(() => api("POST", "/api/system/models/unload"), "Models unloaded").then(reload) }) : null));
+}
+
 // ── System: everything that used to need a terminal ─────────────────────────
 async function systemPage(view) {
   const s = await api("GET", "/api/system");
@@ -152,6 +199,7 @@ async function systemPage(view) {
           h("td", {}, m.installed ? verdict("passed", `installed · ${m.size_gb} GB`) : verdict(m.required === "yes" ? "failed" : "unverified", m.required === "yes" ? "missing" : "not installed (optional)")),
           h("td", {}, m.installed ? null : h("button", { class: "small" + (m.required === "yes" ? " primary" : ""), text: "Download", disabled: !o.up,
             onclick: () => act(() => api("POST", "/api/system/models/pull", { name: m.name }), `Downloading ${m.name}`).then(watch) })))))),
+    routerPanel(s, reload),
     panel(h("h2", { text: "Replays of test runs" }),
       h("p", { class: "muted", text: "Every browser test records a Playwright trace (a step-by-step replay with the page, network and console) and a video. Keeping them only for tests that did not pass saves disk space." }),
       h("div", { class: "row" }, ...[["trace", "Trace"], ["video", "Video"]].map(([key, label]) => field(label,

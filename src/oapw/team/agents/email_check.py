@@ -32,8 +32,13 @@ class EmailCheck(QaAgent):
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         project = current()
-        case = TestCase.model_validate(ctx.item.spec["case"])
+        from oapw.team import case_data
+        case, _ = case_data.prepare(ctx, TestCase.model_validate(ctx.item.spec["case"]))
         want = case.email
+        if want is not None:
+            want = want.model_copy(update={"subject_contains": case_data.fill(want.subject_contains, case_data.values(case)),
+                                           "body_contains": [case_data.fill(b, case_data.values(case))
+                                                             for b in want.body_contains]})
         if project is None or want is None or not project.mailbox.type:
             ctx.evidence.record("email received", "unverified", method="deterministic",
                                 explanation="no test mailbox configured (Integrations page)")

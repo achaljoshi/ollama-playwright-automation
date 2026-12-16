@@ -15,7 +15,8 @@ and opens `http://127.0.0.1:7130`. Nothing is run from a terminal:
 | On the **System** page | |
 |---|---|
 | Ollama | status, Start / Stop, start automatically with QA Agent Team |
-| Models | what is installed; **Download** with progress (`qwen2.5:3b`, `nomic-embed-text`, optional `qwen2.5:7b`) |
+| Models | what is installed; **Download** with progress (the fast, strong and code models, `nomic-embed-text`, and what fits this machine) |
+| Which model does what | the model for each tier, which tier each intent uses, the memory saver, **Free memory now** |
 | Browsers | install Firefox and WebKit for cross-browser runs |
 | App icon | add QA Agent Team to Applications |
 | Start at login | keep it running so schedules and the story watcher always fire |
@@ -70,12 +71,39 @@ administrators, managers, contractors and field staff). The team handles this in
   Each case signs in as its own role; a case for a role with no test user is *unverified*, never
   run as somebody else. Smoke checks that every test user can still sign in.
 
+## How test cases are designed
+
+1. **Sources.** The designer gathers and tags what it will design from:
+   - `STORY`: the ticket itself;
+   - `JIRA-n`: tickets the story names, related stories, and earlier bugs in the same area;
+   - `CODE-n`: the files the story names (at the cited lines), plus code found by searching for rules, errors, permissions and endpoints;
+   - `CONF-n`: wiki pages;
+   - `LEARNED-n`: lessons you approved.
+2. **Conditions.** The model lists every testable condition: each acceptance criterion, validation, boundary, error, permission
+   check, state change, security point and regression. Each condition carries the tags that state it; a tag that does not
+   exist is dropped, never invented.
+3. **Cases.** The model writes cases covering the conditions, most important first. *Test cases per story* on the System page
+   sets how many (default 10). Conditions no case covers are listed on the run page.
+4. **Where each case came from.** Shown as chips (Story, Jira, Code, Confluence, Learned) that link to the source, worked out
+   from the tags rather than the model's own titles. *Knowledge used* lists every source with its reason.
+5. **Test data.** Every case lists what it needs and uses each value as `{{name}}` in its steps, path and body. Inputs
+   (`length:51`, `invalid_email`, `xss`, `number:1..10` …) are generated, because a small model cannot count characters
+   and should not write script payloads. An `xss` payload only sets a flag: the Functional agent then checks, without the
+   model, that the script never ran. Records that must already exist come from the run's recipes or from *Known test data*.
+   A case missing one is reported as *needs test data* instead of being run blind. Typing the value on the run page saves
+   it for that environment and runs the waiting cases again.
+
+**Code index.** Long functions are stored as consecutive parts, so nothing past the first 1,500 characters is lost. Each
+source file also gets a *rules* entry listing, with line numbers, its validation attributes and calls, thrown and
+returned errors, role checks, routes, and HTML rendering or sanitising. A repository indexed by an older version of the
+parser is re-indexed in full on its next Knowledge sync.
+
 ## The agents
 
 | Agent | Does | Model |
 |---|---|---|
 | Orchestrator | Definition of Ready, picks the testing types, hands out work | 3b |
-| Test Designer | positive / negative / boundary cases from the story + KB (no invented requirements) | judge |
+| Test Designer | lists the story's test conditions from the story, related tickets and bugs, code rules, wiki pages and lessons, then writes cases covering them; each case shows its sources and its test data | judge |
 | Smoke | every service up, main app + API + login → gates the rest (a down env is not "bugs") | none |
 | Functional | runs a UI case (KB-aware planner, self-healing locators), judges each criterion | 3b |
 | API | status, required fields, latency; reuses the app's own login session | none + 3b for text criteria |
@@ -103,6 +131,31 @@ administrators, managers, contractors and field staff). The team handles this in
 | Curator | after a run: drift decisions, knowledge proposals, bug drafts, suite proposals, stale knowledge | none |
 | Bug Reporter | drafts the Jira bug with steps, expected (KB-cited), actual, screenshots, duplicate check | 3b |
 | Auditor | weekly look at the team's own metrics; suggestions as a card | judge |
+
+## Which model does what (model router)
+
+Every model call says what it is for, and the router (`core/model_router.py`) picks the model, so
+quality goes where it decides the result and the machine stays usable:
+
+| Intent | Tier | Used for |
+|---|---|---|
+| plan | strong | planning a run, checking a story is ready |
+| design | strong | designing test cases, turning a bug into a test case |
+| review | strong | reviewing a story before it is built |
+| evaluate | strong | judging each check against its evidence, the Evidence Reviewer, the auditor |
+| answer | strong | Ask the KB |
+| code | code | Playwright TypeScript (falls back to strong) |
+| act | fast | stepping through pages, finding elements, fixing a failed step |
+| draft | fast | bug drafts, short summaries |
+
+The tiers default to `qwen2.5:7b` (strong), `qwen2.5:3b` (fast) and `qwen2.5-coder:7b` (code); the
+System page recommends bigger models on machines with more memory (16 GB: 14b strong). Change a
+tier's model or move an intent to another tier on **System → Which model does what**. A model that is
+not downloaded falls back along its tier chain (noted once in the activity log).
+
+**Memory saver** (on by default): only one chat model is in memory at a time (switching unloads the
+other first), models unload after 2–3 idle minutes and as soon as the queue is empty, act/draft calls
+use a smaller context, and the dispatcher runs work that starts on the model already loaded first.
 
 ## What needs you (Approvals)
 
@@ -137,6 +190,7 @@ replaces is kept as history (superseded) and is no longer retrieved by the agent
 | Production is never a target: refused by name (prod/production/live), by `mode = denied`, and every request to a production host is blocked — reads included | `team/envs.py`, `team/policy.py` |
 | Writes depend on the environment: **full** (dev/qa) for agents allowed to write; **allowlist** (rc); **read_mostly** (stg, login only) | `team/policy.py` |
 | Writes never leave the environment's own hosts | `team/policy.py` |
+| Sign-in through a hosted identity provider (AWS Cognito, Auth0, Microsoft Entra/B2C, Okta, or a host listed under *Sign-in hosts*) is allowed, but only its sign-in calls: sign-up, password and profile changes there stay blocked | `team/policy.py` |
 | STOP (dashboard or `qa-team team stop`) halts everything and refuses every write | `team/dispatcher.py` |
 | Every write and every blocked request is in the ledger, secrets masked | `team/ledger.py` |
 | A verdict counts only with evidence; secrets left in evidence fail the gate | `team/gates.py` |
@@ -184,7 +238,7 @@ environment the server-log source and whether light load checks are allowed.
 | Learns from you | "Correct this verdict" and your bug decisions are stored as lessons; the 3 most similar go into the judge and reviewer prompts as examples (Insights lists and deletes them) |
 | Self-healing | a regression case with failed or retried steps gets proposed new steps (same intent, same checks) as a card |
 | Teach by showing | Playwright's recorder opens signed in as a role; the recording becomes plain steps and checks; typed passwords become `<password>`; the session file is deleted afterwards |
-| Test data | recipes of API calls with `{{run}}` and saved values; setup after Smoke, teardown after the tests (even failed ones); writes follow the environment's mode |
+| Test data | each case lists its data: inputs are generated from a rule (exact lengths, invalid formats, harmless script markers), existing records come from the run's recipes or *Known test data* per environment, never from the model; a case missing one is not run and the run page asks for the value, then runs it again. Recipes: API calls with `{{run}}` and saved values; setup after Smoke, teardown after the tests (even failed ones); writes follow the environment's mode |
 | Compare environments | same pages and role in two environments: status, final URL, title, headings, menu, script errors, load time, build; plus regression results side by side |
 | Release go/no-go | coverage 30 + quality 40 + bugs 20 + regression 10; GO ≥ 85 with no open blocker or failed run, CONDITIONAL ≥ 65 |
 | Daily digest | Teams / Slack webhook or SMTP email; secrets in the keyring; each digest is a card unless you allow sending without asking |

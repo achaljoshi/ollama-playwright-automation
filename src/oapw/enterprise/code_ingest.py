@@ -191,7 +191,9 @@ class CodeIngestor:
             return []  # fall back to full re-index
 
     def _last_sha_key(self, repo_name: str) -> str:
-        return f"code:last_sha:{repo_name}"
+        # The parser version is part of the key: a repo indexed by an older parser is re-indexed in full.
+        from oapw.enterprise.code_parser import PARSER_VERSION
+        return f"code:last_sha:{repo_name}" + (f":p{PARSER_VERSION}" if PARSER_VERSION > 1 else "")
 
     def _get_last_sha(self, repo_name: str) -> str | None:
         return self._get_cache().get_llm(self._last_sha_key(repo_name))

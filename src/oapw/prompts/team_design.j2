@@ -1,13 +1,19 @@
-You are a senior test designer. Write test cases for the task below, grounded ONLY in the ticket and the knowledge base. Do not invent behaviour the sources do not describe; if something is unclear, add it to open_questions.
+You are a senior test designer. Write test cases for the story below, grounded ONLY in the conditions and sources given. Do not invent behaviour; if something is unclear, add it to open_questions.
 
-Task: "{{ title }}"
+Story [STORY]: "{{ title }}"
 Focus: {{ focus }}
 {% if ticket %}
-Ticket:
 {{ ticket }}
 {% endif %}
-Knowledge base (specs, tickets, code):
+{% if conditions %}
+Test conditions found in the story and the knowledge base (id, category, text, sources):
+{{ conditions }}
+
+Write cases that together cover as many conditions as possible, high priority first. A case may cover several conditions; list their ids in "conditions".
+{% else %}
+Knowledge base (each source starts with its tag in brackets):
 {{ kb_context or "(nothing found)" }}
+{% endif %}
 
 Application under test: web at {{ web_url }}{% if api_url %}, API at {{ api_url }}{% endif %}
 Roles that have test accounts: {{ roles | join(", ") if roles else "none configured" }}
@@ -16,29 +22,40 @@ Roles and what each may reach:
 {{ role_access }}
 When behaviour differs by role (what is shown, what is allowed), write one case per role and set "role" to that role's name; include a negative case for a role that must NOT be able to do it. Only use roles listed above.
 {% endif %}
-{% if test_data is defined and test_data %}
-{{ test_data }}
-Use these records in the steps and API paths where they fit (write the actual values).
-{% endif %}
-Write at most {{ max_cases }} cases, of these types only: {{ types | join(", ") }}. Most important first. Mix positive, negative and boundary cases.
 
+TEST DATA. Every case lists the data it needs in "data", and uses each value in its steps, criteria, path or body as {{ '{{name}}' }}.
+- A value the test types or sends: "kind": "input" with a "rule" the team turns into an exact value:
+{% for rule, what in data_rules.items() %}  {{ rule }}: {{ what }}
+{% endfor %}  Use boundary rules for limits from the code (for a 50-character maximum: length:50 passes, length:51 fails). For a plain value with no rule, write it in "value".
+- A record that must already exist (a project, a customer, an order): "kind": "existing" with "about" saying exactly what it must be. Never write an id yourself.
+{% if known %}
+  Existing records already available in this environment; use these names when they fit:
+{{ known }}
+{% endif %}
+
+Write at most {{ max_cases }} cases, of these types only: {{ types | join(", ") }}. Mix positive, negative and boundary cases.
 For "functional" cases: steps are plain-English browser actions; criteria are observable on screen.
 {% if mailbox is defined and mailbox %}
 When the story says the application sends an email (invitation, password reset, notification, approval),
 add to that UI case an "email" object: {"to": "{user}", "subject_contains": "...", "body_contains": ["..."],
 "link_contains": "/path-of-the-link-to-open-or-empty"}. "{user}" means the case's test user.
 {% endif %}
-For "api" cases: fill "api" with a path relative to the API base (no host), the method, the expected HTTP status codes, and JSON fields that must be present. Use only endpoints that appear in the knowledge base.
+For "api" cases: fill "api" with a path relative to the API base (no host), the method, the expected HTTP status codes, and JSON fields that must be present. Use only endpoints that appear in the sources. Put ids in the path as {{ '{{name}}' }} from "data" (kind existing), never a route template such as ":projectId" or "{id}".
+Every case lists in "sources" the tags it is based on (STORY, JIRA-n, CODE-n, CONF-n, LEARNED-n).
 
 Return JSON only:
 {
   "summary": "one line",
   "cases": [
     {"id": "TC1", "title": "...", "type": "functional", "priority": "high", "role": "admin",
-     "preconditions": "...", "steps": ["..."], "criteria": ["..."], "kb_refs": ["title of the source used"]},
+     "preconditions": "...", "steps": ["Open customer {{ '{{customer_id}}' }}", "Enter {{ '{{note}}' }} as a new note"],
+     "criteria": ["..."], "conditions": ["C1", "C3"], "sources": ["STORY", "CODE-2"],
+     "data": [{"name": "customer_id", "kind": "existing", "about": "a customer the sales user can view"},
+              {"name": "note", "kind": "input", "rule": "xss"}]},
     {"id": "TC2", "title": "...", "type": "api", "priority": "medium", "role": "",
-     "criteria": ["..."], "api": {"method": "GET", "path": "/api/...", "expected_status": [200],
-     "expect_fields": ["id"]}, "kb_refs": ["..."]}
+     "criteria": ["..."], "api": {"method": "GET", "path": "/api/customers/{{ '{{customer_id}}' }}", "expected_status": [200],
+     "expect_fields": ["id"]}, "conditions": ["C2"], "sources": ["CODE-1"],
+     "data": [{"name": "customer_id", "kind": "existing", "about": "a customer the sales user can view"}]}
   ],
   "open_questions": []
 }

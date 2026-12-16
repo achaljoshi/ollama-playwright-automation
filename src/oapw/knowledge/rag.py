@@ -69,9 +69,11 @@ class RAGRetriever:
         linked_jira: list[str] | None = None,
         top_k: int = 3,
         min_score: float = 0.3,
+        where: dict | None = None,
     ) -> list[KnowledgeSnippet]:
-        """Find the top_k most relevant knowledge snippets for a query."""
-        where: dict | None = {"source": source} if source else None
+        """Find the top_k most relevant knowledge snippets for a query (``where``: extra metadata filters)."""
+        clauses = ([{"source": source}] if source else []) + [{k: v} for k, v in (where or {}).items()]
+        where = clauses[0] if len(clauses) == 1 else {"$and": clauses} if clauses else None
         results = await self._get_store().search(query, top_k=top_k * 3, where=where)
         weights = source_weights()
 

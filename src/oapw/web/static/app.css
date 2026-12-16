@@ -81,6 +81,8 @@ tr.click { cursor: pointer; } tr.click:hover { background: var(--soft); }
 .item { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-bottom: 6px; font-size: 12px; cursor: pointer; }
 .item:hover { border-color: var(--brand); }
 .item.sel { outline: 2px solid var(--brand); }
+.item.outdated { opacity: .55; border-style: dashed; }
+.warn-note { background: #fef3c7; color: #92400e; border-radius: 6px; padding: 6px 10px; font-size: 13px; margin: 6px 0; }
 .crit { border-top: 1px solid var(--line); padding: 10px 0; display: grid; grid-template-columns: 130px 1fr; gap: 10px; }
 .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; align-items: flex-start; }
 .thumbs img { height: 90px; border: 1px solid var(--line); border-radius: 6px; cursor: zoom-in; }
@@ -111,3 +113,23 @@ details summary { cursor: pointer; color: var(--muted); }
 button.link { background: none; border: none; padding: 0; color: var(--brand, #6366f1); cursor: pointer; font-size: 12px; text-decoration: underline; }
 button.link:hover { filter: brightness(1.2); }
 video { display: block; margin: 8px 0; }
+/* Where a test case comes from: one colour per knowledge source (text label always shown too) */
+.chip.src { font-size: 11px; padding: 1px 7px; text-decoration: none; }
+.chip.src-story { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
+.chip.src-jira { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.chip.src-code { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+.chip.src-confluence { background: #f0fdfa; color: #0f766e; border-color: #99f6e4; }
+.chip.src-learned { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
+.chip.src-none { background: transparent; color: var(--warn); border-style: dashed; }
+@media (prefers-color-scheme: dark) {
+  .chip.src-story { background: #1e1b4b; color: #c7d2fe; border-color: #3730a3; }
+  .chip.src-jira { background: #172554; color: #bfdbfe; border-color: #1d4ed8; }
+  .chip.src-code { background: #2e1065; color: #ddd6fe; border-color: #6d28d9; }
+  .chip.src-confluence { background: #042f2e; color: #99f6e4; border-color: #0f766e; }
+  .chip.src-learned { background: #052e16; color: #bbf7d0; border-color: #15803d; }
+}
+.data-line { font-size: 12px; margin: 2px 0; word-break: break-all; }
+.data-line .src-tag { color: var(--muted); font-size: 11px; }
+.data-line.missing { color: var(--fail); font-weight: 600; }
+.need-box { border: 1px solid var(--warn); border-radius: 10px; padding: 10px 14px; margin: 8px 0 12px; }
+.need-box .row { align-items: flex-end; }

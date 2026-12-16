@@ -134,16 +134,44 @@ def update_task(task_id: str, **fields: Any) -> None:
         conn.close()
 
 
+RUN_WIDE_FOLLOW_UPS = ("curator", "auditor")   # look at every result of the run
+
+
+def outdated(items: list[WorkItem]) -> dict[str, str]:
+    """Items whose input was run again after they finished: {item id: why}.
+
+    A review, bug draft or log read of a test that was later re-run describes the earlier attempt;
+    the curator and auditor are out of date once any test ran again after them.
+    """
+    by_id = {i.id: i for i in items}
+    out: dict[str, str] = {}
+    for it in items:
+        if not it.finished_at:
+            continue
+        target = by_id.get(str(it.spec.get("target", "")))
+        if target is not None and target.started_at and target.started_at > it.finished_at:
+            out[it.id] = f"{target.id} was run again afterwards"
+        elif it.agent_type in RUN_WIDE_FOLLOW_UPS:
+            later = [i.id for i in items if i.agent_type not in RUN_WIDE_FOLLOW_UPS and "target" not in i.spec
+                     and i.started_at and i.started_at > it.finished_at]
+            if later:
+                out[it.id] = f"{', '.join(later[:3])} ran again afterwards"
+    return out
+
+
 def rollup_task(task_id: str) -> str:
-    """Set the task status from its items: open while any item is live; done/failed once all are terminal."""
+    """Set the task status from its items: open while any item is live; done/failed once all are terminal.
+    Items describing an earlier attempt of a re-run test do not count."""
     items = list_items(task_id)
     if not items:
         return get_task(task_id).status  # type: ignore[union-attr]
+    old = outdated(items)
+    current = [i for i in items if i.id not in old]
     if any(i.stage == "needs_answer" for i in items):
         status = "needs_answer"
     elif any(i.stage not in TERMINAL for i in items):
         status = "open"
-    elif any(i.stage in ("failed", "blocked") or i.verdict == "failed" for i in items):
+    elif any(i.stage in ("failed", "blocked") or i.verdict == "failed" for i in current):
         status = "failed"
     else:
         status = "done"

@@ -27,7 +27,7 @@ from oapw.team import agents as registry
 from oapw.team import approvals, board, gates, ledger
 from oapw.team.agents.base import AgentContext, AgentResult
 from oapw.team.board import TERMINAL, WorkItem
-from oapw.team.config import JUDGE, agent_config, team_config
+from oapw.team.config import DEFAULT, agent_config, resolve_model, team_config
 from oapw.team.envs import EnvError, load_env
 from oapw.team.evidence import EvidenceBundle
 from oapw.team.llm import TeamLLM
@@ -134,8 +134,23 @@ def _runnable(report: DispatchReport) -> list[WorkItem]:
             report.blocked.append(item.id)
         elif state == "ready":
             ready.append(item)
-    default_model = [i for i in ready if agent_config(i.agent_type).model != JUDGE]
-    return default_model or ready
+    return _same_model_first(ready)
+
+
+def _same_model_first(ready: list[WorkItem]) -> list[WorkItem]:
+    """Of the ready items, those whose first model call needs the model already in memory (nothing
+    loaded yet: the small fast model first). Switching models costs a reload and, on small machines,
+    memory the browser needs."""
+    from oapw.core import model_router, ollama_client
+    if not ready:
+        return ready
+    loaded = model_router.tier_of_model(ollama_client._LAST_MODEL) or "fast"
+
+    def tier(item: WorkItem) -> str:
+        pinned = agent_config(item.agent_type).model
+        return model_router.first_tier(item.agent_type, resolve_model(pinned) if pinned not in ("", DEFAULT) else "")
+    same = [i for i in ready if tier(i) == loaded]
+    return same or ready
 
 
 # ── Running one item ──────────────────────────────────────────────────────────
@@ -213,6 +228,15 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
         return
 
     _finish(item, agent_cls.reviewable, result, payload, str(evidence.dir), task.env)
+
+
+def _save_record(task_id: str) -> None:
+    """Rewrite the run's test record (designed cases, results, evidence) after every step."""
+    from oapw.team import report as reports
+    try:
+        reports.save_test_record(task_id)
+    except Exception as exc:  # a record that cannot be written must not stop the run
+        ledger.log(ACTOR, "error", f"test record for {task_id}: {type(exc).__name__}: {exc}", task_id)
 
 
 def _add_follow_ups(task_id: str, result: AgentResult) -> list[str]:
@@ -395,6 +419,7 @@ async def dispatch_once(drain: bool = True, headless: bool = True) -> DispatchRe
                 async def _guarded(it: WorkItem, browser: BrowserManager | None = browser) -> None:
                     async with limit:
                         await _run_item(it, browser, report)
+                    _save_record(it.task_id)
 
                 await asyncio.gather(*(_guarded(i) for i in batch))
                 if not drain:
@@ -403,7 +428,23 @@ async def dispatch_once(drain: bool = True, headless: bool = True) -> DispatchRe
         for task in board.list_tasks():
             if task.status in ("open", "needs_answer"):
                 board.rollup_task(task.id)
+    if report.ran and drain:
+        await _free_models()
     return report
+
+
+async def _free_models() -> None:
+    """Nothing left to run: give the memory back (memory saver), instead of waiting for keep-alive."""
+    from oapw.core import model_router, ollama_client
+    if not model_router.memory_saver():
+        return
+    try:
+        gone = await ollama_client.get_ollama_client().unload_chat_models()
+        ollama_client._LAST_MODEL = None
+        if gone:
+            ledger.log(ACTOR, "models-unloaded", f"queue empty: unloaded {', '.join(gone)}")
+    except Exception:  # Ollama stopped meanwhile: nothing to free
+        pass
 
 
 async def dispatch_loop(interval_s: int = 30, headless: bool = True, on_pass=None) -> None:

@@ -103,20 +103,21 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     async def ollama_state() -> dict[str, Any]:
         if time.monotonic() - _OLLAMA_CACHE["at"] < 10 and _OLLAMA_CACHE["value"]:
             return _OLLAMA_CACHE["value"]
+        from oapw.core import model_router
         from oapw.core.config import get_config
         from oapw.core.ollama_client import OllamaClient
-        from oapw.team.config import team_config
         cfg = get_config()
         client = OllamaClient(timeout=3)
         up = await client.is_running()
         models = await client.list_models() if up else []
-        judge = team_config().judge_model
+        tiers = model_router.tier_models()
+        judge = tiers["strong"]
 
         def has(m: str) -> bool:
             return m in models or f"{m}:latest" in models
 
-        value = {"up": up, "models": models, "default_model": cfg.ollama_default_model,
-                 "default_ok": has(cfg.ollama_default_model), "judge_model": judge, "judge_ok": has(judge),
+        value = {"up": up, "models": models, "default_model": tiers["fast"],
+                 "default_ok": has(tiers["fast"]), "judge_model": judge, "judge_ok": has(judge),
                  "embed_model": cfg.ollama_embed_model, "embed_ok": any(m.startswith(cfg.ollama_embed_model) for m in models)}
         _OLLAMA_CACHE.update(at=time.monotonic(), value=value)
         return value
@@ -385,11 +386,27 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     @app.get("/api/tasks/{task_id}")
     async def get_task(task_id: str) -> dict:
         need_project()
-        from oapw.team.report import task_summary
+        from oapw.team.report import task_summary, test_record
+
+        def with_record(tid: str) -> dict:
+            s = task_summary(tid)
+            s["record"] = test_record(tid, s)
+            return s
         try:
-            return await asyncio.to_thread(task_summary, task_id.upper())
+            return await asyncio.to_thread(with_record, task_id.upper())
         except KeyError as exc:
             raise HTTPException(404) from exc
+
+    @app.get("/api/tasks/{task_id}/test-record.md")
+    async def task_test_record(task_id: str) -> Response:
+        need_project()
+        from oapw.team.report import save_test_record
+        try:
+            folder = await asyncio.to_thread(save_test_record, task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        return Response((folder / "test-record.md").read_text(encoding="utf-8"), media_type="text/markdown",
+                        headers={"Content-Disposition": f'attachment; filename="{task_id.upper()}-test-record.md"'})
 
     @app.get("/api/tasks/{task_id}/report.html")
     async def task_report(task_id: str) -> Response:
@@ -463,15 +480,17 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     @app.get("/api/activity")
     async def activity() -> dict:
         need_project()
+        from oapw.core import model_router
         from oapw.team import agents as registry
         from oapw.team import ledger
-        from oapw.team.config import agent_config, resolve_model, team_config
+        from oapw.team.config import agent_config, agent_model, team_config
         registry.load_builtin()
         agents = []
         for name in registry.names():
             cfg = agent_config(name)
             cls = registry.get(name)
-            agents.append({"name": name, "model": resolve_model(cfg.model), "writes": cfg.writes,
+            agents.append({"name": name, "model": agent_model(name), "intent": model_router.intent_for_agent(name),
+                           "writes": cfg.writes,
                            "budget_s": cfg.budget_s, "attempts": cfg.max_attempts,
                            "description": cls.description if cls else ""})
         return {"ledger": list(reversed(ledger.tail(80))), "agents": agents,

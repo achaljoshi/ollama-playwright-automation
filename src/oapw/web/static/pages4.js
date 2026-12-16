@@ -149,12 +149,32 @@ function recipeEditor(r, envs, services) {
   return box;
 }
 
+function knownRow(k, envs) {
+  const name = h("input", { value: k.name || "", placeholder: "project_id", class: "mono", style: "width:160px", "aria-label": "Name" });
+  const desc = h("input", { value: k.description || "", placeholder: "A customer with one open order", style: "min-width:260px", "aria-label": "What it must be" });
+  const vals = Object.fromEntries(envs.map((e) => [e, h("input", { value: (k.values || {})[e] || "", placeholder: e, style: "width:120px", "aria-label": `Value on ${e}` })]));
+  const row = h("tr", {}, h("td", {}, name), h("td", {}, desc), ...envs.map((e) => h("td", {}, vals[e])),
+    h("td", {}, h("button", { class: "small danger", text: "✕", "aria-label": "Remove value", onclick: () => row.remove() })));
+  row.read = () => ({ name: name.value.trim(), description: desc.value.trim(),
+    values: Object.fromEntries(envs.map((e) => [e, vals[e].value.trim()]).filter(([, v]) => v)) });
+  return row;
+}
+
 async function testdataPage(view) {
   const t = await api("GET", "/api/testdata");
   const list = h("div", {}, ...t.recipes.map((r) => recipeEditor(r, t.envs, t.services)));
-  const save = () => act(() => api("PUT", "/api/testdata", { recipes: [...list.children].map((b) => b.read()) }), "Test data saved").then(() => testdataPage(view));
+  const known = h("tbody", {}, ...(t.known || []).map((k) => knownRow(k, t.envs)));
+  const save = () => act(() => api("PUT", "/api/testdata", { recipes: [...list.children].map((b) => b.read()),
+    known: [...known.children].map((r) => r.read()).filter((k) => k.name) }), "Test data saved").then(() => testdataPage(view));
   fill(view, h("div", { class: "row spread" }, h("h1", { text: "Test data" }), h("button", { class: "primary", text: "Save", onclick: save })),
-    h("p", { class: "sub", text: "Data a run creates through your API before testing, and removes afterwards, so tests never depend on shared data that drifts. {{run}} is a unique tag for the run (e.g. qa-T12-4f9c). Values saved from an answer ({{customer_id}}) can be used by the next calls and are given to the tests. Writes follow the environment's mode: a read-mostly environment refuses them." }),
+    h("p", { class: "sub", text: "Every designed test case lists the data it needs. Values it types are generated for it (exact lengths, invalid emails, harmless script markers…). Records that must already exist come from the Known test data below or from a recipe that creates them; a case missing one is not run, and the run page asks you for it." }),
+    panel(h("h2", { text: "Known test data" }),
+      h("p", { class: "muted", text: "Records that already exist in each environment and that tests may use, e.g. a project id. Cases refer to them by name ({{project_id}}). Values typed on a run page are saved here. Not for passwords: those belong to test users." }),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Name" }), h("th", { text: "What it must be" }),
+        ...t.envs.map((e) => h("th", { text: e })), h("th", {}))), known),
+      h("button", { class: "small", text: "+ Value", onclick: () => known.append(knownRow({}, t.envs)) })),
+    h("h2", { text: "Recipes: data a run creates and removes" }),
+    h("p", { class: "muted", text: "Data a run creates through your API before testing, and removes afterwards, so tests never depend on shared data that drifts. {{run}} is a unique tag for the run (e.g. qa-T12-4f9c). Values saved from an answer ({{customer_id}}) can be used by the next calls and are given to the tests. Writes follow the environment's mode: a read-mostly environment refuses them." }),
     list,
     h("div", { class: "row" }, h("button", { text: "+ Recipe", onclick: () => list.append(recipeEditor({ setup: [{ method: "POST" }], teardown: [{ method: "DELETE" }] }, t.envs, t.services)) }),
       h("button", { class: "primary", text: "Save", onclick: save })));

@@ -351,6 +351,8 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
 
     @app.get("/api/system")
     async def system_state() -> dict:
+        from oapw.core import model_router
+        from oapw.core.ollama_client import get_ollama_client
         up = await asyncio.to_thread(system.OLLAMA.is_up)
         return {
             "ollama": {"up": up, "installed": bool(system.OLLAMA.binary()), "started_here": system.OLLAMA.started_here,
@@ -358,6 +360,8 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
             "models": await asyncio.to_thread(system.models_state) if up else
                       [{**m, "installed": False, "size_gb": 0} for m in system.required_models()],
             "settings": system.settings(),
+            "router": model_router.overview(),
+            "loaded": await get_ollama_client().loaded_models() if up else [],
             "macos": system.is_macos(),
             "login_item": system.login_item_enabled(),
             "app_bundle": str(system.app_bundle_path()) if system.app_bundle_path().exists() else "",
@@ -381,9 +385,22 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
     @app.post("/api/system/settings")
     async def system_settings(body: dict = Body(...)) -> dict:
         try:
-            return system.save_settings(**body)
+            saved = system.save_settings(**body)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        if {"models", "intent_tiers"} & set(body):
+            from oapw.team import llm as team_llm
+            team_llm.forget_models()          # pick up the new models on the next call
+            _refresh_health()
+        return saved
+
+    @app.post("/api/system/models/unload")
+    async def system_unload() -> dict:
+        """Free the memory now: unload every chat model (the next call loads what it needs)."""
+        from oapw.core import ollama_client
+        gone = await ollama_client.get_ollama_client().unload_chat_models()
+        ollama_client._LAST_MODEL = None
+        return {"unloaded": gone}
 
     @app.post("/api/system/models/pull")
     async def system_pull(body: dict = Body(...)) -> dict:
@@ -397,6 +414,8 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
 
         async def work(log, cancel):
             result = await system.pull_model(name, log, cancel.is_set)
+            from oapw.team import llm as team_llm
+            team_llm.forget_models()          # the router may now use the new model
             _refresh_health()
             return result
 

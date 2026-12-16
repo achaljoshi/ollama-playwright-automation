@@ -24,7 +24,9 @@ from typing import Any
 
 from oapw.project import home
 
-DEFAULTS = {"ollama_autostart": True, "trace": "on_failure", "video": "on_failure"}
+DEFAULTS: dict[str, Any] = {"ollama_autostart": True, "trace": "on_failure", "video": "on_failure",
+                            "models": {}, "intent_tiers": {}, "memory_saver": True,   # model router (core/model_router.py)
+                            "max_cases": 10}                                         # test cases designed per story
 _CHOICES = {"trace": ("on_failure", "always", "off"), "video": ("on_failure", "always", "off")}
 LAUNCH_LABEL = "com.qaagentteam.server"
 APP_NAME = "QA Agent Team"
@@ -50,6 +52,27 @@ def save_settings(**changes: Any) -> dict[str, Any]:
     for key, allowed in _CHOICES.items():
         if key in changes and changes[key] not in allowed:
             raise ValueError(f"{key} must be one of {', '.join(allowed)}")
+    from oapw.core.model_router import INTENTS, TIERS
+    if "models" in changes:
+        models = changes["models"] or {}
+        if not isinstance(models, dict) or set(models) - set(TIERS) or not all(isinstance(v, str) for v in models.values()):
+            raise ValueError(f"models: a model name for each of {', '.join(TIERS)}")
+        changes["models"] = {k: v.strip() for k, v in models.items() if v.strip()}
+    if "intent_tiers" in changes:
+        tiers = changes["intent_tiers"] or {}
+        if not isinstance(tiers, dict) or set(tiers) - set(INTENTS) or set(tiers.values()) - set(TIERS):
+            raise ValueError(f"intent_tiers: intents {', '.join(INTENTS)} → tiers {', '.join(TIERS)}")
+        changes["intent_tiers"] = {k: v for k, v in tiers.items() if v != INTENTS[k].tier}
+    if "memory_saver" in changes:
+        changes["memory_saver"] = bool(changes["memory_saver"])
+    if "max_cases" in changes:
+        try:
+            n = int(changes["max_cases"])
+        except (TypeError, ValueError):
+            raise ValueError("max_cases must be a whole number") from None
+        if not 1 <= n <= 20:
+            raise ValueError("max_cases must be between 1 and 20")
+        changes["max_cases"] = n
     current.update({k: v for k, v in changes.items() if k in DEFAULTS})
     _settings_file().write_text(json.dumps(current, indent=1))
     return current
@@ -126,19 +149,31 @@ OLLAMA = OllamaManager()
 
 
 def required_models() -> list[dict[str, str]]:
+    """The models the router uses (one per tier) plus embeddings, and what this machine should run."""
+    from oapw.core import model_router
     from oapw.core.config import get_config
-    from oapw.team.config import team_config
-    cfg = get_config()
-    judge = team_config().judge_model
-    out = [{"name": cfg.ollama_default_model, "role": "plans and judges (every agent)", "required": "yes"},
-           {"name": cfg.ollama_embed_model, "role": "knowledge base embeddings", "required": "yes"}]
-    if judge not in (cfg.ollama_default_model,):
-        out.append({"name": judge, "role": "stronger reviewer / test designer (falls back if missing)", "required": "optional"})
-    coder = team_config().coder_model
-    if coder not in (cfg.ollama_default_model, judge):
-        out.append({"name": coder, "role": "writes Playwright TypeScript tests (Automation Engineer; falls back)",
-                    "required": "optional"})
-    return out
+    tiers = model_router.tier_models()
+    uses = {t: ", ".join(i.name for i in model_router.INTENTS.values() if model_router.tier_for(i.name) == t)
+            for t in model_router.TIERS}
+    out = [
+        {"name": tiers["fast"], "role": f"fast model: {uses['fast'] or 'nothing'} (stepping through pages, drafts)",
+         "required": "yes"},
+        {"name": tiers["strong"], "role": f"strong model: {uses['strong'] or 'nothing'} (falls back to the fast one)",
+         "required": "yes"},
+        {"name": get_config().ollama_embed_model, "role": "knowledge base embeddings", "required": "yes"},
+        {"name": tiers["code"], "role": "code model: writes Playwright TypeScript (falls back to the strong one)",
+         "required": "optional"},
+    ]
+    seen = {m["name"] for m in out}
+    for tier, name in model_router.recommended().items():
+        if name not in seen:
+            seen.add(name)
+            out.append({"name": name, "role": f"recommended {tier} model for this machine "
+                                              f"({model_router.memory_gb():.0f} GB)", "required": "optional"})
+    unique: dict[str, dict[str, str]] = {}
+    for m in out:
+        unique.setdefault(m["name"], m)
+    return list(unique.values())
 
 
 def models_state() -> list[dict[str, Any]]:

@@ -130,6 +130,15 @@ class KnowledgeStore:
             for i in range(len(results["ids"][0]))
         ]
 
+    def fetch(self, where: dict, limit: int = 20) -> list[SearchResult]:
+        """Documents matching metadata exactly (no embedding), e.g. one file of a repo or one Jira ticket."""
+        try:
+            got = self._get_collection().get(where=where, limit=limit, include=["documents", "metadatas"])
+        except Exception:
+            return []
+        return [SearchResult(id=i, text=d or "", metadata=m or {}, distance=0.0)
+                for i, d, m in zip(got["ids"], got["documents"], got["metadatas"], strict=False)]
+
     def exists(self, doc_id: str) -> bool:
         try:
             return len(self._get_collection().get(ids=[doc_id])["ids"]) > 0

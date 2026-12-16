@@ -107,7 +107,12 @@ class AgentRunner:
     ) -> None:
         cfg = get_config()
         self._ollama = ollama or get_ollama_client()
-        self._model = model or cfg.ollama_default_model
+        if model is None:
+            from oapw.core import (
+                model_router,  # stepping through a page is "act" work: the fast model
+            )
+            model = model_router.route("act").model
+        self._model = model
         rag = _get_rag_safe()
         self._planner = planner or Planner(ollama=self._ollama, model=self._model, rag=rag)
         self._executor = executor or Executor(ollama=self._ollama, model=self._model, rag=rag)

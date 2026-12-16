@@ -40,9 +40,11 @@ The page opens at `http://127.0.0.1:7130`. From now on everything happens there:
    page. You can close the terminal.
 2. **System → Start QA Agent Team when I log in** (optional, recommended): it is then always running,
    so schedules and the story watcher fire even when no page is open.
-3. **System → Models → Download** the missing models (`qwen2.5:3b`, `nomic-embed-text`; optionally
-   `qwen2.5:7b`, a stronger reviewer that needs about 5 GB free). Ollama itself is started and stopped
-   with QA Agent Team, one model in memory at a time; there is nothing to start by hand.
+3. **System → Models → Download** the missing models: a fast model (`qwen2.5:3b`) that steps through
+   pages, a strong one (`qwen2.5:7b`, about 5 GB) that designs tests and judges evidence, and
+   `nomic-embed-text`. **System → Which model does what** shows which model each kind of work uses and
+   recommends bigger ones on machines with more memory. Ollama itself is started and stopped with QA
+   Agent Team, one model in memory at a time (memory saver); there is nothing to start by hand.
 4. **System → Install Firefox and WebKit** only if you want cross-browser runs.
 
 The dashboard's **Getting started** checklist follows the steps below.
@@ -87,6 +89,8 @@ included. Change a URL here later and every agent uses the new one on its next r
 work on their own. Fill it only if *Verify sign-in* (next step) fails: the sign-in path, a text that
 is visible once signed in (`Sign out`), or CSS selectors for an unusual form. *Texts that mean
 "access denied"* help the role checks recognise a refusal.
+If your app signs in through its own identity server on another host (Keycloak, IdentityServer),
+add that host to *Sign-in hosts*; AWS Cognito, Auth0, Microsoft and Okta are recognised already.
 
 **Setup → Key pages.** Paths the accessibility, performance, visual and security agents visit:
 `/dashboard`, `/workers`, `/reports`.
@@ -189,8 +193,10 @@ Optional, each set up from its page:
 - **API contract** — Setup → an environment → *OpenAPI spec*; then pick *API contract* on a run.
 - **Cross-user data** — on Users & roles, give each test user a *tenant* (their company or account);
   then pick *Cross-user data* on a run. Records readable across tenants fail.
-- **Test data** — the Test data page: API calls that create a run's data and remove it afterwards.
-  Mark a recipe *Use in every run*, or pick recipes on the run form.
+- **Test data** — the Test data page. *Known test data*: records that already exist in each environment
+  (a project id, a customer with an open job) that tests may use; a run that needs one you have not
+  given asks for it on its page and keeps your answer here. *Recipes*: API calls that create a run's
+  data and remove it afterwards; mark a recipe *Use in every run*, or pick recipes on the run form.
 - **Record a flow** — click through a flow once in a recorded browser; approve it into the suite.
 - **Release go/no-go** — pick a Jira fix version and an environment; download the PDF.
 - **Compare environments** — the same pages and role on two environments, side by side.

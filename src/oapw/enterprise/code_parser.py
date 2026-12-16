@@ -120,6 +120,92 @@ def _symbol_text(
     return "".join(parts)
 
 
+# Bump when chunking changes: a repo indexed by an older parser is re-indexed in full on its next sync.
+PARSER_VERSION = 2
+
+PART_CHARS = 1500           # a long function is stored as consecutive parts of about this size
+MAX_PARTS = 40              # ~2,000 lines; beyond this the rest is covered only by the file's rules chunk
+MAX_RULE_LINES = 80
+
+# Lines that state a rule a tester can check: validation, errors, permissions, routes, unsafe HTML.
+RULE_LINE = re.compile(
+    r"\[(?:Required|MaxLength|MinLength|StringLength|Range|EmailAddress|Phone|RegularExpression|Compare|Url"
+    r"|Authorize|AllowAnonymous|Http(?:Get|Post|Put|Patch|Delete)|Route)\b"
+    r"|RuleFor\(|\.(?:NotEmpty|NotNull|MaximumLength|MinimumLength|InclusiveBetween|ExclusiveBetween"
+    r"|GreaterThan(?:OrEqualTo)?|LessThan(?:OrEqualTo)?|Matches|EmailAddress|Must|IsInEnum|NotEqual|Length"
+    r"|WithMessage|WithErrorCode)\("
+    r"|throw\s+new\s+\w+|\b(?:BadRequest|Unauthorized|Forbid|NotFound|Conflict|UnprocessableEntity)\("
+    r"|StatusCodes\.Status4\d\d|\bstatus\(\s*4\d\d\s*\)"
+    r"|@(?:IsNotEmpty|IsEmail|MaxLength|MinLength|Min|Max|Matches|IsEnum|Length|Roles|UseGuards)\b"
+    r"|\.(?:min|max|email|regex|nonempty|positive|url)\(|\b(?:yup|z)\.(?:string|number|object|enum)\("
+    r"|\b(?:required|isRequired|maxLength|minLength|pattern)\s*[:=]"
+    r"|dangerouslySetInnerHTML|\.innerHTML\s*=|\beval\(|\bDOMPurify\b|\bsani[tz]i[sz]e\w*\(|\bescape(?:Html)?\("
+    r"|\b(?:hasRole|isInRole|IsInRole|hasPermission|canAccess|isAdmin|IsAdmin)\b|\broles?\.includes\("
+    r"|\b(?:errorMessage|helperText)\s*[:=]"
+    r"|\bif\s*\(\s*!.{0,80}\)\s*(?:\{?\s*)?(?:throw|return\s+(?:BadRequest|Forbid|NotFound|Unauthorized|res\.status))"
+)
+
+
+def rule_lines(source: str, first_line: int = 1, limit: int = MAX_RULE_LINES) -> list[str]:
+    """'L120: dangerouslySetInnerHTML={{' for each line of ``source`` that states a checkable rule."""
+    out: list[str] = []
+    for n, line in enumerate(source.splitlines(), first_line):
+        text = line.strip()
+        if not text or text.startswith(("//", "*", "/*", "#")) or not RULE_LINE.search(text):
+            continue
+        out.append(f"L{n}: {text[:160]}")
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _rules_chunk(repo_name: str, repo_url: str, file_path: str, language: str, source: str) -> CodeChunk | None:
+    lines = rule_lines(source)
+    if not lines:
+        return None
+    return CodeChunk(
+        id=_chunk_id(repo_name, file_path, "__rules__"),
+        text=(f"# {repo_name}/{file_path} — rules and conditions (validation, errors, permissions)\n"
+              f"Language: {language}  Type: rules\n\n" + "\n".join(lines)),
+        chunk_type="rules", repo_name=repo_name, repo_url=repo_url, file_path=file_path,
+        language=language, name="__rules__",
+        line_start=int(lines[0][1:].split(":", 1)[0]), line_end=int(lines[-1][1:].split(":", 1)[0]),
+    )
+
+
+def _parts(source: str, start: int, end: int, size: int = PART_CHARS) -> list[tuple[int, int]]:
+    """Split source[start:end] at line breaks into spans of about ``size`` characters."""
+    spans: list[tuple[int, int]] = []
+    pos = start
+    while pos < end and len(spans) < MAX_PARTS:
+        cut = min(end, pos + size)
+        if cut < end:
+            nl = source.rfind("\n", pos + size // 2, cut)
+            cut = nl + 1 if nl != -1 else cut
+        spans.append((pos, cut))
+        pos = cut
+    return spans
+
+
+def _symbol_chunks(
+    source: str, offsets: list[int], repo_name: str, repo_url: str, file_path: str, language: str,
+    sym_type: str, name: str, id_name: str, doc: str, start: int, end: int, metadata: dict | None = None,
+) -> list[CodeChunk]:
+    """One chunk for a short symbol; consecutive parts (``name``, ``name@2`` …) for a long one, so nothing is cut off."""
+    spans = _parts(source, start, end + 1)
+    chunks = []
+    for k, (a, b) in enumerate(spans, 1):
+        first, last = _char_to_line(a, offsets), _char_to_line(max(a, b - 1), offsets)
+        label = name if len(spans) == 1 else f"{name} (part {k}/{len(spans)}, lines {first}–{last})"
+        chunks.append(CodeChunk(
+            id=_chunk_id(repo_name, file_path, id_name if k == 1 else f"{id_name}@{k}"),
+            text=_symbol_text(repo_name, file_path, language, sym_type, label, doc if k == 1 else "", source[a:b]),
+            chunk_type=sym_type, repo_name=repo_name, repo_url=repo_url, file_path=file_path,
+            language=language, name=name, line_start=first, line_end=last, metadata=dict(metadata or {}),
+        ))
+    return chunks
+
+
 # ── C# parser ─────────────────────────────────────────────────────────────────
 
 _CS_NAMESPACE = re.compile(r"namespace\s+([\w.]+)", re.MULTILINE)
@@ -234,27 +320,18 @@ def parse_csharp(source: str, repo_name: str, repo_url: str, file_path: str) -> 
 
         brace_pos = source.index("{", m.start())
         end_pos = _find_block_end(source, brace_pos)
-        body = source[m.start():end_pos + 1][:1500]
 
         doc = ""
         doc_m = _CS_XML_DOC.search(source, max(0, m.start() - 300), m.start())
         if doc_m and doc_m.end() >= m.start() - 5:
             doc = doc_m.group(1)
 
-        chunks.append(CodeChunk(
-            id=_chunk_id(repo_name, file_path, f"{name}()"),
-            text=_symbol_text(repo_name, file_path, language, "function", name, doc, body),
-            chunk_type="function",
-            repo_name=repo_name,
-            repo_url=repo_url,
-            file_path=file_path,
-            language=language,
-            name=name,
-            line_start=_char_to_line(m.start(), offsets),
-            line_end=_char_to_line(end_pos, offsets),
-            metadata={"namespace": namespace},
-        ))
+        chunks += _symbol_chunks(source, offsets, repo_name, repo_url, file_path, language, "function",
+                                 name, f"{name}()", doc, m.start(), end_pos, {"namespace": namespace})
 
+    rules = _rules_chunk(repo_name, repo_url, file_path, language, source)
+    if rules:
+        chunks.append(rules)
     return chunks
 
 
@@ -356,20 +433,9 @@ def parse_typescript(source: str, repo_name: str, repo_url: str, file_path: str)
             return
         seen.add(name)
         end_pos = _ts_find_block_end(source, m.end())
-        body = source[m.start():end_pos + 1][:1500]
         doc = _preceding_doc(m.start())
-        chunks.append(CodeChunk(
-            id=_chunk_id(repo_name, file_path, name),
-            text=_symbol_text(repo_name, file_path, language, sym_type, name, doc, body),
-            chunk_type=sym_type,
-            repo_name=repo_name,
-            repo_url=repo_url,
-            file_path=file_path,
-            language=language,
-            name=name,
-            line_start=_char_to_line(m.start(), offsets),
-            line_end=_char_to_line(end_pos, offsets),
-        ))
+        chunks.extend(_symbol_chunks(source, offsets, repo_name, repo_url, file_path, language, sym_type,
+                                     name, name, doc, m.start(), end_pos))
 
     for m in _TS_COMPONENT.finditer(source):
         _add_func(m, "component")
@@ -403,6 +469,9 @@ def parse_typescript(source: str, repo_name: str, repo_url: str, file_path: str)
             line_end=_char_to_line(end_pos, offsets),
         ))
 
+    rules = _rules_chunk(repo_name, repo_url, file_path, language, source)
+    if rules:
+        chunks.append(rules)
     return chunks
 
 
@@ -450,6 +519,10 @@ def parse_generic(source: str, repo_name: str, repo_url: str, file_path: str) ->
         if end == len(lines):
             break
 
+    if language != "other":                  # source code, not docs or config
+        rules = _rules_chunk(repo_name, repo_url, file_path, language, source)
+        if rules:
+            chunks.append(rules)
     return chunks
 
 

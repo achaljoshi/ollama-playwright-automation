@@ -44,7 +44,7 @@ async def propose_healing(ctx: AgentContext, case: TestCase, run, log_lines: lis
         + as_data("page-text-now", page_text, 2500)
         + '\nReturn JSON only: {"steps": ["..."], "reason": "what changed on screen"}')
     try:
-        healed = await ctx.llm.structured(prompt, HealedSteps)
+        healed = await ctx.llm.structured(prompt, HealedSteps, intent="act")
     except Exception as exc:
         ctx.evidence.note(f"self-healing could not propose steps: {exc}")
         return ""
@@ -78,14 +78,27 @@ class Functional(QaAgent):
     needs_browser = True
 
     async def run(self, ctx: AgentContext) -> AgentResult:
-        case = TestCase.model_validate(ctx.item.spec["case"])
+        from oapw.team import case_data
+        case, need = case_data.prepare(ctx, TestCase.model_validate(ctx.item.spec["case"]))
         criteria = case.criteria or [f"{case.title} can be completed"]
+        if need:
+            why = case_data.needs_note(need, ctx.env.name)
+            ref = ctx.evidence.text("test-data", why)
+            for c in criteria:
+                ctx.evidence.record(c, "unverified", [ref], why, method="deterministic")
+            return AgentResult(verdict="unverified", summary=f"{case.id}: {why}")
         import datetime as _dt
         started = _dt.datetime.now().isoformat(timespec="seconds")
         from oapw.team.agents.testdata import describe, setup_vars
-        data_note = describe(setup_vars(ctx.task.id))
-        if data_note:
-            case.preconditions = (case.preconditions + "\n" if case.preconditions else "") + data_note
+        for note in (describe(setup_vars(ctx.task.id)), case_data.describe(case)):
+            if note:
+                case.preconditions = (case.preconditions + "\n" if case.preconditions else "") + note
+        xss_hits: list[int] = []
+        if case_data.has_xss(case):                 # a payload that runs calls back here, on any page of the run
+            try:
+                await ctx.page.expose_function(case_data.XSS_BINDING, lambda: xss_hits.append(1))  # type: ignore[union-attr]
+            except Exception:
+                pass
 
         try:
             persona = await login(ctx, case.role, required=bool(case.role))
@@ -117,6 +130,16 @@ class Functional(QaAgent):
         except Exception:
             pass
         steps_summary = f"{len(run.steps_executed)} steps, {len(run.failed_steps)} failed, status {run.status.value}"
+        if case_data.has_xss(case):
+            try:
+                flag = await ctx.page.evaluate(f"() => window.{case_data.XSS_FLAG} === 1")  # type: ignore[union-attr]
+            except Exception:
+                flag = False
+            ran = bool(xss_hits) or bool(flag)
+            ctx.evidence.record("the injected markup did not run script", "failed" if ran else "passed",
+                                [*refs, steps_ref],
+                                "the test payload ran script in the page (cross-site scripting)" if ran else
+                                "the test payload was entered and its script never ran", method="deterministic")
 
         for criterion in criteria:
             before = len(ctx.kb_used)

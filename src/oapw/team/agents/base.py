@@ -68,12 +68,12 @@ class AgentContext:
         return as_data("knowledge-base", self.rag.format_context(snippets, max_chars=2500))
 
     async def kb_snippets(
-        self, query: str, top_k: int | None = None, source: str | None = None
+        self, query: str, top_k: int | None = None, source: str | None = None, where: dict | None = None
     ) -> list[KnowledgeSnippet]:
         if self.rag is None:
             return []
         try:
-            snippets = await self.rag.retrieve(query, source=source, top_k=top_k or self.config.kb_top_k)
+            snippets = await self.rag.retrieve(query, source=source, top_k=top_k or self.config.kb_top_k, where=where)
         except Exception:
             return []
         self.kb_used.extend(s.title for s in snippets if s.title not in self.kb_used)
