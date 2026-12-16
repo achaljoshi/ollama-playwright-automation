@@ -1,0 +1,507 @@
+"""FastAPI app behind the QA team's web page.
+
+Safety for a local server:
+  * it binds to 127.0.0.1 only (see ``oapw serve``);
+  * requests whose Host header is not this server are refused (DNS-rebinding);
+  * every state-changing request must carry the per-run token embedded in the page, so another web
+    site open in the same browser cannot drive it (cross-site request forgery);
+  * secrets go into the OS keyring and are never returned by any endpoint.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+
+from oapw import project as projects
+from oapw.web.jobs import JobManager
+
+STATIC = Path(__file__).parent / "static"
+_OLLAMA_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
+
+
+def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_scheduler: bool = True,
+               manage_system: bool = True) -> FastAPI:
+    """``start_scheduler`` and ``manage_system`` (start Ollama with the app, stop it with the app) are
+    turned off in tests."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        from oapw.web import extra, system
+        if manage_system and system.settings()["ollama_autostart"]:
+            async def bring_up(log, cancel):
+                result = await asyncio.to_thread(system.OLLAMA.start)
+                log(result["message"])
+                return result
+            jobs.start("system", "Start Ollama", bring_up)
+        if start_scheduler:
+            extra.start_scheduler(app.state.helpers)
+        yield
+        for job in jobs.running():
+            job.cancel.set()
+        if manage_system and system.OLLAMA.started_here:
+            system.OLLAMA.stop()
+
+    app = FastAPI(title="QA Agent Team", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    token = secrets.token_urlsafe(24)
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *extra_hosts}
+    jobs = JobManager()
+    app.state.token, app.state.jobs = token, jobs
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.headers.get("host", "") not in allowed_hosts:
+            return JSONResponse({"detail": "unknown host"}, status_code=403)
+        if request.method not in ("GET", "HEAD") and request.headers.get("x-oapw-token") != token:
+            return JSONResponse({"detail": "missing or wrong token"}, status_code=403)
+        return await call_next(request)
+
+    def need_project() -> projects.Project:
+        p = projects.current()
+        if p is None:
+            raise HTTPException(409, "No active project. Create or pick one first.")
+        return p
+
+    def no_jobs(kind: str | None = None) -> None:
+        if [j for j in jobs.running(kind) if j.kind != "scheduler"]:
+            raise HTTPException(409, "Wait for the running job to finish (see Activity).")
+
+    # ── Page ──────────────────────────────────────────────────────────────────
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        version = str(int(max(p.stat().st_mtime for p in STATIC.iterdir())))
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        html = html.replace("__OAPW_TOKEN__", token).replace("__V__", version)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    @app.get("/static/{name}")
+    async def static(name: str) -> FileResponse:
+        path = (STATIC / name).resolve()
+        if not path.is_file() or path.parent != STATIC.resolve():
+            raise HTTPException(404)
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/evidence/{rel:path}")
+    async def evidence(rel: str) -> FileResponse:
+        from oapw.team.store import evidence_root
+        root = evidence_root().resolve()
+        path = (root / rel).resolve()
+        if not path.is_file() or not path.is_relative_to(root):
+            raise HTTPException(404)
+        return FileResponse(path)
+
+    # ── State ─────────────────────────────────────────────────────────────────
+
+    async def ollama_state() -> dict[str, Any]:
+        if time.monotonic() - _OLLAMA_CACHE["at"] < 10 and _OLLAMA_CACHE["value"]:
+            return _OLLAMA_CACHE["value"]
+        from oapw.core.config import get_config
+        from oapw.core.ollama_client import OllamaClient
+        from oapw.team.config import team_config
+        cfg = get_config()
+        client = OllamaClient(timeout=3)
+        up = await client.is_running()
+        models = await client.list_models() if up else []
+        judge = team_config().judge_model
+
+        def has(m: str) -> bool:
+            return m in models or f"{m}:latest" in models
+
+        value = {"up": up, "models": models, "default_model": cfg.ollama_default_model,
+                 "default_ok": has(cfg.ollama_default_model), "judge_model": judge, "judge_ok": has(judge),
+                 "embed_model": cfg.ollama_embed_model, "embed_ok": any(m.startswith(cfg.ollama_embed_model) for m in models)}
+        _OLLAMA_CACHE.update(at=time.monotonic(), value=value)
+        return value
+
+    @app.get("/api/state")
+    async def state() -> dict[str, Any]:
+        from oapw.team import approvals
+        from oapw.team.store import stop_file
+        p = projects.current()
+        out: dict[str, Any] = {
+            "project": {"slug": p.slug, "name": p.name} if p else None,
+            "projects": [{"slug": x.slug, "name": x.name} for x in projects.list_projects()],
+            "ollama": await ollama_state(),
+            "jobs": [j.view(with_log=False) for j in jobs.running()],
+            "auto_dispatch": bool(jobs.running("auto-dispatch")),
+        }
+        if not p or not out["projects"]:
+            cwd = Path.cwd()
+            out["dotenv"] = str(cwd / ".env") if (cwd / ".env").is_file() else ""
+            out["dotenv_data_dir"] = str(cwd / ".oapw") if (cwd / ".oapw").is_dir() else ""
+        if p:
+            out["stop"] = stop_file().read_text(encoding="utf-8") if stop_file().exists() else None
+            out["open_cards"] = len(approvals.list_cards(status="open"))
+            out["envs"] = [e.name for e in p.test_environments]
+        return out
+
+    # ── Projects ──────────────────────────────────────────────────────────────
+
+    @app.post("/api/projects")
+    async def create_project(body: dict = Body(...)) -> dict:
+        no_jobs()
+        try:
+            p = projects.create(body.get("slug", "").strip(), body.get("name", "").strip(), body.get("description", ""))
+        except projects.ProjectError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        projects.set_active(p.slug)
+        projects.activate(p.slug)
+        return {"slug": p.slug}
+
+    @app.post("/api/projects/import")
+    async def import_project(body: dict = Body(...)) -> dict:
+        no_jobs()
+        env_file = Path(body.get("env_file", "")).expanduser()
+        if not env_file.is_file():
+            raise HTTPException(400, f"No file at {env_file}")
+        hosts = [h.strip() for h in body.get("production_hosts", "").split(",") if h.strip()]
+        jql = [q.strip() for q in body.get("jira_jql", "").splitlines() if q.strip()]
+        try:
+            p = projects.import_from_dotenv(body["slug"].strip(), body["name"].strip(), env_file,
+                                            data_dir=body.get("data_dir", "").strip(),
+                                            production_hosts=hosts, jira_jql=jql)
+        except (projects.ProjectError, KeyError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        projects.set_active(p.slug)
+        projects.activate(p.slug)
+        return {"slug": p.slug}
+
+    @app.post("/api/projects/{slug}/activate")
+    async def activate(slug: str) -> dict:
+        no_jobs()
+        try:
+            projects.set_active(slug)
+            projects.activate(slug)
+        except projects.ProjectError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"slug": slug}
+
+    @app.get("/api/project")
+    async def get_project() -> dict:
+        p = need_project()
+        from dataclasses import asdict
+        d = p.to_dict()
+        d.update(slug=p.slug, data_path=str(p.data_path), environments={
+            name: {**{k: v for k, v in asdict(e).items() if k != "name"}, "is_production": e.is_production}
+            for name, e in p.environments.items()})
+        d["source_weights"] = {**projects.profile.DEFAULT_SOURCE_WEIGHTS, **p.source_weights}
+        d["personas"] = [{**pp.__dict__, "has_secret": projects.has_persona_secret(p.slug, pp)} for pp in p.personas]
+        d["roles"] = [asdict(r) for r in p.roles]
+        d["role_names"] = p.role_names
+        d["login"] = asdict(p.login)
+        d.pop("knowledge", None)                      # managed on the Connections page
+        d["connectors"] = [{"id": c.id, "type": c.type, "name": c.name, "enabled": c.enabled} for c in p.connectors_of()]
+        d["stories"] = dict(p.stories.__dict__)
+        d["bugs"] = dict(p.bugs.__dict__)
+        d["key_pages"] = list(p.key_pages)
+        d["credentials"] = _credential_status(p)
+        return d
+
+    @app.put("/api/project")
+    async def put_project(body: dict = Body(...)) -> dict:
+        no_jobs()
+        p = need_project()
+        from dataclasses import asdict
+        body = {k: v for k, v in body.items()
+                if k not in ("slug", "data_path", "credentials", "connectors", "role_names", "knowledge")}
+        for env in (body.get("environments") or {}).values():
+            env.pop("is_production", None)
+        for persona in body.get("personas") or []:
+            persona.pop("has_secret", None)
+        # Each page sends only its own sections; everything else keeps its saved value.
+        merged = asdict(p)
+        merged.pop("slug")
+        merged.update(body)
+        merged["knowledge"] = asdict(p.knowledge)     # connectors are edited on their own page only
+        try:
+            updated = projects.Project.from_dict(p.slug, merged)
+            projects.save(updated)
+        except (projects.ProjectError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        projects.activate(p.slug)
+        return {"ok": True}
+
+    @app.post("/api/personas/verify")
+    async def verify_persona(body: dict = Body(...)) -> dict:
+        """Sign in as one test user in a real browser (same code the agents use) and show the result."""
+        p = need_project()
+        persona = next((x for x in p.personas if x.name == body.get("name")), None)
+        if persona is None:
+            raise HTTPException(404, "Save the user first.")
+        from oapw.team.envs import EnvError, load_env
+        try:
+            env = load_env(persona.env)
+        except EnvError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        password = projects.persona_secret(p.slug, persona)
+        if not password:
+            return {"ok": False, "message": "No password stored for this user yet."}
+        from oapw.web.verify import verify_sign_in
+        return await asyncio.to_thread(verify_sign_in, p, env, persona, password)
+
+    @app.post("/api/roles/discover")
+    async def discover_roles(body: dict = Body(...)) -> dict:
+        need_project()
+        from oapw.team.envs import EnvError
+        from oapw.team.service import create_task as make
+        try:
+            task = make(f"Discover what each role sees on {body.get('env', '')}", body.get("env", ""),
+                        ["access"], {"discover": True})
+        except (EnvError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        start_dispatch(loop=False, headless=not body.get("show_browser"))
+        return {"task": task.__dict__}
+
+    @app.post("/api/project/persona-secret")
+    async def persona_secret(body: dict = Body(...)) -> dict:
+        p = need_project()
+        persona = next((x for x in p.personas if x.name == body.get("name") and x.env == body.get("env")), None)
+        if persona is None:
+            raise HTTPException(404, "Save the persona first.")
+        if body.get("password"):
+            projects.set_persona_secret(p.slug, persona, body["password"])
+        else:
+            projects.delete_persona_secret(p.slug, persona)
+        return {"has_secret": projects.has_persona_secret(p.slug, persona)}
+
+    @app.post("/api/credentials/{kind}")
+    async def set_credential(kind: str, body: dict = Body(...)) -> dict:
+        p = need_project()
+        user, secret = body.get("user", "").strip(), body.get("token", "")
+        if not user or not secret:
+            raise HTTPException(400, "User and token are both required.")
+        if kind == "atlassian":
+            from oapw.enterprise.atlassian_client import AtlassianClient
+            AtlassianClient.save_token(user, secret)
+        elif kind == "bitbucket":
+            from oapw.enterprise.connectors.bitbucket import save_credential
+            save_credential(user, secret)
+        else:
+            raise HTTPException(404)
+        return _credential_status(p)
+
+    # ── Knowledge base ────────────────────────────────────────────────────────
+
+    @app.get("/api/kb/stats")
+    async def kb_stats() -> dict:
+        need_project()
+        from oapw.knowledge import service as kb
+        return await asyncio.to_thread(kb.stats)
+
+    @app.get("/api/kb/search")
+    async def kb_search(q: str, source: str = "") -> list:
+        need_project()
+        from oapw.knowledge import service as kb
+        try:
+            return await kb.search(q, source or None)
+        except Exception as exc:
+            raise HTTPException(503, f"Search failed (is Ollama running?): {exc}") from exc
+
+    # ── Jobs ──────────────────────────────────────────────────────────────────
+
+    @app.get("/api/jobs")
+    async def list_jobs() -> list:
+        return [j.view(with_log=False) for j in jobs.all()[:30]]
+
+    @app.get("/api/jobs/{job_id}")
+    async def get_job(job_id: str) -> dict:
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404)
+        return job.view()
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    async def cancel_job(job_id: str) -> dict:
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404)
+        job.cancel.set()
+        return job.view(with_log=False)
+
+    # ── Tasks and the dispatcher ──────────────────────────────────────────────
+
+    def start_dispatch(loop: bool, headless: bool = True) -> dict:
+        if jobs.running("dispatch") or jobs.running("auto-dispatch"):
+            return {"started": False, "detail": "the dispatcher is already running"}
+        from oapw.team import dispatcher
+
+        async def work(log, cancel):
+            while True:
+                report = await dispatcher.dispatch_once(headless=headless)
+                if report.stopped:
+                    log("STOP is set: nothing runs until you resume.")
+                parts = [f"ran {', '.join(report.ran)}" if report.ran else "",
+                         f"blocked {', '.join(report.blocked)}" if report.blocked else "",
+                         f"resumed {', '.join(report.resumed)}" if report.resumed else "",
+                         f"applied {len(report.applied)} answer(s)" if report.applied else ""]
+                if any(parts):
+                    log("; ".join(p for p in parts if p))
+                if not loop or cancel.is_set() or report.stopped:
+                    return None
+                for _ in range(15):
+                    if cancel.is_set():
+                        return None
+                    await asyncio.sleep(1)
+
+        kind = "auto-dispatch" if loop else "dispatch"
+        job = jobs.start(kind, "Auto-run (every 15 s)" if loop else "Run pending work", work)
+        return {"started": True, "job": job.view(with_log=False)}
+
+    @app.get("/api/tasks")
+    async def list_tasks() -> list:
+        need_project()
+        from oapw.team import board
+        out = []
+        for t in reversed(board.list_tasks()):
+            items = board.list_items(t.id)
+            tests = [i for i in items if i.agent_type in ("functional", "api")]
+            out.append({**t.__dict__, "items": len(items),
+                        "passed": sum(i.verdict == "passed" for i in tests),
+                        "failed": sum(i.verdict == "failed" for i in tests),
+                        "unverified": sum(i.verdict == "unverified" for i in tests),
+                        "running": sum(i.stage in ("running", "queued", "review") for i in items)})
+        return out
+
+    @app.post("/api/tasks")
+    async def create_task(body: dict = Body(...)) -> dict:
+        need_project()
+        from oapw.team.envs import EnvError
+        from oapw.team.service import create_task as make
+        try:
+            task = make(body.get("title", ""), body.get("env", ""), body.get("types") or [], body.get("options") or {})
+        except (EnvError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        started = start_dispatch(loop=False, headless=not body.get("show_browser")) if body.get("run", True) else {}
+        return {"task": task.__dict__, "dispatch": started}
+
+    @app.get("/api/tasks/{task_id}")
+    async def get_task(task_id: str) -> dict:
+        need_project()
+        from oapw.team.report import task_summary
+        try:
+            return await asyncio.to_thread(task_summary, task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+
+    @app.get("/api/tasks/{task_id}/report.html")
+    async def task_report(task_id: str) -> Response:
+        need_project()
+        from oapw.team.report import html_report
+        html = await asyncio.to_thread(html_report, task_id.upper())
+        return Response(html, media_type="text/html",
+                        headers={"Content-Disposition": f'attachment; filename="{task_id}-report.html"'})
+
+    @app.get("/api/tasks/{task_id}/junit.xml")
+    async def task_junit(task_id: str) -> Response:
+        need_project()
+        from oapw.team.report import junit
+        return Response(await asyncio.to_thread(junit, task_id.upper()), media_type="application/xml",
+                        headers={"Content-Disposition": f'attachment; filename="{task_id}-junit.xml"'})
+
+    @app.post("/api/dispatcher/run")
+    async def run_now(body: dict = Body(default={})) -> dict:
+        need_project()
+        return start_dispatch(loop=False, headless=not body.get("show_browser"))
+
+    @app.post("/api/dispatcher/auto")
+    async def auto(body: dict = Body(...)) -> dict:
+        need_project()
+        if body.get("on"):
+            return start_dispatch(loop=True, headless=not body.get("show_browser"))
+        for job in jobs.running("auto-dispatch"):
+            job.cancel.set()
+        return {"started": False}
+
+    @app.post("/api/stop")
+    async def stop(body: dict = Body(...)) -> dict:
+        need_project()
+        from oapw.team import dispatcher
+        dispatcher.stop(body.get("reason") or "stopped from the web page")
+        return {"stop": True}
+
+    @app.post("/api/resume")
+    async def resume() -> dict:
+        need_project()
+        from oapw.team import dispatcher
+        dispatcher.resume()
+        return {"stop": False}
+
+    # ── Approvals ─────────────────────────────────────────────────────────────
+
+    @app.get("/api/cards")
+    async def cards(all: bool = False) -> list:  # noqa: A002
+        need_project()
+        from oapw.team import approvals
+        cs = approvals.list_cards() if all else approvals.list_cards(status="open")
+        return [{**c.__dict__, "state": c.state, "answer_label": c.answer_label} for c in reversed(cs)]
+
+    @app.post("/api/cards/{card_id}/answer")
+    async def answer(card_id: str, body: dict = Body(...)) -> dict:
+        need_project()
+        from oapw.team import approvals
+        edit = None
+        existing = approvals.get(card_id)
+        if existing and existing.kind in ("kb_proposal", "bug_draft") and body.get("text"):
+            edit = {"text": body["text"]} if existing.kind == "kb_proposal" else {"description": body["text"]}
+        try:
+            card = approvals.answer(card_id, int(body.get("option", 0)), body.get("note", ""), payload_update=edit)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        start_dispatch(loop=False)          # apply it and resume the waiting work now
+        return {**card.__dict__, "state": card.state}
+
+    # ── Activity ──────────────────────────────────────────────────────────────
+
+    @app.get("/api/activity")
+    async def activity() -> dict:
+        need_project()
+        from oapw.team import agents as registry
+        from oapw.team import ledger
+        from oapw.team.config import agent_config, resolve_model, team_config
+        registry.load_builtin()
+        agents = []
+        for name in registry.names():
+            cfg = agent_config(name)
+            cls = registry.get(name)
+            agents.append({"name": name, "model": resolve_model(cfg.model), "writes": cfg.writes,
+                           "budget_s": cfg.budget_s, "attempts": cfg.max_attempts,
+                           "description": cls.description if cls else ""})
+        return {"ledger": list(reversed(ledger.tail(80))), "agents": agents,
+                "max_parallel": team_config().max_parallel,
+                "jobs": [j.view(with_log=False) for j in jobs.all()[:20]]}
+
+    from types import SimpleNamespace
+
+    from oapw.web import extra
+    helpers = SimpleNamespace(jobs=jobs, need_project=need_project, no_jobs=no_jobs, start_dispatch=start_dispatch)
+    extra.register(app, helpers)
+    extra.register_system(app, helpers, port=port, workdir=Path.cwd())
+    from oapw.web import advanced
+    advanced.register(app, helpers)
+    advanced.register_integrations(app, helpers)
+    app.state.helpers = helpers
+    return app
+
+
+def _credential_status(p: projects.Project) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    email = p.knowledge.atlassian_email
+    try:
+        import keyring
+        out["atlassian"] = bool(email and keyring.get_password("oapw:atlassian", email))
+    except Exception:
+        out["atlassian"] = False
+    try:
+        from oapw.enterprise.connectors.bitbucket import load_credential
+        out["bitbucket"] = bool(p.knowledge.bitbucket_username and load_credential(p.knowledge.bitbucket_username))
+    except Exception:
+        out["bitbucket"] = False
+    return out

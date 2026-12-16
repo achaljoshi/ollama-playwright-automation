@@ -32,7 +32,7 @@ env:
 jobs:
   unit-tests:
     name: Unit & eval tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Playwright 1.60 cannot install Chromium on ubuntu-latest (26.04) yet
     timeout-minutes: 15
 
     steps:
@@ -84,7 +84,7 @@ jobs:
 
   integration-tests:
     name: Integration tests (app required)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Playwright 1.60 cannot install Chromium on ubuntu-latest (26.04) yet
     timeout-minutes: 30
     # Enable by setting OAPW_RUN_INTEGRATION=true in repo vars
     if: vars.OAPW_RUN_INTEGRATION == 'true'

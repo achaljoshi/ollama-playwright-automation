@@ -15,7 +15,6 @@ from typing import Any
 
 from oapw.core.config import get_config
 
-
 _DDL = """
 CREATE TABLE IF NOT EXISTS eval_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

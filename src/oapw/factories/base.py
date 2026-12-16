@@ -23,13 +23,13 @@ Usage:
 from __future__ import annotations
 
 import random
-import string
 import uuid
 from typing import Any, ClassVar
 
 from pydantic import BaseModel
-from pydantic.fields import FieldInfo
-from pydantic._internal._fields import PydanticMetadata  # noqa: F401 (unused but imported for compat)
+from pydantic._internal._fields import (
+    PydanticMetadata,  # noqa: F401 (unused but imported for compat)
+)
 
 try:
     from pydantic_core import PydanticUndefined
@@ -177,7 +177,7 @@ class BaseFactory:
             ):
                 data[field_name] = field_info.default
             elif field_info.default_factory is not None:  # type: ignore[misc]
-                data[field_name] = field_info.default_factory()
+                data[field_name] = field_info.default_factory()  # type: ignore[call-arg]
             else:
                 data[field_name] = _generate_for_field(
                     field_name, field_info.annotation, seq

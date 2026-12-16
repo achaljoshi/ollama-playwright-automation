@@ -73,7 +73,7 @@ class UserStoryGenerator:
 
     def __init__(
         self,
-        ollama: "OllamaClient | None" = None,
+        ollama: OllamaClient | None = None,
         model: str | None = None,
         use_kb: bool = True,
     ) -> None:

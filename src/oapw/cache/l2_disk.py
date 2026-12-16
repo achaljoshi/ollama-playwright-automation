@@ -8,7 +8,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-
 _DDL = """
 CREATE TABLE IF NOT EXISTS cache (
     key       TEXT PRIMARY KEY,

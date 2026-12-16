@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import AsyncGenerator
 
 from playwright.async_api import (
     Browser,
@@ -25,12 +24,12 @@ class BrowserManager:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
 
-    async def start(self) -> None:
+    async def start(self, headless: bool | None = None) -> None:
         cfg = get_config()
         self._playwright = await async_playwright().start()
         launcher = getattr(self._playwright, cfg.browser_type)
         self._browser = await launcher.launch(
-            headless=cfg.browser_headless,
+            headless=cfg.browser_headless if headless is None else headless,
             slow_mo=cfg.browser_slow_mo,
         )
 
@@ -53,10 +52,12 @@ class BrowserManager:
         self,
         trace: bool = False,
         trace_name: str = "trace",
+        **options,
     ) -> AsyncGenerator[BrowserContext, None]:
         cfg = get_config()
         context = await self.browser.new_context(
             viewport={"width": cfg.browser_viewport_width, "height": cfg.browser_viewport_height},
+            **options,
         )
         if trace:
             await context.tracing.start(screenshots=True, snapshots=True, sources=True)
@@ -81,10 +82,10 @@ class BrowserManager:
 
 
 @asynccontextmanager
-async def managed_browser() -> AsyncGenerator[BrowserManager, None]:
+async def managed_browser(headless: bool | None = None) -> AsyncGenerator[BrowserManager, None]:
     """Convenience context manager — starts and stops the browser automatically."""
     manager = BrowserManager()
-    await manager.start()
+    await manager.start(headless=headless)
     try:
         yield manager
     finally:

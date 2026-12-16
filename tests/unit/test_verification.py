@@ -9,10 +9,9 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from oapw.verification.accessibility import (
     AccessibilityChecker,
     AccessibilityReport,
@@ -24,7 +23,6 @@ from oapw.verification.performance import (
     ResourceSummary,
 )
 from oapw.verification.visual import VisualChecker, VisualDiff, _compute_diff
-
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 

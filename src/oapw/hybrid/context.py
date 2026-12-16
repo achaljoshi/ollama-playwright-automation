@@ -39,13 +39,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from oapw.hybrid.api_client import ApiClient
 from oapw.core.config import get_config
+from oapw.hybrid.api_client import ApiClient
 
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, Page
+
     from oapw.core.ai_page import AiPage
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ class HybridContext:
         HTTP client that shares cookies with the browser context.
     """
 
-    page: "AiPage"
+    page: AiPage
     api: ApiClient
 
     # ── Factory ───────────────────────────────────────────────────────────────
@@ -71,10 +72,10 @@ class HybridContext:
     @classmethod
     async def from_context(
         cls,
-        browser_context: "BrowserContext",
-        page: "Page",
+        browser_context: BrowserContext,
+        page: Page,
         base_url: str = "",
-    ) -> "HybridContext":
+    ) -> HybridContext:
         """Create a HybridContext from an existing BrowserContext + Page.
 
         The ApiClient is wired to ``browser_context.request`` so it shares

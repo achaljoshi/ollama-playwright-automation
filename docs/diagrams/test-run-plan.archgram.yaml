@@ -1,0 +1,36 @@
+archgram: 1
+diagram: sequence
+title: A test run, part 1 — from "Test this" to test cases
+description: >-
+  You pick a story and say test this; the web server starts its dispatcher in the background
+  and answers at once. The dispatcher runs the orchestrator, which asks the local model whether the
+  story is ready and which kinds of testing it needs. Smoke then checks the environment's services
+  and test users against the application, and the Test Designer asks the model for cases grounded
+  in the knowledge base; each case waits for Smoke's verdict (part 2).
+look: avatars
+participants:
+  - { id: you, kind: browser, label: You }
+  - { id: oapw, kind: service, label: QA Agent Team, source: [../../src/oapw/web/extra.py, ../../src/oapw/team/dispatcher.py] }
+  - { id: planners, kind: agent, label: Planners, source: [../../src/oapw/team/agents/orchestrator.py, ../../src/oapw/team/agents/test_designer.py] }
+  - { id: model, kind: model, label: Ollama, tech: ollama, source: ../../src/oapw/team/llm.py }
+  - { id: smoke, kind: agent, label: Smoke, source: ../../src/oapw/team/agents/smoke.py }
+  - { id: app, kind: service, variant: external, label: App }
+messages:
+  - phase: You ask
+  - { from: you, to: oapw, label: test this, source: '../../src/oapw/web/extra.py#@app.post("/api/stories/test")' }
+  - { from: oapw, to: oapw, label: dispatch, async: true, source: '../../src/oapw/web/extra.py#h.start_dispatch(loop=False, headless=not body.get("show_browser"))' }
+  - { reply: oapw, label: run started }
+  - phase: Ready to test?
+  - { from: oapw, to: planners, label: plan, source: "../../src/oapw/team/dispatcher.py#await asyncio.wait_for(agent.run(ctx)" }
+  - { from: planners, to: model, label: ready?, source: "../../src/oapw/team/agents/orchestrator.py#readiness = await ctx.llm.structured(" }
+  - { reply: model, label: readiness }
+  - { reply: planners, label: smoke + design, source: '../../src/oapw/team/agents/orchestrator.py#follow = [FollowUp("smoke"' }
+  - phase: Environment gate and design
+  - { from: oapw, to: smoke, label: check env, source: "../../src/oapw/team/dispatcher.py#await asyncio.gather(*(_guarded(i) for i in batch))" }
+  - { from: smoke, to: app, label: sign in, source: '../../src/oapw/team/agents/smoke.py#resp = await page.goto(url, wait_until="domcontentloaded", timeout=20000)' }
+  - { reply: app, label: pages }
+  - { reply: smoke, label: verdict }
+  - { from: oapw, to: planners, label: design, source: "../../src/oapw/team/dispatcher.py#await asyncio.gather(*(_guarded(i) for i in batch))" }
+  - { from: planners, to: model, label: cases from KB, source: "../../src/oapw/team/agents/test_designer.py#design = await ctx.llm.structured(prompt, TestDesign" }
+  - { reply: model, label: cases }
+  - { reply: planners, label: items, source: "../../src/oapw/team/agents/test_designer.py#depends_on=gate) for c in cases]" }

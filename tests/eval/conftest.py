@@ -1,6 +1,5 @@
 """Eval-suite fixtures — isolate cache to a temp directory so no stale L2 data bleeds between runs."""
 
-import os
 import pytest
 from oapw.cache.manager import reset_cache
 from oapw.core.config import reset_config

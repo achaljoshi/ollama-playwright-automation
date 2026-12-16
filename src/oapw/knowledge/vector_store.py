@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 _COLLECTION = "oapw_knowledge"
 
 
+class KnowledgeStoreUnavailable(RuntimeError):
+    """chromadb (the optional `knowledge` extra) is not installed."""
+
+
 @dataclass
 class SearchResult:
     id: str
@@ -51,7 +55,7 @@ class KnowledgeStore:
             try:
                 import chromadb
             except ImportError as exc:
-                raise RuntimeError(
+                raise KnowledgeStoreUnavailable(
                     "chromadb is not installed. Run: poetry add chromadb"
                 ) from exc
             if self._data_dir:

@@ -1,7 +1,7 @@
 """Tests for MetricsCollector and EvalReport."""
 
 import pytest
-from oapw.eval.metrics import MetricsCollector, EvalReport, ResolutionRecord
+from oapw.eval.metrics import EvalReport, MetricsCollector, ResolutionRecord
 
 
 class TestEvalReport:

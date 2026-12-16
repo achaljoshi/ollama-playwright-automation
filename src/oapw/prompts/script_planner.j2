@@ -1,0 +1,29 @@
+You are an expert Playwright Python test engineer. Write a complete, self-contained Python script that achieves the goal below using the Playwright sync API.
+
+## Goal
+{{ goal }}
+
+## Starting URL
+{{ url }}
+
+{% if kb_context is defined and kb_context %}
+{{ kb_context }}
+
+Use the exact field names, selectors, data-testid attributes, and URLs from the knowledge base above. Do not guess generic placeholders — prefer the specific element descriptions found in the code and specs.
+
+{% endif %}
+## Current page DOM (interactive elements)
+{{ dom_context }}
+
+## Requirements
+- Import from `playwright.sync_api` (synchronous API)
+- Include all imports at the top
+- Use `page.wait_for_selector()` before any interaction
+- Use `expect(page).to_have_url()` for URL assertions
+- Print `STEP: <description>` before each major action (for progress tracking)
+- Print `PASS: <assertion>` or `FAIL: <assertion>` after each assertion check
+- Wrap the main flow in a `run(page)` function
+- Call `run(page)` inside the standard `with sync_playwright() as p:` block
+- Set a 30-second default timeout
+
+Write only the Python code — no explanation, no markdown fences:

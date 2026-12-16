@@ -20,13 +20,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from oapw.enterprise.code_parser import parse_file, detect_language, CodeChunk
+from oapw.enterprise.code_parser import CodeChunk, parse_file
 from oapw.enterprise.connectors.bitbucket import (
-    build_auth_url, load_credential, repo_slug,
+    build_auth_url,
+    load_credential,
+    repo_slug,
 )
 from oapw.knowledge.vector_store import KnowledgeStore, get_knowledge_store
 
@@ -62,6 +65,7 @@ class RepoConfig:
     name: str = ""                    # override auto-detected slug
     username: str = ""                # Bitbucket username for auth
     local_path: Path | None = None    # if already cloned, skip git clone
+    token_url: str = field(default="", repr=False)   # pre-authenticated clone URL (GitHub/GitLab/Bitbucket token)
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -76,6 +80,7 @@ class SyncResult:
     files_skipped: int = 0
     errors: int = 0
     sha: str = ""
+    error: str = ""                  # why the repository could not be updated (secrets removed)
 
 
 class CodeIngestor:
@@ -104,9 +109,10 @@ class CodeIngestor:
         branch: str = "main",
         name: str = "",
         username: str = "",
-    ) -> "CodeIngestor":
+        token_url: str = "",
+    ) -> CodeIngestor:
         """Register a repository for syncing. Returns self for chaining."""
-        self._repos.append(RepoConfig(url=url, branch=branch, name=name, username=username))
+        self._repos.append(RepoConfig(url=url, branch=branch, name=name, username=username, token_url=token_url))
         return self
 
     # ── Git helpers ───────────────────────────────────────────────────────────
@@ -132,6 +138,8 @@ class CodeIngestor:
         # SSH URLs need no credential injection
         if repo.url.startswith("git@") or repo.url.startswith("ssh://"):
             return repo.url
+        if repo.token_url:
+            return repo.token_url
         if not repo.username:
             return repo.url
         password = load_credential(repo.username)
@@ -144,19 +152,19 @@ class CodeIngestor:
         """Clone the repo if not present; pull if it is. Returns local path."""
         local = self._repos_dir() / repo.name
         if local.exists():
-            logger.info("Pulling %s ...", repo.name)
-            # Fetch all remotes so branches cloned on a different branch are available
-            self._run_git(["fetch", "--all", "--quiet"], cwd=local)
-            # Checkout the target branch — if it only exists on the remote, track it
+            logger.info("Updating %s ...", repo.name)
+            # Fetch from the configured address (with its token), not whatever an old clone's origin points
+            # at: hosts move (e.g. Bitbucket's SSH host) and clones made over SSH break when they do.
+            auth_url = self._auth_url(repo)
+            self._run_git(["fetch", "--quiet", auth_url, f"+refs/heads/{repo.branch}:refs/remotes/origin/{repo.branch}"],
+                          cwd=local)
+            self._run_git(["remote", "set-url", "origin", repo.url], cwd=local)     # no token at rest
             try:
                 self._run_git(["checkout", repo.branch, "--quiet"], cwd=local)
             except RuntimeError:
-                # Branch not tracked locally yet — create a local tracking branch
-                self._run_git(
-                    ["checkout", "-b", repo.branch, f"origin/{repo.branch}", "--quiet"],
-                    cwd=local,
-                )
-            self._run_git(["pull", "--ff-only", "--quiet"], cwd=local)
+                self._run_git(["checkout", "-b", repo.branch, f"origin/{repo.branch}", "--quiet"], cwd=local)
+            # This clone is a read-only cache of the remote: follow it exactly.
+            self._run_git(["reset", "--hard", "--quiet", f"origin/{repo.branch}"], cwd=local)
         else:
             logger.info("Cloning %s → %s ...", repo.url, local)
             auth_url = self._auth_url(repo)
@@ -249,7 +257,7 @@ class CodeIngestor:
                 ),
                 timeout=10.0,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning("Parse timeout (>10s), skipping: %s", rel_path)
             return 0, 1
         except Exception as exc:
@@ -282,8 +290,10 @@ class CodeIngestor:
         try:
             local = self._ensure_local_repo(repo)
         except Exception as exc:
-            logger.error("Failed to clone/pull %s: %s", repo.url, exc)
+            message = re.sub(r"//[^/@\s]+@", "//***@", str(exc))          # never show a token
+            logger.error("Failed to clone/pull %s: %s", repo.url, message)
             result.errors += 1
+            result.error = message[:300]
             return result
 
         current_sha = self._current_sha(local)

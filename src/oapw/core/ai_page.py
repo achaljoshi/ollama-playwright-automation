@@ -15,17 +15,18 @@ via __getattr__, so existing page.goto(), page.locator() etc. still work.
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+import re as _re
+from typing import TYPE_CHECKING, Any
 
 from oapw.agents.executor import Executor
 from oapw.agents.locator_resolver import LocatorResolver
-from oapw.agents.models import Step, StepAction, ExtractionResult
+from oapw.agents.models import Step, StepAction
 from oapw.agents.planner import Planner
 from oapw.core.config import get_config
 from oapw.core.ollama_client import get_ollama_client
 
 if TYPE_CHECKING:
-    from playwright.async_api import Page, Locator
+    from playwright.async_api import Locator, Page
 
 
 class AiPage:
@@ -33,7 +34,7 @@ class AiPage:
 
     def __init__(
         self,
-        page: "Page",
+        page: Page,
         model: str | None = None,
     ) -> None:
         self._page = page
@@ -109,7 +110,7 @@ class AiPage:
 
     # ── Direct locator resolution ─────────────────────────────────────────────
 
-    async def ai_locator(self, intent: str) -> "Locator":
+    async def ai_locator(self, intent: str) -> Locator:
         """Resolve a natural language description to a Playwright Locator.
 
         Example:
@@ -124,7 +125,7 @@ class AiPage:
         return getattr(self._page, name)
 
     @property
-    def page(self) -> "Page":
+    def page(self) -> Page:
         return self._page
 
 
@@ -134,7 +135,6 @@ class AiActionError(RuntimeError):
 
 # ── Intent → Step heuristic ──────────────────────────────────────────────────
 
-import re as _re
 
 _ACTION_MAP = {
     _re.compile(r"^(click|press|tap)\b", _re.I): StepAction.CLICK,
@@ -156,7 +156,7 @@ def _intent_to_step(intent: str) -> Step:
     for pattern, action in _ACTION_MAP.items():
         if pattern.match(intent):
             value: str | None = None
-            target = intent
+            target: str | None = intent
 
             if action == StepAction.FILL:
                 m = _FILL_VALUE_RE.search(intent)

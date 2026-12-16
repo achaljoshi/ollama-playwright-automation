@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+import oapw.prompts as prompts
 from oapw.agents.models import LocatorCandidate, LocatorProposal, LocatorStrategy
 from oapw.cache.manager import get_cache
 from oapw.core.aom import get_aom_context
@@ -23,10 +24,11 @@ from oapw.core.config import get_config
 from oapw.core.dom import get_dom_context
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
 from oapw.healing.fingerprint import ElementFingerprint, fingerprint_from_element
-import oapw.prompts as prompts
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
+
+    from oapw.healing.healer import Healer
 
 # Heuristic role keyword map for deterministic strategy
 _ROLE_KEYWORDS = {
@@ -92,7 +94,7 @@ def _text_candidates(intent: str) -> list[str]:
     return list(dict.fromkeys(v for v in variants if v))
 
 
-async def _try_locator(locator: "Locator") -> "Locator | None":
+async def _try_locator(locator: Locator) -> Locator | None:
     try:
         if await locator.count() > 0 and await locator.first.is_visible():
             return locator.first
@@ -106,14 +108,14 @@ class LocatorResolver:
         self,
         ollama: OllamaClient | None = None,
         model: str | None = None,
-        healer: "Healer | None" = None,  # type: ignore[name-defined]
+        healer: Healer | None = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()
         self._model = model or get_config().ollama_default_model
         self._cache = get_cache()
         self._healer = healer  # injected lazily to avoid circular import
 
-    def _get_healer(self) -> "Healer":
+    def _get_healer(self) -> Healer:
         if self._healer is None:
             from oapw.healing.healer import Healer
             self._healer = Healer(ollama=self._ollama, model=self._model)
@@ -121,7 +123,7 @@ class LocatorResolver:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    async def resolve(self, intent: str, page: "Page") -> "Locator":
+    async def resolve(self, intent: str, page: Page) -> Locator:
         """Resolve a natural language element description to a verified Playwright Locator."""
         sig = await get_page_signature(page)
         cache_key = f"{intent}|{sig}"
@@ -169,12 +171,12 @@ class LocatorResolver:
     # ── Deterministic strategies ──────────────────────────────────────────────
 
     async def _try_deterministic(
-        self, intent: str, page: "Page"
-    ) -> "tuple[Locator, LocatorCandidate] | None":
+        self, intent: str, page: Page
+    ) -> tuple[Locator, LocatorCandidate] | None:
         role = _guess_role(intent)
         candidates = _text_candidates(intent)
 
-        strategies: list[tuple["Locator", LocatorCandidate]] = []
+        strategies: list[tuple[Locator, LocatorCandidate]] = []
 
         for text in candidates:
             if role:
@@ -229,8 +231,8 @@ class LocatorResolver:
     # ── LLM fallback ─────────────────────────────────────────────────────────
 
     async def _try_llm(
-        self, intent: str, page: "Page", sig: str
-    ) -> "tuple[Locator, LocatorCandidate] | None":
+        self, intent: str, page: Page, sig: str
+    ) -> tuple[Locator, LocatorCandidate] | None:
         llm_cache_key = self._ollama.prompt_hash(
             f"locator:{intent}:{sig}", self._model, 0.0
         )
@@ -264,7 +266,7 @@ class LocatorResolver:
 
     # ── Fingerprint extraction ────────────────────────────────────────────────
 
-    async def _extract_fp(self, locator: "Locator") -> ElementFingerprint:
+    async def _extract_fp(self, locator: Locator) -> ElementFingerprint:
         """Extract a fingerprint by evaluating the resolved element directly."""
         try:
             el_data = await locator.evaluate("""el => {
@@ -313,7 +315,7 @@ class LocatorResolver:
             "fingerprint": fp.to_dict(),
         }
 
-    def _locator_from_cached(self, cached: dict, page: "Page") -> "Locator | None":
+    def _locator_from_cached(self, cached: dict, page: Page) -> Locator | None:
         try:
             value = cached.get("value") or cached.get("locator_str", "")
             strategy = LocatorStrategy(cached.get("strategy", LocatorStrategy.CSS.value))
@@ -329,8 +331,8 @@ class LocatorResolver:
             return None
 
     def _candidate_to_locator(
-        self, candidate: LocatorCandidate, page: "Page"
-    ) -> "Locator | None":
+        self, candidate: LocatorCandidate, page: Page
+    ) -> Locator | None:
         try:
             if candidate.strategy == LocatorStrategy.CSS:
                 return page.locator(candidate.value)

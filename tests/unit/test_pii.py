@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from oapw.security.pii import PiiMasker, get_pii_masker
 
 

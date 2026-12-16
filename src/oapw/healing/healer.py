@@ -42,14 +42,14 @@ class Healer:
         intent: str,
         original_locator: str,
         target_fp: ElementFingerprint,
-        page: "Page",
-    ) -> "Locator | None":
+        page: Page,
+    ) -> Locator | None:
         """Attempt to find an element whose locator has gone stale.
 
         Returns a verified Locator if healing succeeds, else None.
         """
         url = page.url
-        winner: "Locator | None" = None
+        winner: Locator | None = None
         winning_strategy = "none"
         winning_confidence = 0.0
         winning_reasoning = ""

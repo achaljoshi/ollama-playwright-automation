@@ -6,19 +6,25 @@ Results are collected into StepResult objects for downstream judgment / reportin
 
 from __future__ import annotations
 
+import hashlib
+import re
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from oapw.agents.locator_resolver import LocatorResolver, LocatorNotFoundError
+import oapw.prompts as prompts
+from oapw.agents.locator_resolver import LocatorResolver
 from oapw.agents.models import AssertionResult, ExtractionResult, Step, StepAction, StepResult
 from oapw.cache.manager import get_cache
 from oapw.core.config import get_config
 from oapw.core.dom import get_page_text
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
-import oapw.prompts as prompts
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
+
+    from oapw.agents.execution_context import ExecutionContext
+    from oapw.knowledge.rag import RAGRetriever
 
 
 class Executor:
@@ -27,40 +33,65 @@ class Executor:
         ollama: OllamaClient | None = None,
         model: str | None = None,
         resolver: LocatorResolver | None = None,
+        rag: RAGRetriever | None = None,
     ) -> None:
         self._ollama = ollama or get_ollama_client()
         self._model = model or get_config().ollama_default_model
         self._resolver = resolver or LocatorResolver(ollama=self._ollama, model=self._model)
+        self._rag = rag
         self._cache = get_cache()
 
-    async def execute_plan(self, steps: list[Step], page: "Page") -> list[StepResult]:
+    async def execute_plan(
+        self,
+        steps: list[Step],
+        page: Page,
+        context: ExecutionContext | None = None,
+    ) -> list[StepResult]:
         results: list[StepResult] = []
         for step in steps:
+            # Resolve {{extracted.*}} tokens from the execution scratchpad
+            if context is not None:
+                if step.value:
+                    step.value = context.resolve(step.value)
+                if step.target:
+                    step.target = context.resolve(step.target)
             result = await self.execute_step(step, page)
+            # Store extracted values back into the context
+            if context is not None and result.success and result.extracted_value is not None:
+                key = step.description or step.target or f"step_{len(results)}"
+                context.store(key, result.extracted_value)
+                if hasattr(result, "screenshot") and result.screenshot:
+                    context.add_screenshot(result.screenshot)
             results.append(result)
             if not result.success:
                 break  # abort on first failure
         return results
 
-    async def execute_step(self, step: Step, page: "Page") -> StepResult:
+    async def execute_step(self, step: Step, page: Page) -> StepResult:
         start = time.monotonic()
         try:
             extracted = await self._dispatch(step, page)
-            return StepResult(
+            result = StepResult(
                 step=step,
                 success=True,
                 extracted_value=extracted,
                 duration_ms=(time.monotonic() - start) * 1000,
             )
+            # extracted_value is an AssertionResult for assert steps — carry screenshot
+            if isinstance(extracted, AssertionResult) and hasattr(extracted, "screenshot"):
+                result = result.model_copy(update={"screenshot": extracted.screenshot})
+            return result
         except Exception as e:
+            screenshot = await self._take_screenshot(page, f"fail_{step.action.value}")
             return StepResult(
                 step=step,
                 success=False,
                 error=str(e),
                 duration_ms=(time.monotonic() - start) * 1000,
+                screenshot=screenshot,
             )
 
-    async def _dispatch(self, step: Step, page: "Page") -> Any:
+    async def _dispatch(self, step: Step, page: Page) -> Any:
         cfg = get_config()
         timeout = cfg.browser_timeout
 
@@ -116,16 +147,18 @@ class Executor:
                 return result
 
             case StepAction.EXTRACT:
-                result = await self._llm_extract(step.value or step.description, page)
-                return result.value
+                extracted = await self._llm_extract(step.value or step.description, page)
+                return extracted.value
 
         return None
 
     # ── LLM-powered assert / extract ──────────────────────────────────────────
 
-    async def _llm_assert(self, assertion: str, page: "Page") -> AssertionResult:
+    async def _llm_assert(self, assertion: str, page: Page) -> AssertionResult:
+        kb_context = await self._fetch_kb_context(assertion)
+        kb_hash = hashlib.md5(kb_context.encode()).hexdigest()[:8] if kb_context else "no_kb"
         cache_key = self._ollama.prompt_hash(
-            f"assert:{assertion}:{page.url}", self._model, 0.0
+            f"assert:{assertion}:{page.url}:{kb_hash}", self._model, 0.0
         )
         cached = self._cache.get_llm(cache_key)
         if cached:
@@ -138,6 +171,7 @@ class Executor:
             assertion=assertion,
             page_text=page_text,
             dom_context=dom_ctx,
+            kb_context=kb_context,
         )
         result = await self._ollama.generate_structured(
             prompt=prompt,
@@ -145,10 +179,16 @@ class Executor:
             model=self._model,
             temperature=0.0,
         )
+
+        # Screenshot on every assertion (pass or fail)
+        if get_config().agent_screenshot_on_assert:
+            screenshot = await self._take_screenshot(page, f"assert_{_slugify(assertion)}")
+            result = result.model_copy(update={"screenshot": screenshot})
+
         self._cache.set_llm(cache_key, result.model_dump())
         return result
 
-    async def _llm_extract(self, query: str, page: "Page") -> ExtractionResult:
+    async def _llm_extract(self, query: str, page: Page) -> ExtractionResult:
         cache_key = self._ollama.prompt_hash(
             f"extract:{query}:{page.url}", self._model, 0.0
         )
@@ -172,6 +212,30 @@ class Executor:
         return result
 
 
-async def _short_dom(page: "Page", max_elements: int = 40) -> str:
+    async def _fetch_kb_context(self, query: str) -> str:
+        if self._rag is None:
+            return ""
+        try:
+            snippets = await self._rag.retrieve(query, top_k=3)
+            return self._rag.format_context(snippets, max_chars=1000)
+        except Exception:
+            return ""
+
+    async def _take_screenshot(self, page: Page, name: str) -> Path | None:
+        try:
+            cfg = get_config()
+            cfg.ensure_dirs()
+            path = cfg.traces_dir / f"{name}_{int(time.monotonic() * 1000)}.png"
+            await page.screenshot(path=str(path))
+            return path
+        except Exception:
+            return None
+
+
+async def _short_dom(page: Page, max_elements: int = 40) -> str:
     from oapw.core.dom import get_dom_context
     return await get_dom_context(page, max_elements=max_elements)
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9]", "_", text)[:40]

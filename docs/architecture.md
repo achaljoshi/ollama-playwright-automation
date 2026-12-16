@@ -1,4 +1,4 @@
-# oapw Architecture
+# QA Agent Team: framework architecture
 
 > System design, data flows, and key design decisions.
 
@@ -20,7 +20,7 @@
 
 ## System Overview
 
-oapw is a **local-first** AI automation framework. All AI inference runs via Ollama on the local machine — no cloud APIs, no data egress, no per-token billing.
+QA Agent Team is a **local-first** AI automation framework. All AI inference runs via Ollama on the local machine — no cloud APIs, no data egress, no per-token billing.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -379,14 +379,14 @@ See **[docs/configuration.md](configuration.md)** for all settings.
 
 ### pytest Plugin Packaging
 
-oapw registers its fixtures as a pytest plugin via the `pytest11` entry point in `pyproject.toml`:
+QA Agent Team registers its fixtures as a pytest plugin via the `pytest11` entry point in `pyproject.toml`:
 
 ```toml
 [tool.poetry.plugins."pytest11"]
 oapw = "oapw.plugin"
 ```
 
-This means any project that installs oapw (via `pip install oapw` or `poetry add oapw`) gets all ten fixtures automatically — no `conftest.py` imports required.
+This means any project that installs QA Agent Team (via `pip install oapw` or `poetry add oapw`) gets all ten fixtures automatically — no `conftest.py` imports required.
 
 The four Phase 9/10 fixtures are intentionally thin factory wrappers:
 
@@ -404,9 +404,9 @@ def oapw_visual(tmp_path):
 
 Each call creates a fresh instance (function scope) so tests are fully isolated. `oapw_visual` uses pytest's `tmp_path` fixture to ensure baselines never persist between test runs.
 
-### `oapw init` Scaffolding
+### `qa-team init` Scaffolding
 
-`oapw init` writes four files into the current directory:
+`qa-team init` writes four files into the current directory:
 
 ```
 conftest.py           — base_url session fixture + auth_page hybrid fixture
@@ -433,7 +433,7 @@ unit-tests (always)
 integration-tests (if OAPW_RUN_INTEGRATION == 'true')
 │  needs: unit-tests
 │  ├── poetry install --with dev --extras full
-│  ├── oapw qa "smoke test the home page" --top-k 3 --no-investigate
+│  ├── qa-team qa "smoke test the home page" --top-k 3 --no-investigate
 │  ├── pytest tests/integration/ -q
 │  └── allure-results upload (14-day retention)
 ```

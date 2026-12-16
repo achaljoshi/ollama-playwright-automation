@@ -11,6 +11,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC
 from pathlib import Path
 
 _SCHEMA = """
@@ -77,8 +78,8 @@ class TraceabilityStore:
         generated_at: str | None = None,
     ) -> None:
         """Record or update traceability links for a test file."""
-        from datetime import datetime, timezone
-        ts = generated_at or datetime.now(tz=timezone.utc).isoformat()
+        from datetime import datetime
+        ts = generated_at or datetime.now(tz=UTC).isoformat()
         with self._conn() as con:
             con.execute(
                 """INSERT INTO traceability

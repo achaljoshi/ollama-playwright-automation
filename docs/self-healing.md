@@ -1,6 +1,6 @@
 # Self-Healing Locators
 
-> How oapw automatically recovers when UI changes break a locator.
+> How QA Agent Team automatically recovers when UI changes break a locator.
 
 ---
 
@@ -8,7 +8,7 @@
 
 UI automation tests are fragile. When a developer renames a button, changes a CSS class, or moves a form field, tests break. Fixing them is manual, tedious, and continuous.
 
-oapw solves this with a **self-healing pipeline** that:
+QA Agent Team solves this with a **self-healing pipeline** that:
 
 1. Stores a semantic *fingerprint* of every element when it is first resolved
 2. Detects when a cached locator no longer points to a visible element
@@ -196,7 +196,7 @@ OAPW_BROWSER_SLOW_MO=500
 ### 2. Clear the locator cache to force re-resolution
 
 ```bash
-oapw cache clear --yes
+qa-team cache clear --yes
 ```
 
 ### 3. Check healing event log

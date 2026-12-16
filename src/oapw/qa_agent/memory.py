@@ -19,11 +19,9 @@ Usage::
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import UTC, datetime
 
 from oapw.cache.manager import CacheManager, get_cache
-from oapw.core.config import get_config
 from oapw.qa_agent.models import (
     JudgmentClassification,
     KnownIssue,
@@ -82,7 +80,7 @@ class QaMemory:
     ) -> KnownIssue:
         """Upsert a known issue entry for *test_name*."""
         issues = self._load_issues()
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         existing = issues.get(test_name)
 
         if existing:

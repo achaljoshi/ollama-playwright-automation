@@ -1,28 +1,28 @@
 # CLI Reference
 
-Complete reference for all `oapw` commands.
+Complete reference for all `qa-team` commands.
 
 ---
 
 ## Global Options
 
 ```
-oapw [OPTIONS] COMMAND [ARGS]...
+qa-team [OPTIONS] COMMAND [ARGS]...
 ```
 
 | Option | Description |
 |---|---|
 | `--help` | Show help and exit |
-| `--version` | Show version and exit (same as `oapw version`) |
+| `--version` | Show version and exit (same as `qa-team version`) |
 
 ---
 
-## `oapw doctor`
+## `qa-team doctor`
 
 Verify that all runtime dependencies are installed and reachable.
 
 ```bash
-oapw doctor
+qa-team doctor
 ```
 
 **Checks performed:**
@@ -42,7 +42,7 @@ oapw doctor
 **Example output:**
 
 ```
-╭──────────────────────── oapw doctor ────────────────────────╮
+╭──────────────────────── qa-team doctor ────────────────────────╮
 │ Check                    Status  Detail                      │
 │ Python ≥ 3.11              ✓    3.12.4                      │
 │ Ollama server              ✓    http://localhost:11434       │
@@ -52,31 +52,31 @@ oapw doctor
 │ RAM ≥ 8 GB                 ✓    16 GB detected              │
 │ Cache dir writable         ✓    .oapw/cache                 │
 ╰─────────────────────────────────────────────────────────────╯
-✓ All checks passed — oapw v0.1.0 ready!
+✓ All checks passed — QA Agent Team v0.1.0 ready!
 ```
 
 ---
 
-## `oapw version`
+## `qa-team version`
 
 Print the framework version.
 
 ```bash
-oapw version
+qa-team version
 ```
 
 ```
-oapw 0.1.0
+QA Agent Team 0.1.0
 ```
 
 ---
 
-## `oapw init`
+## `qa-team init`
 
-Scaffold a new oapw test project in the current directory.
+Scaffold a new test project in the current directory.
 
 ```bash
-oapw init [OPTIONS]
+qa-team init [OPTIONS]
 ```
 
 | Option | Short | Default | Description |
@@ -96,7 +96,7 @@ oapw init [OPTIONS]
 
 ```bash
 mkdir my-qa-project && cd my-qa-project
-oapw init
+qa-team init
 ```
 
 ```
@@ -109,7 +109,7 @@ Done! Next steps:
   2. poetry run pytest tests/ -v
 ```
 
-After running `oapw init`, copy `.env.example` to `.env` and set:
+After running `qa-team init`, copy `.env.example` to `.env` and set:
 
 ```env
 OAPW_APP_BASE_URL=http://localhost:3000
@@ -122,20 +122,20 @@ Then run:
 poetry run pytest tests/ -v
 ```
 
-> If a file already exists, `oapw init` skips it unless `--force` is passed. This makes it safe to re-run after upgrading oapw.
+> If a file already exists, `qa-team init` skips it unless `--force` is passed. This makes it safe to re-run after upgrading oapw.
 
 ---
 
-## `oapw cache`
+## `qa-team cache`
 
 Cache management commands.
 
-### `oapw cache stats`
+### `qa-team cache stats`
 
 Show L1 memory and L2 disk cache statistics.
 
 ```bash
-oapw cache stats
+qa-team cache stats
 ```
 
 ```
@@ -146,24 +146,24 @@ oapw cache stats
 ╰──────────────────────────────────────────────────╯
 ```
 
-### `oapw cache prune`
+### `qa-team cache prune`
 
 Remove expired entries from the L2 SQLite cache. Runs fast — O(n) scan, deletes in bulk.
 
 ```bash
-oapw cache prune
+qa-team cache prune
 ```
 
 ```
 Pruned 43 expired entries.
 ```
 
-### `oapw cache clear`
+### `qa-team cache clear`
 
 Wipe **all** cached data (L1 + L2). Prompts for confirmation.
 
 ```bash
-oapw cache clear
+qa-team cache clear
 ```
 
 ```
@@ -172,22 +172,22 @@ This will delete all cached LLM responses, locators, and plans. Continue? [y/N]:
 
 ```bash
 # Skip confirmation
-oapw cache clear --yes
-oapw cache clear -y
+qa-team cache clear --yes
+qa-team cache clear -y
 ```
 
 ---
 
-## `oapw kb`
+## `qa-team kb`
 
 Knowledge base commands (Jira + Confluence + code repos).
 
-### `oapw kb sync`
+### `qa-team kb sync`
 
 Sync Jira tickets, Confluence pages, and/or code repositories into the knowledge base.
 
 ```bash
-oapw kb sync [OPTIONS]
+qa-team kb sync [OPTIONS]
 ```
 
 **At least one source flag is required.**
@@ -197,35 +197,43 @@ oapw kb sync [OPTIONS]
 | `--jira` | str | — | JQL query for Jira tickets |
 | `--confluence` | str | — | CQL query for Confluence pages |
 | `--repo` | str (repeatable) | — | Git repository clone URL |
+| `--all-repos` | flag | off | Sync all repos defined as BITBUCKET_REPO_1..N in .env (reads BITBUCKET_BRANCH too) |
 | `--component` | str | — | Jira component name for Confluence relevance weighting |
-| `--branch` | str | `main` | Git branch to sync for `--repo` |
+| `--branch` | str | BITBUCKET_BRANCH env var, else `main` | Git branch to sync for `--repo` |
 | `--username` | str | — | Bitbucket username (credential loaded from OS keyring) |
-| `--max` | int | `50` | Maximum items per Jira/Confluence query |
+| `--max` | int | `0` | Maximum items per Jira/Confluence query (0 = no limit, fetch all) |
 
 **Examples:**
 
 ```bash
 # Sync Jira user stories
-oapw kb sync --jira "project = AUTH AND issuetype = Story"
+qa-team kb sync --jira "project = AUTH AND issuetype = Story"
 
 # Sync Confluence docs
-oapw kb sync --confluence "label = qa AND space = BACKEND"
+qa-team kb sync --confluence "label = qa AND space = BACKEND"
 
 # Sync both with component weighting
-oapw kb sync \
+qa-team kb sync \
   --jira "project = AUTH" \
   --confluence "space = BACKEND" \
   --component "Authentication"
 
 # Sync code repos
-oapw kb sync \
+qa-team kb sync \
   --repo https://bitbucket.org/workspace/backend-api \
   --repo https://bitbucket.org/workspace/frontend-app \
   --branch develop \
   --username your-bitbucket-username
 
+# Sync all repos defined in .env (reads BITBUCKET_REPO_1..N and BITBUCKET_BRANCH automatically)
+qa-team kb sync --all-repos
+
+# Daily sync: all repos + fresh Jira tickets
+qa-team kb sync --all-repos
+qa-team kb sync --jira "project in (FN, CH) ORDER BY updated DESC"
+
 # Sync everything at once
-oapw kb sync \
+qa-team kb sync \
   --jira "project = AUTH AND sprint in openSprints()" \
   --confluence "label = qa AND space = ENG" \
   --repo https://bitbucket.org/workspace/backend \
@@ -247,38 +255,59 @@ Syncing 2 code repo(s):
   ✓ frontend-app: 128 files, 642 chunks, sha 9b4e1f20
 ```
 
-### `oapw kb stats`
+### `qa-team kb stats`
 
 Show the total number of documents indexed in the knowledge base.
 
 ```bash
-oapw kb stats
+qa-team kb stats
 ```
 
 ```
-Knowledge base: 2531 documents indexed
+   📋  Jira Knowledge Base
+╭─────────┬──────────────────╮
+│ Project │ Chunks (tickets) │
+├─────────┼──────────────────┤
+│ CH      │            3,509 │
+│ FN      │            3,918 │
+├─────────┼──────────────────┤
+│         │            7,427 │
+╰─────────┴──────────────────╯
+
+            💻  Code Repository Knowledge Base
+╭───────────────────────────────┬───────────────┬────────╮
+│ Repository                    │ Files indexed │ Chunks │
+├───────────────────────────────┼───────────────┼────────┤
+│ fca-operations-api            │         3,762 │ 19,137 │
+│ example-backend       │           457 │  1,395 │
+│ ...                           │           ... │    ... │
+├───────────────────────────────┼───────────────┼────────┤
+│                               │         8,268 │ 30,723 │
+╰───────────────────────────────┴───────────────┴────────╯
+
+Total: 38,150 documents  (7,427 Jira  +  30,723 code chunks)
 ```
 
-### `oapw kb clear`
+### `qa-team kb clear`
 
 Remove **all** documents from the knowledge base (ChromaDB). Prompts for confirmation.
 
 ```bash
-oapw kb clear
+qa-team kb clear
 ```
 
 ```bash
 # Skip confirmation
-oapw kb clear --yes
-oapw kb clear -y
+qa-team kb clear --yes
+qa-team kb clear -y
 ```
 
-### `oapw kb coverage`
+### `qa-team kb coverage`
 
 Show which Jira tickets have traced automated tests.
 
 ```bash
-oapw kb coverage
+qa-team kb coverage
 ```
 
 ```
@@ -292,16 +321,16 @@ oapw kb coverage
 
 ---
 
-## `oapw auth`
+## `qa-team auth`
 
 Credential management. Stores credentials in the OS keyring (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows).
 
-### `oapw auth atlassian`
+### `qa-team auth atlassian`
 
 Store your Atlassian API token for Jira and Confluence access.
 
 ```bash
-oapw auth atlassian --email EMAIL [--token TOKEN]
+qa-team auth atlassian --email EMAIL [--token TOKEN]
 ```
 
 | Option | Short | Required | Description |
@@ -312,7 +341,7 @@ oapw auth atlassian --email EMAIL [--token TOKEN]
 **Example:**
 
 ```bash
-oapw auth atlassian --email you@company.com
+qa-team auth atlassian --email you@company.com
 # Atlassian API token: [hidden input]
 # ✓ Token saved for you@company.com. Set OAPW_ATLASSIAN_EMAIL=you@company.com in your env.
 ```
@@ -328,12 +357,12 @@ OAPW_ATLASSIAN_EMAIL=you@company.com
 OAPW_ATLASSIAN_URL=https://your-company.atlassian.net
 ```
 
-### `oapw auth bitbucket`
+### `qa-team auth bitbucket`
 
 Store your Bitbucket App Password for code repository access.
 
 ```bash
-oapw auth bitbucket --username USERNAME [--password PASSWORD]
+qa-team auth bitbucket --username USERNAME [--password PASSWORD]
 ```
 
 | Option | Short | Required | Description |
@@ -344,9 +373,9 @@ oapw auth bitbucket --username USERNAME [--password PASSWORD]
 **Example:**
 
 ```bash
-oapw auth bitbucket --username your-bb-username
+qa-team auth bitbucket --username your-bb-username
 # Bitbucket App Password: [hidden input]
-# ✓ Credential saved for your-bb-username. Use --username your-bb-username with oapw kb sync --repo.
+# ✓ Credential saved for your-bb-username. Use --username your-bb-username with qa-team kb sync --repo.
 ```
 
 **Getting a Bitbucket App Password:**
@@ -357,16 +386,16 @@ oapw auth bitbucket --username your-bb-username
 
 ---
 
-## `oapw generate`
+## `qa-team generate`
 
 Test generation commands. Produce pytest files from Jira tickets, user stories, or live sites.
 
-### `oapw generate from-jira`
+### `qa-team generate from-jira`
 
 Fetch a Jira ticket, retrieve KB context, generate a pytest file, and record a traceability link.
 
 ```bash
-oapw generate from-jira TICKET [OPTIONS]
+qa-team generate from-jira TICKET [OPTIONS]
 ```
 
 | Option | Type | Default | Description |
@@ -380,7 +409,7 @@ oapw generate from-jira TICKET [OPTIONS]
 **Example:**
 
 ```bash
-oapw generate from-jira AUTH-42 --out tests/e2e/ --mutate 3
+qa-team generate from-jira AUTH-42 --out tests/e2e/ --mutate 3
 ```
 
 **Example output:**
@@ -402,12 +431,12 @@ Generating 3 edge-case mutation(s)...
 
 ---
 
-### `oapw generate from-story`
+### `qa-team generate from-story`
 
 Generate a pytest file from plain-text user story input.
 
 ```bash
-oapw generate from-story TEXT [OPTIONS]
+qa-team generate from-story TEXT [OPTIONS]
 ```
 
 | Option | Type | Default | Description |
@@ -420,7 +449,7 @@ oapw generate from-story TEXT [OPTIONS]
 **Example:**
 
 ```bash
-oapw generate from-story \
+qa-team generate from-story \
   "As a user I want to reset my password so that I can regain access to my account" \
   --out tests/e2e/ \
   --feature password_reset
@@ -436,12 +465,12 @@ Generating test from user story...
 
 ---
 
-### `oapw generate smoke`
+### `qa-team generate smoke`
 
 Crawl a live site and generate a smoke test for each discovered page.
 
 ```bash
-oapw generate smoke URL [OPTIONS]
+qa-team generate smoke URL [OPTIONS]
 ```
 
 | Option | Type | Default | Description |
@@ -454,7 +483,7 @@ oapw generate smoke URL [OPTIONS]
 **Example:**
 
 ```bash
-oapw generate smoke https://staging.your-app.com --out tests/smoke/ --max-pages 20
+qa-team generate smoke https://staging.your-app.com --out tests/smoke/ --max-pages 20
 ```
 
 **Example output:**
@@ -471,47 +500,55 @@ Crawling https://staging.your-app.com (max 20 pages)...
 
 ---
 
-## oapw run
+## qa-team run
 
 Run the AI agent to achieve a natural-language goal in a live browser.
 
-### `oapw run goal`
+### `qa-team run goal`
 
 ```
-oapw run goal GOAL --url URL [OPTIONS]
+qa-team run goal GOAL [OPTIONS]
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `GOAL` | required | Natural language goal to achieve |
-| `--url` / `-u` | required | Starting URL to navigate to |
+| `--url` / `-u` | `OAPW_APP_BASE_URL` or `--env` | Starting URL, or the name of one of the environment's services (e.g. `web`, `admin`) |
+| `--env` / `-e` | — | Target environment — sets base URL automatically: `dev` \| `qa` \| `rc` \| `stg` \| `prod` |
 | `--model` / `-m` | config | Ollama model override |
 | `--max-steps` | `50` | Hard cap on total steps |
 | `--max-retries` | `2` | Retries per failed step |
 | `--interactive` / `-i` | `false` | Enable human-in-loop console prompts |
 | `--headless/--no-headless` | headless | Run browser headlessly or visibly |
 
-**Example:**
+**Examples:**
 ```bash
-oapw run goal "Add the first product to cart and verify cart badge shows 1" \
-    --url http://localhost:3000/shop --no-headless
+# Point at an environment by name (no URL needed)
+qa-team run goal "Navigate to the worker list" --env qa
+qa-team run goal "Open the jobs dashboard" --env qa --url jobs
+qa-team run goal "Test security login" --env stg --url security
+
+# Still works with explicit URL
+qa-team run goal "Add the first product to cart" --url http://localhost:3000/shop --no-headless
 ```
 
 With `--interactive`, the agent pauses on failures and asks you: Continue / Abort / Retry / Override.
 
 ---
 
-## oapw qa
+## qa-team qa
 
 Run the autonomous QA Agent for a natural-language goal.
 
 ```
-oapw qa GOAL [OPTIONS]
+qa-team qa GOAL [OPTIONS]
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `GOAL` | required | Natural language QA goal |
+| `--env` / `-e` | — | Target environment: `dev` \| `qa` \| `rc` \| `stg` \| `prod` |
+| `--service` / `-s` | main web app | Service to test: the name of one of the environment's services (e.g. `admin`) |
 | `--model` / `-m` | config | Ollama model override |
 | `--top-k` | `20` | Max tests to select |
 | `--no-investigate` | `false` | Skip investigation step (faster) |
@@ -519,9 +556,11 @@ oapw qa GOAL [OPTIONS]
 
 **Examples:**
 ```bash
-oapw qa "regression of the login flow on QA"
-oapw qa "smoke test checkout on staging" --top-k 5
-oapw qa "run AUTH-42 acceptance tests" --no-investigate
+qa-team qa "regression of the login flow" --env qa
+qa-team qa "smoke test the reports page" --env qa --service reports
+qa-team qa "test worker onboarding" --env qa --service onboarding
+qa-team qa "smoke test checkout on staging" --env stg --top-k 5
+qa-team qa "run ABC-42 acceptance tests" --env qa --no-investigate
 ```
 
 The agent: parses the goal → selects tests → executes them → judges failures with LLM+Confluence context → optionally investigates real bugs and drafts JIRA tickets → prints a Rich-formatted report.
@@ -534,20 +573,20 @@ Enable tab completion for your shell:
 
 ```bash
 # bash
-oapw --install-completion bash
+qa-team --install-completion bash
 
 # zsh
-oapw --install-completion zsh
+qa-team --install-completion zsh
 
 # fish
-oapw --install-completion fish
+qa-team --install-completion fish
 ```
 
 ---
 
-## Using oapw in CI
+## Using qa-team in CI
 
-oapw ships with a ready-made GitHub Actions workflow at `.github/workflows/oapw.yml` (added by `oapw init`). It runs unit + eval tests on every push, and optionally runs integration tests when `OAPW_RUN_INTEGRATION=true` is set as a repository variable.
+oapw ships with a ready-made GitHub Actions workflow at `.github/workflows/oapw.yml` (added by `qa-team init`). It runs unit + eval tests on every push, and optionally runs integration tests when `OAPW_RUN_INTEGRATION=true` is set as a repository variable.
 
 ```yaml
 # .github/workflows/test.yml (custom example)
@@ -557,13 +596,13 @@ oapw ships with a ready-made GitHub Actions workflow at `.github/workflows/oapw.
     OAPW_ATLASSIAN_URL: ${{ secrets.ATLASSIAN_URL }}
   run: |
     echo "${{ secrets.ATLASSIAN_TOKEN }}" | \
-      poetry run oapw auth atlassian --email $OAPW_ATLASSIAN_EMAIL --token -
-    poetry run oapw kb sync --jira "project = AUTH AND sprint in openSprints()"
+      poetry run qa-team auth atlassian --email $OAPW_ATLASSIAN_EMAIL --token -
+    poetry run qa-team kb sync --jira "project = AUTH AND sprint in openSprints()"
 
 - name: Run QA Agent smoke test
   env:
     OAPW_APP_BASE_URL: ${{ vars.OAPW_APP_BASE_URL }}
-  run: poetry run oapw qa "smoke test the home page" --top-k 5 --no-investigate
+  run: poetry run qa-team qa "smoke test the home page" --top-k 5 --no-investigate
 
 - name: Run tests
   run: poetry run pytest tests/

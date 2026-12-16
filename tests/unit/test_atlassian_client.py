@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import MagicMock, patch
 
+import pytest
 from oapw.enterprise.atlassian_client import (
     AtlassianClient,
-    _html_to_text,
     _adf_to_text,
     _extract_ac,
+    _html_to_text,
 )
 
 

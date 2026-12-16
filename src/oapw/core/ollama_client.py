@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Type, TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -54,18 +54,29 @@ class OllamaClient:
         system: str | None = None,
         temperature: float = 0.1,
         json_mode: bool = False,
+        keep_alive: str | None = None,
+        num_ctx: int | None = None,
+        images: list[str] | None = None,
     ) -> str:
+        """``images``: base64-encoded images, for vision models."""
         cfg = get_config()
+        options: dict[str, Any] = {"temperature": temperature}
+        if num_ctx:
+            options["num_ctx"] = num_ctx
         payload: dict[str, Any] = {
             "model": model or cfg.ollama_default_model,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": temperature},
+            "options": options,
         }
         if system:
             payload["system"] = system
         if json_mode:
             payload["format"] = "json"
+        if keep_alive is not None:
+            payload["keep_alive"] = keep_alive
+        if images:
+            payload["images"] = images
 
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             r = await client.post(f"{self._base_url}/api/generate", json=payload)
@@ -76,10 +87,12 @@ class OllamaClient:
     async def generate_structured(
         self,
         prompt: str,
-        schema: Type[T],
+        schema: type[T],
         model: str | None = None,
         system: str | None = None,
         temperature: float = 0.1,
+        keep_alive: str | None = None,
+        num_ctx: int | None = None,
     ) -> T:
         raw = await self.generate(
             prompt=prompt,
@@ -87,6 +100,8 @@ class OllamaClient:
             system=system,
             temperature=temperature,
             json_mode=True,
+            keep_alive=keep_alive,
+            num_ctx=num_ctx,
         )
         try:
             data = json.loads(raw)
@@ -101,6 +116,7 @@ class OllamaClient:
         payload = {
             "model": model or cfg.ollama_embed_model,
             "prompt": text,
+            "options": {"num_ctx": 8192},  # use full context window to avoid 500s on large chunks
         }
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             r = await client.post(f"{self._base_url}/api/embeddings", json=payload)

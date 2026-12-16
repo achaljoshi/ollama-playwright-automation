@@ -77,7 +77,7 @@ class SmartExecutor:
             report_path = Path(tmp.name)
 
         try:
-            proc = subprocess.run(
+            subprocess.run(
                 [
                     "python", "-m", "pytest",
                     candidate.file_path,

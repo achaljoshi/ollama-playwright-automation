@@ -1,0 +1,652 @@
+/* QA Agent Team — single-page app. No framework, no build step.
+   Everything from tickets, the KB or the application under test is inserted as TEXT (h() never sets
+   innerHTML), so hostile content cannot run script in this page. */
+"use strict";
+
+const S = { state: null, refresh: null, selItem: null, showBrowser: false, jobWatch: null };
+const TESTING = ["functional", "api", "exploratory", "accessibility", "performance", "visual", "security", "cross_browser", "access",
+  "data_access", "contract", "responsive", "email_check", "localization", "load"];
+const TYPE_CHOICES = [
+  ["functional", "UI flows", "Test cases designed from the story and the KB, run in the browser"],
+  ["api", "API", "Contract tests: status codes, fields, auth, latency"],
+  ["exploratory", "Exploratory", "A charter session hunting for errors, broken and slow pages"],
+  ["regression", "Regression", "Re-run the regression suite"],
+  ["accessibility", "Accessibility", "axe-core audit of the key pages"],
+  ["performance", "Performance", "Web vitals against budgets and the approved baseline"],
+  ["visual", "Visual", "Screenshot diff against approved baselines"],
+  ["security", "Security (passive)", "Headers, cookies, CORS, error leakage, anonymous access"],
+  ["cross_browser", "Firefox + WebKit", "Re-run the UI cases on other browser engines"],
+  ["access", "Roles & access", "Each role signs in and reaches only what it should"],
+  ["data_access", "Cross-user data", "Replays each user's API reads as every other user (IDOR)"],
+  ["contract", "API contract", "Status codes and response schemas against the OpenAPI spec"],
+  ["responsive", "Phone & tablet", "Key pages on iPhone, Pixel and iPad: layout, tap targets, text"],
+  ["localization", "Languages", "Each locale: untranslated text, raw keys, cut-off labels"],
+  ["load", "Light load", "A few simultaneous users (only where allowed): errors and p95"],
+  ["coverage", "Coverage analysis", "What exists vs what was tested; ranked gaps"],
+  ["automation", "Automate (TypeScript)", "Write Playwright tests for the cases that pass"],
+  ["smoke", "Health check only", "Only check the environment is up"],
+];
+const MODE_HELP = {
+  full: "Agents that may write can create and change data (own test data only).",
+  allowlist: "Writes only to the paths you list (login is always allowed).",
+  read_mostly: "Reads and login only.",
+  denied: "Production: never tested, every request to its hosts is blocked.",
+};
+
+// ── DOM + API helpers ────────────────────────────────────────────────────────
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else if (k in el && k !== "list") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $ = (sel) => document.querySelector(sel);
+function fill(el, ...kids) {
+  el.replaceChildren();
+  for (const k of kids.flat(Infinity)) if (k !== null && k !== undefined && k !== false) el.append(k instanceof Node ? k : String(k));
+  return el;
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: { "X-OAPW-Token": window.OAPW_TOKEN } };
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  const r = await fetch(path, opts);
+  const isJson = (r.headers.get("content-type") || "").includes("json");
+  const data = isJson ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.detail) || r.statusText);
+  return data;
+}
+
+function toast(msg, err) {
+  const t = h("div", { class: "toast" + (err ? " err" : ""), text: msg });
+  $("#toast").append(t);
+  setTimeout(() => t.remove(), err ? 7000 : 3500);
+}
+async function act(fn, ok) {
+  try { const r = await fn(); if (ok) toast(ok); return r; } catch (e) { toast(e.message, true); throw e; }
+}
+
+/** Toggle buttons (keyboard and screen-reader friendly) that add/remove values in a Set. */
+function pickChips(choices, set) {
+  return choices.map(([value, label]) => {
+    const b = h("button", { type: "button", class: "chip pick", text: label, "aria-pressed": "false" });
+    b.addEventListener("click", () => {
+      const on = !set.has(value);
+      on ? set.add(value) : set.delete(value);
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    return b;
+  });
+}
+
+const verdict = (v, label) => h("span", { class: "v " + (v || "none"), text: label || v || "—" });
+const field = (label, input) => h("label", { class: "field" }, h("span", { text: label }), input);
+const panel = (...kids) => h("div", { class: "panel" }, ...kids);
+const time = (iso) => (iso ? iso.replace("T", " ").slice(0, 16) : "");
+
+function lightbox(src) { const lb = $("#lightbox"); lb.querySelector("img").src = src; lb.hidden = false; }
+$("#lightbox").addEventListener("click", () => { $("#lightbox").hidden = true; });
+
+// ── Shell: state, project picker, health ─────────────────────────────────────
+async function loadState() {
+  try { S.state = await api("GET", "/api/state"); } catch (e) { return; }
+  const st = S.state;
+  const pick = $("#project-pick");
+  fill(pick, 
+    ...(st.project ? [] : [h("option", { value: "", text: "— no project —" })]),
+    ...st.projects.map((p) => h("option", { value: p.slug, text: p.name, selected: st.project && p.slug === st.project.slug })),
+  );
+  const badge = $("#cards-badge");
+  badge.hidden = !st.open_cards; badge.textContent = st.open_cards || "";
+  const o = st.ollama || {};
+  const dot = (ok, warn) => h("span", { class: "dot " + (ok ? "ok" : warn ? "warn" : "") });
+  fill($("#health"), 
+    o.up ? h("div", {}, dot(true), "Ollama running") : h("a", { href: "#/system", style: "color:inherit" }, dot(false), "Ollama not running: start it"),
+    o.up ? h("div", {}, dot(o.default_ok), o.default_model) : null,
+    o.up ? h("div", {}, dot(o.judge_ok, true), o.judge_model, o.judge_ok ? "" : " (fallback)") : null,
+    o.up ? h("div", {}, dot(o.embed_ok), o.embed_model) : null,
+    st.jobs.length ? h("div", {}, dot(true, true), `${st.jobs.length} job(s) running`) : null,
+  );
+  const banner = $("#stop-banner");
+  if (st.stop) {
+    banner.hidden = false;
+    fill(banner, h("span", { text: "STOP is set: " + st.stop + " — nothing runs and every write is refused." }),
+      h("button", { class: "small", text: "Resume", onclick: () => act(() => api("POST", "/api/resume"), "Resumed").then(loadState) }));
+  } else banner.hidden = true;
+}
+$("#project-pick").addEventListener("change", (e) => {
+  if (!e.target.value) return;
+  act(() => api("POST", `/api/projects/${e.target.value}/activate`), "Project switched").then(() => { loadState(); route(); });
+});
+
+// ── Router ───────────────────────────────────────────────────────────────────
+const VIEWS = { "": home, runs, approvals, setup, activity, projects };   // pages2.js adds the rest
+const DETAIL = { runs: (view, arg) => runDetail(view, arg) };
+async function route() {
+  const [name, ...rest] = location.hash.replace(/^#\/?/, "").split("/");
+  const arg = decodeURIComponent(rest.join("/"));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === (name || "home")));
+  S.refresh = null;
+  clearInterval(S.jobWatch);
+  if (!S.state) await loadState();
+  if (!S.state.project && !["projects", "system"].includes(name)) { location.hash = "#/projects"; return; }
+  // A fresh container per navigation: a slow render from the previous page lands in a detached node.
+  const view = h("div");
+  fill($("#view"), view);
+  try {
+    await (arg && DETAIL[name] ? DETAIL[name](view, arg) : (VIEWS[name] || home)(view));
+  } catch (e) { fill(view, h("div", { class: "panel" }, h("p", { text: e.message }))); }
+}
+window.addEventListener("hashchange", route);
+
+setInterval(async () => {
+  await loadState();
+  const busy = document.activeElement && document.activeElement.closest && document.activeElement.closest("#view") &&
+    ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
+  if (S.refresh && !busy && !document.hidden) S.refresh().catch(() => {});
+}, 4000);
+
+// ── Dashboard ────────────────────────────────────────────────────────────────
+function newRunForm(onDone) {
+  const st = S.state;
+  const title = h("input", { placeholder: "What to test: a Jira key like ABC-123, or plain text", style: "flex:3" });
+  const env = h("select", {}, ...(st.envs || []).map((e) => h("option", { value: e, text: e })));
+  const types = new Set();
+  const chips = pickChips(TYPE_CHOICES, types);
+  const show = h("input", { type: "checkbox", checked: S.showBrowser, onchange: (e) => { S.showBrowser = e.target.checked; } });
+  const data = new Set();
+  let dataPicked = false;
+  const dataBox = h("span", { class: "row" });
+  api("GET", "/api/testdata").then((t) => {
+    if (!t.recipes.length) return;
+    fill(dataBox, h("span", { class: "muted", text: "Test data:" }),
+      ...pickChips(t.recipes.map((r) => [r.name, r.name + (r.auto ? " (auto)" : "")]), data).map((b) => { b.addEventListener("click", () => { dataPicked = true; }); return b; }),
+      h("span", { class: "muted", text: "(none picked = the recipes marked auto)" }));
+  }).catch(() => {});
+  const go = h("button", { class: "primary", text: "Run tests", onclick: async () => {
+    go.disabled = true;
+    try {
+      const r = await act(() => api("POST", "/api/tasks", { title: title.value, env: env.value, types: [...types],
+        options: dataPicked ? { data: [...data] } : {}, run: true, show_browser: S.showBrowser }), "Test run started");
+      onDone ? onDone(r.task) : (location.hash = `#/runs/${r.task.id}`);
+    } finally { go.disabled = false; }
+  } });
+  title.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+  if (!(st.envs || []).length) {
+    return h("div", { class: "banner note" }, "No test environment yet. ", h("a", { href: "#/setup", text: "Add one in Setup" }), ".");
+  }
+  return h("div", {},
+    h("div", { class: "row" }, title, field("Environment", env), go),
+    h("div", { class: "row", style: "margin-top:10px" }, h("span", { class: "muted", text: "Limit to:" }), chips,
+      h("span", { class: "muted", text: "(none = the orchestrator decides)" }),
+      h("label", { class: "row", style: "margin-left:auto" }, show, "Show the browser while testing")),
+    h("div", { class: "row", style: "margin-top:8px" }, dataBox));
+}
+
+function dispatcherControls() {
+  const st = S.state;
+  return h("div", { class: "row" },
+    h("button", { text: "Run pending work now", onclick: () => act(() => api("POST", "/api/dispatcher/run", { show_browser: S.showBrowser }), "Dispatcher started") }),
+    st.auto_dispatch
+      ? h("button", { text: "Stop auto-run", onclick: () => act(() => api("POST", "/api/dispatcher/auto", { on: false }), "Auto-run stopping").then(loadState) })
+      : h("button", { text: "Start auto-run", onclick: () => act(() => api("POST", "/api/dispatcher/auto", { on: true, show_browser: S.showBrowser }), "Auto-run on").then(loadState) }),
+    st.stop
+      ? h("button", { text: "Resume", onclick: () => act(() => api("POST", "/api/resume"), "Resumed").then(loadState) })
+      : h("button", { class: "danger", text: "STOP everything", onclick: () => {
+          const reason = prompt("Why stop? Nothing new runs and every write is refused until you resume.");
+          if (reason !== null) act(() => api("POST", "/api/stop", { reason: reason || "stopped" }), "Stopped").then(loadState);
+        } }),
+  );
+}
+
+async function home(view) {
+  const st = S.state;
+  const [kb, tasks, project, ins] = await Promise.all([
+    api("GET", "/api/kb/stats").catch(() => ({ total: 0 })), api("GET", "/api/tasks"), api("GET", "/api/project"),
+    api("GET", "/api/insights").catch(() => ({ readiness: [] }))]);
+  const o = st.ollama || {};
+  const envsOk = (st.envs || []).length > 0;
+  const personasOk = project.personas.length > 0 && project.personas.every((p) => p.has_secret);
+  const checklist = [
+    [envsOk, "Add your test environments and their URLs", "#/setup"],
+    [project.connectors.length > 0, "Connect your knowledge sources (Jira, Confluence, repos, SharePoint, documents)", "#/connections"],
+    [kb.total > 0, "Build the knowledge base: sync your sources", "#/connections"],
+    [o.up && o.default_ok && o.embed_ok, `Start Ollama and download ${o.default_model || "the default model"} and ${o.embed_model || "the embedding model"} (System page)`, "#/system"],
+    [personasOk, "Add your roles and a test user per role (Users & roles), then verify they can sign in", "#/users"],
+    [tasks.length > 0, "Run your first test: pick a story on the Stories page, or type one below", "#/stories"],
+  ];
+  const readiness = (ins.readiness || []).length ? panel(h("div", { class: "row spread" }, h("h2", { text: "Release readiness (last 7 days)" }), h("a", { href: "#/insights", text: "Insights →" })),
+    h("div", { class: "grid g4" }, ...ins.readiness.map((r) => h("div", { class: "stage" },
+      h("div", { class: "row spread" }, h("b", { text: r.env }), verdict(r.call === "ready" ? "passed" : r.call === "at risk" ? "unverified" : "failed", r.call)),
+      h("div", { class: "muted", text: `${r.passed}/${r.cases} passing · ${r.failed} failing · ${r.unclear} unclear` }),
+      r.open_bug_drafts ? h("div", { class: "muted", text: `${r.open_bug_drafts} bug draft(s) waiting` }) : null)))) : null;
+  const recentBox = h("div", {});
+  const showRecent = (list) => fill(recentBox, list.length
+    ? h("table", {}, h("tr", {}, ...["Run", "What", "Env", "Status", "Results", "Created"].map((t) => h("th", { text: t }))), ...list.slice(0, 8).map(taskRow))
+    : h("div", { class: "empty", text: "No runs yet." }));
+  showRecent(tasks);
+  fill(view,
+    h("h1", { text: st.project.name }), h("p", { class: "sub", text: "Tell the team what to test; it plans, tests, reviews and asks you when it needs a decision." }),
+    checklist.some(([ok]) => !ok) ? panel(h("h2", { text: "Getting started" }),
+      h("ol", { class: "steps" }, ...checklist.map(([ok, text, href]) =>
+        h("li", { class: ok ? "done" : "" }, href && !ok ? h("a", { href, text }) : text)))) : null,
+    panel(h("h2", { text: "New test run" }), newRunForm()),
+    readiness,
+    h("div", { class: "grid g4" },
+      panel(h("div", { class: "stat-label", text: "Knowledge base" }), h("div", { class: "stat", text: (kb.total || 0).toLocaleString() }), h("div", { class: "muted", text: "documents" })),
+      panel(h("div", { class: "stat-label", text: "Test runs" }), h("div", { class: "stat", text: tasks.length }), h("div", { class: "muted", text: `${tasks.filter((t) => t.status === "open").length} in progress` })),
+      panel(h("div", { class: "stat-label", text: "Waiting for you" }), h("div", { class: "stat", text: st.open_cards || 0 }), h("a", { href: "#/approvals", text: "Approvals →" })),
+      panel(h("div", { class: "stat-label", text: "Environments" }), h("div", { class: "stat", text: (st.envs || []).length }), h("div", { class: "muted", text: (st.envs || []).join(", ") || "none" }))),
+    panel(h("div", { class: "row spread" }, h("h2", { text: "Dispatcher" }), st.auto_dispatch ? verdict("running", "auto-run on") : null),
+      h("p", { class: "muted", text: "Runs queued work one item at a time (one model loaded at a time on this machine)." }), dispatcherControls()),
+    panel(h("div", { class: "row spread" }, h("h2", { text: "Recent runs" }), h("a", { href: "#/runs", text: "All runs →" })), recentBox),
+  );
+  // Only the live list refreshes: the form keeps what you typed and picked.
+  S.refresh = async () => showRecent(await api("GET", "/api/tasks"));
+}
+
+function taskRow(t) {
+  return h("tr", { class: "click", onclick: () => { location.hash = `#/runs/${t.id}`; } },
+    h("td", { class: "mono", text: t.id }), h("td", { text: t.title }), h("td", { text: t.env }),
+    h("td", {}, verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status)),
+    h("td", {}, t.passed ? verdict("passed", `${t.passed} ✓`) : null, " ", t.failed ? verdict("failed", `${t.failed} ✗`) : null, " ",
+      t.unverified ? verdict("unverified", `${t.unverified} ?`) : null, t.running ? h("span", { class: "muted", text: ` ${t.running} in progress` }) : null),
+    h("td", { class: "muted", text: time(t.created_at) }));
+}
+
+// ── Runs ─────────────────────────────────────────────────────────────────────
+async function runs(view) {
+  const listBox = h("div", {});
+  const show = (tasks) => fill(listBox, tasks.length
+    ? h("table", {}, h("tr", {}, ...["Run", "What", "Env", "Status", "Results", "Created"].map((t) => h("th", { text: t }))), ...tasks.map(taskRow))
+    : h("div", { class: "empty", text: "No runs yet." }));
+  show(await api("GET", "/api/tasks"));
+  fill(view, h("h1", { text: "Test runs" }), h("p", { class: "sub", text: "Every run, newest first." }),
+    panel(h("h2", { text: "New test run" }), newRunForm()), panel(listBox));
+  S.refresh = async () => show(await api("GET", "/api/tasks"));
+}
+
+const LANES = [["Plan", ["orchestrator", "test_designer", "story_reviewer"]], ["Environment gate", ["smoke", "test_data"]],
+  ["Tests", ["functional", "api", "exploratory", "cross_browser", "contract", "email_check", "bug_retester"]],
+  ["Quality", ["accessibility", "performance", "visual", "security", "access", "data_access", "responsive", "localization", "load"]],
+  ["Review", ["reviewer", "server_logs"]],
+  ["Follow-up", ["curator", "bug_reporter", "auditor", "automation", "coverage", "tms_sync"]]];
+
+async function runDetail(view, id) {
+  const s = await api("GET", `/api/tasks/${id}`);
+  const t = s.task;
+  const items = s.items;
+  if (!S.selItem || !items.find((i) => i.id === S.selItem)) {
+    const firstTest = items.find((i) => TESTING.includes(i.agent)) || items[0];
+    S.selItem = firstTest ? firstTest.id : null;
+  }
+  const c = s.counts;
+  const openCards = s.cards.filter((x) => x.status === "open");
+  fill(view, 
+    h("div", { class: "row spread" },
+      h("div", {}, h("h1", { text: `${t.id} · ${t.title}` }),
+        h("p", { class: "sub" }, `Environment ${t.env} · created ${time(t.created_at)} · `, verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status))),
+      h("div", { class: "row" },
+        h("a", { href: `/api/tasks/${t.id}/report.html` }, h("button", { text: "Download report" })),
+        h("a", { href: `/api/tasks/${t.id}/junit.xml` }, h("button", { text: "JUnit XML" })),
+        h("button", { text: "Run pending work", onclick: () => act(() => api("POST", "/api/dispatcher/run", { show_browser: S.showBrowser }), "Dispatcher started") }))),
+    h("div", { class: "grid g4" },
+      panel(h("div", { class: "stat-label", text: "Passed" }), h("div", { class: "stat", style: "color:var(--pass)", text: c.passed })),
+      panel(h("div", { class: "stat-label", text: "Failed" }), h("div", { class: "stat", style: "color:var(--fail)", text: c.failed })),
+      panel(h("div", { class: "stat-label", text: "Unverified" }), h("div", { class: "stat", style: "color:var(--warn)", text: c.unverified })),
+      panel(h("div", { class: "stat-label", text: "In progress / blocked" }), h("div", { class: "stat", text: `${c.open} / ${c.blocked}` }))),
+    openCards.length ? panel(h("h2", { text: "Waiting for your answer" }), ...openCards.map((card) => cardView(card, () => runDetail(view, id)))) : null,
+    t.plan && t.plan.focus ? panel(h("h3", { text: "Plan" }), h("p", { text: t.plan.focus }),
+      h("div", { class: "row" }, ...(t.plan.types || []).map((x) => h("span", { class: "chip", text: x })),
+        ...(t.plan.kb_sources || []).slice(0, 6).map((x) => h("span", { class: "chip kb", text: "KB: " + x })))) : null,
+    panel(h("h2", { text: "Pipeline" }),
+      h("div", { class: "pipeline" }, ...LANES.map(([label, agents]) => h("div", { class: "stage" }, h("h4", { text: label }),
+        ...items.filter((i) => agents.includes(i.agent)).map((i) => h("div", { class: "item" + (i.id === S.selItem ? " sel" : ""),
+          onclick: () => { S.selItem = i.id; runDetail(view, id); } },
+          h("div", { class: "row spread" }, h("b", { text: i.id }), verdict(i.verdict || i.stage, i.verdict || i.stage)),
+          h("div", { text: i.title }))))))),
+    itemDetail(items.find((i) => i.id === S.selItem), items),
+    panel(h("details", {}, h("summary", { text: `History (${s.events.length} events)` }),
+      h("table", {}, ...s.events.map((e) => h("tr", {}, h("td", { class: "mono muted", text: time(e.ts) }), h("td", { class: "mono", text: e.item_id }),
+        h("td", { text: e.actor }), h("td", { text: e.kind }), h("td", { class: "muted", text: e.detail }))))))
+  );
+  S.refresh = async () => { if (location.hash === `#/runs/${id}` && ["open", "needs_answer"].includes(t.status)) await runDetail(view, id); };
+}
+
+function itemDetail(it, items) {
+  if (!it) return null;
+  const review = it.review ? items.find((x) => x.id === it.review) : null;
+  const caseInfo = it.case ? h("div", {},
+    it.case.preconditions ? h("p", {}, h("b", { text: "Preconditions: " }), it.case.preconditions) : null,
+    it.case.steps && it.case.steps.length ? h("ol", {}, ...it.case.steps.map((x) => h("li", { text: x }))) : null,
+    it.case.api ? h("p", { class: "mono", text: `${it.case.api.method} ${it.case.api.path} → expect ${it.case.api.expected_status.join(", ")}` }) : null,
+    it.case.role ? h("span", { class: "chip", text: "as " + it.case.role }) : null) : null;
+  const finished = ["done", "failed", "blocked"].includes(it.stage);
+  const actions = h("div", { class: "row" },
+    it.suite_id ? h("span", { class: "chip", text: `suite ${it.suite_id}` }) : null,
+    finished && it.case && ["functional", "api"].includes(it.agent) && !it.suite_id && !it.rerun_of
+      ? h("button", { class: "small", text: "Add to regression suite", onclick: () =>
+          act(() => api("POST", "/api/suite", { item_id: it.id }), "Added to the regression suite") }) : null,
+    finished && TESTING.includes(it.agent) ? h("button", { class: "small", text: "Run again", onclick: () =>
+      act(() => api("POST", `/api/item/${it.id}/requeue`), "Queued again") }) : null);
+  const rec = it.recordings || {};
+  const media = h("div", {});
+  const causeBox = h("div", {});
+  const extras = h("div", { class: "row", style: "margin:6px 0" },
+    rec.video ? h("button", { class: "small", text: "▶ Watch video", onclick: () => fill(media,
+      h("video", { src: rec.video, controls: true, autoplay: true, style: "max-width:100%;border-radius:8px;border:1px solid var(--line)" })) }) : null,
+    rec.trace ? h("a", { href: `/trace/index.html?trace=${encodeURIComponent(location.origin + rec.trace)}`, target: "_blank", rel: "noopener" },
+      h("button", { class: "small", text: "Open the step-by-step trace ↗" })) : null,
+    it.verdict === "failed" && TESTING.includes(it.agent) ? h("button", { class: "small", text: "Likely cause", onclick: () => showCauses(it.id, causeBox) }) : null,
+    it.heal_card ? h("a", { href: "#/approvals", class: "chip", text: `self-healing proposal ${it.heal_card}` }) : null);
+  return panel(
+    h("div", { class: "row spread" }, h("h2", { text: `${it.id} · ${it.agent} · ${it.title}` }),
+      h("div", { class: "row" }, actions, verdict(it.verdict || it.stage, it.verdict || it.stage), it.attempts > 1 ? h("span", { class: "muted", text: `attempt ${it.attempts}` }) : null)),
+    h("p", { class: "muted", text: it.summary || it.reason }),
+    review ? h("p", { class: "muted" }, "Reviewed by ", h("b", { text: review.id }), ": ", review.summary || review.stage) : null,
+    extras, media, causeBox,
+    caseInfo,
+    ...it.criteria.map((c) => h("div", { class: "crit" },
+      h("div", {}, verdict(c.verdict), c.tester_verdict !== c.verdict ? h("div", { class: "muted", style: "font-size:12px", text: `tester said ${c.tester_verdict}` }) : null,
+        c.classification && c.classification !== "none" ? h("div", { class: "chip", style: "margin-top:4px", text: c.classification.replace("_", " ") }) : null,
+        h("div", { class: "muted", style: "font-size:11px;margin-top:4px", text: c.method === "deterministic" ? "checked by code" : "judged by model" })),
+      h("div", {}, h("b", { text: c.criterion }), h("div", { class: "muted", text: c.explanation }),
+        c.owner ? h("div", { class: "kb", text: `Set by you (was ${c.owner.was}): ${c.owner.note}` }) : null,
+        finished && TESTING.includes(it.agent) ? correctButton(it, c) : null,
+        c.kb_refs.length ? h("div", { class: "kb", text: "Expected per KB: " + c.kb_refs.slice(0, 4).join(" · ") }) : null,
+        h("div", { class: "thumbs" }, ...c.evidence.map((e) => e.kind === "image"
+          ? h("img", { src: e.url, alt: e.ref, onclick: () => lightbox(e.url) })
+          : h("a", { href: e.url, target: "_blank", rel: "noopener", class: "chip", text: e.ref })))))),
+    it.blocked_requests.length ? h("details", {}, h("summary", { text: `${it.blocked_requests.length} request(s) blocked by the environment policy` }),
+      h("ul", {}, ...it.blocked_requests.map((b) => h("li", { class: "mono", text: b })))) : null,
+    it.notes.length ? h("details", {}, h("summary", { text: "Notes" }), h("ul", {}, ...it.notes.map((n) => h("li", { text: n })))) : null,
+  );
+}
+
+/** "Correct this": the owner sets the right verdict and says why; the team learns from it. */
+function correctButton(it, c) {
+  const box = h("span", {});
+  const open = () => {
+    const pick = h("select", {}, h("option", { value: "passed", text: "It passed" }), h("option", { value: "failed", text: "It failed" }));
+    pick.value = c.verdict === "passed" ? "failed" : "passed";
+    const why = h("input", { placeholder: "Why? (the team learns from this)", style: "min-width:260px" });
+    fill(box, h("div", { class: "row", style: "margin-top:6px" }, pick, why,
+      h("button", { class: "small primary", text: "Save", onclick: () => act(() => api("POST", `/api/item/${it.id}/override`,
+        { criterion: c.criterion, verdict: pick.value, note: why.value }), "Saved: the team will use this next time").then(() => route()) }),
+      h("button", { class: "small", text: "Cancel", onclick: () => fill(box, link) })));
+    why.focus();
+  };
+  const link = h("button", { class: "small link", style: "margin-top:4px", text: "Correct this verdict", onclick: open });
+  fill(box, link);
+  return box;
+}
+
+async function showCauses(itemId, box) {
+  fill(box, h("p", { class: "muted", text: "Looking at recent commits…" }));
+  try {
+    const r = await api("GET", `/api/item/${itemId}/causes`);
+    const s = r.signals;
+    fill(box, h("div", { class: "env-box" }, h("h3", { text: `Likely cause (commits of the last ${r.days} days)` }),
+      r.note ? h("p", { class: "muted", text: r.note }) : null,
+      ...r.likely.map((c) => h("div", { class: "crit" }, h("div", {}, h("span", { class: "chip mono", text: c.sha }), h("div", { class: "muted", style: "font-size:12px", text: c.date })),
+        h("div", {}, h("b", { text: c.subject }), h("div", { class: "muted", text: `${c.repo} · ${c.author}` }),
+          h("div", { class: "muted", style: "font-size:12px", text: c.why.join("; ") }),
+          h("div", { class: "mono muted", style: "font-size:11px", text: c.files.slice(0, 5).join("  ") })))),
+      h("details", {}, h("summary", { text: "What the evidence showed" }),
+        h("ul", {}, ...[...s.server_errors, ...s.paths.map((p) => "path " + p), ...s.console.slice(0, 5)].map((x) => h("li", { class: "mono", text: x })))),
+      h("p", { class: "muted", style: "font-size:12px", text: `${r.commits_checked} commit(s) checked in ${r.repos.join(", ") || "no repositories"}. A hint for routing the bug, not a verdict.` })));
+  } catch (e) { fill(box, h("p", { text: e.message })); }
+}
+
+// ── Approvals ────────────────────────────────────────────────────────────────
+function cardView(card, after) {
+  const note = h("input", { placeholder: "Note for the agent (optional)", style: "width:100%" });
+  const open = card.status === "open";
+  const editable = open && ["kb_proposal", "bug_draft"].includes(card.kind);
+  const original = card.kind === "kb_proposal" ? (card.payload.text || "") : (card.payload.description || "");
+  const editor = editable ? h("textarea", { style: "min-height:140px", value: original }) : null;
+  const kindLabel = { kb_proposal: "knowledge update", bug_draft: "bug draft", promote_script: "regression suite",
+    baseline: "baseline", question: "question", role_map: "access matrix", heal_case: "self-healing",
+    recorded_flow: "recorded flow", digest: "daily digest", automation_pr: "automated test", jira_comment: "Jira comment",
+    tms_publish: "test management", coverage_gaps: "coverage gaps" }[card.kind] || card.kind;
+  const similar = (card.payload && card.payload.similar) || [];
+  return h("div", { class: "panel" },
+    h("div", { class: "row spread" }, h("h3", { text: `${card.id} · ${card.title}` }),
+      h("div", { class: "row" }, h("span", { class: "chip", text: kindLabel }), h("span", { class: "chip", text: card.agent }),
+        card.task_id ? h("a", { href: `#/runs/${card.task_id}`, class: "chip", text: card.task_id }) : null)),
+    h("p", { style: "white-space:pre-wrap", text: card.body }),
+    similar.length ? h("div", { class: "row" }, h("span", { class: "muted", text: "Possible duplicates:" }), ...similar.map((d) => d.url
+      ? h("a", { href: d.url, target: "_blank", rel: "noopener", class: "chip", text: `${d.key} · ${Math.round(d.score * 100)}%` })
+      : h("span", { class: "chip", text: `${d.key} · ${Math.round(d.score * 100)}%` }))) : null,
+    editable ? h("details", {}, h("summary", { text: card.kind === "kb_proposal" ? "Edit the text that goes into the knowledge base" : "Edit the bug description before filing" }), editor) : null,
+    open ? h("div", { class: "card-opts" }, ...card.options.map((opt, i) => h("button", { class: i + 1 === card.rec ? "rec" : "",
+      text: `${i + 1}. ${opt}${i + 1 === card.rec ? "   (recommended)" : ""}`,
+      onclick: () => act(() => api("POST", `/api/cards/${card.id}/answer`, { option: i + 1, note: note.value,
+        text: editor && editor.value !== original ? editor.value : undefined }), "Answer recorded").then(() => { loadState(); after && after(); }) }))) : null,
+    open ? note : h("p", { class: "muted" }, `Answered ${time(card.answered_at)}: `, h("b", { text: `${card.answer}. ${card.answer_label}` }),
+      card.answer_note ? ` — ${card.answer_note}` : "", ` · ${card.state}`),
+  );
+}
+
+async function approvals(view, showAll) {
+  const cards = await api("GET", "/api/cards" + (showAll ? "?all=true" : ""));
+  fill(view, h("div", { class: "row spread" }, h("h1", { text: "Approvals" }),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!showAll, onchange: (e) => approvals(view, e.target.checked) }), "Show answered")),
+    h("p", { class: "sub", text: "Everything the team needs you to decide: unclear requirements, knowledge-base updates, bug drafts. Nothing waits silently." }),
+    ...(cards.length ? cards.map((c) => cardView(c, () => approvals(view, showAll))) : [h("div", { class: "panel empty", text: "Nothing is waiting for you." })]));
+  S.refresh = async () => { if (location.hash === "#/approvals") await approvals(view, showAll); };
+}
+
+// ── Knowledge base ───────────────────────────────────────────────────────────
+function jobLog(jobId, box, onEnd) {
+  clearInterval(S.jobWatch);
+  const tick = async () => {
+    const j = await api("GET", `/api/jobs/${jobId}`).catch(() => null);
+    if (!j) return;
+    fill(box, h("div", { class: "row spread" }, h("b", { text: j.title }), verdict(j.status === "done" ? "passed" : j.status === "running" ? "running" : "failed", j.status)),
+      h("div", { class: "log", text: j.log.join("\n") || "starting…" }));
+    const log = box.querySelector(".log"); log.scrollTop = log.scrollHeight;
+    if (j.status !== "running") { clearInterval(S.jobWatch); onEnd && onEnd(); }
+  };
+  tick(); S.jobWatch = setInterval(tick, 1500);
+}
+
+// ── Setup ────────────────────────────────────────────────────────────────────
+function listEditor(values, placeholder) {
+  const box = h("div", {});
+  const add = (v = "") => box.append(h("div", { class: "list-row" }, h("input", { value: v, placeholder }),
+    h("button", { class: "small", text: "✕", onclick: (e) => e.target.parentElement.remove() })));
+  values.forEach((v) => add(v));
+  const wrap = h("div", {}, box, h("button", { class: "small", text: "+ Add", onclick: () => add() }));
+  wrap.read = () => [...box.querySelectorAll("input")].map((i) => i.value.trim()).filter(Boolean);
+  return wrap;
+}
+
+function envEditor(name, env) {
+  const nameIn = h("input", { value: name, placeholder: "qa" });
+  const mode = h("select", {}, ...Object.keys(MODE_HELP).map((m) => h("option", { value: m, text: m, selected: m === env.mode })));
+  const help = h("div", { class: "muted", style: "font-size:12px", text: MODE_HELP[env.mode] });
+  mode.addEventListener("change", () => { help.textContent = MODE_HELP[mode.value]; });
+  const svc = h("div", {});
+  const addSvc = (k = "", u = "") => svc.append(h("div", { class: "svc-row" }, h("input", { value: k, placeholder: "web", "aria-label": "Service name" }),
+    h("input", { value: u, placeholder: "https://app.qa.example.com", "aria-label": "Service base URL" }),
+    h("button", { class: "small", text: "✕", "aria-label": "Remove service", onclick: (e) => e.target.parentElement.remove() })));
+  Object.entries(env.services || {}).forEach(([k, u]) => addSvc(k, u));
+  if (!Object.keys(env.services || {}).length) { addSvc("web"); addSvc("api"); }
+  const loginUrl = h("input", { value: env.login_url || "", placeholder: "optional, e.g. https://login.qa.example.com/signin" });
+  const paths = listEditor(env.allow_write_paths || [], "^/api/notes (regex; for allowlist mode)");
+  const watch = h("input", { type: "checkbox", checked: !!env.deploy_watch });
+  const versionUrl = h("input", { value: env.version_url || "", placeholder: "optional, e.g. https://api.qa.example.com/version" });
+  const versionPattern = h("input", { value: env.version_pattern || "", placeholder: "optional: build.version, or a regex with one ( )" });
+  const deployTypes = new Set(env.deploy_types || ["smoke", "regression"]);
+  const deployChips = pickChips(TYPE_CHOICES, deployTypes);
+  deployChips.forEach((b) => { const on = deployTypes.has(TYPE_CHOICES.find(([, l]) => l === b.textContent)[0]); b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+  const openapi = h("input", { value: env.openapi_url || "", placeholder: "optional, e.g. https://api.qa.example.com/swagger/v1/swagger.json" });
+  const box = h("div", { class: "env-box" },
+    h("div", { class: "row" }, field("Environment", nameIn), field("Mode", mode),
+      env.is_production || ["prod", "production", "prd", "live"].includes(name) ? verdict("failed", "production · never tested") : null,
+      h("button", { class: "small danger", text: "Remove", onclick: () => box.remove() })),
+    help, h("h3", { style: "margin-top:10px", text: "Application URLs (service name → base URL)" }),
+    h("p", { class: "muted", style: "font-size:12px;margin:0 0 6px", text: "The main web app and API keys are set under Application above (e.g. web, api). Add any other apps of this environment." }),
+    svc, h("button", { class: "small", text: "+ URL", onclick: () => addSvc() }),
+    h("div", { class: "row", style: "margin-top:8px" }, field("Sign-in page for this environment", loginUrl)),
+    h("div", { class: "row", style: "margin-top:8px" }, field("OpenAPI / Swagger spec of this environment's API (for contract checks)", openapi)),
+    h("details", { style: "margin-top:8px", open: !!env.deploy_watch }, h("summary", { text: "Test new builds automatically (deploy watcher)" }),
+      h("label", { class: "row" }, watch, "When a new build appears on this environment, start a run"),
+      h("div", { class: "row", style: "margin-top:6px" }, field("Version URL", versionUrl), field("Where the version is", versionPattern)),
+      h("p", { class: "muted", style: "font-size:12px", text: "Without a version URL, the app's script and style bundle names are fingerprinted: they change with every front-end build." }),
+      h("div", { class: "row" }, h("span", { class: "muted", text: "Run:" }), deployChips)),
+    h("details", { style: "margin-top:8px" }, h("summary", { text: "Allowed write paths (allowlist mode)" }), paths));
+  box.read = () => ({ name: nameIn.value.trim(), env: { mode: mode.value, allow_write_paths: paths.read(), notes: env.notes || "",
+    login_url: loginUrl.value.trim(), openapi_url: openapi.value.trim(), deploy_watch: watch.checked,
+    version_url: versionUrl.value.trim(), version_pattern: versionPattern.value.trim(), deploy_types: [...deployTypes],
+    services: Object.fromEntries([...svc.querySelectorAll(".svc-row")].map((r) => [...r.querySelectorAll("input")].map((i) => i.value.trim())).filter(([k, u]) => k && u)) } });
+  return box;
+}
+
+async function setup(view) {
+  const p = await api("GET", "/api/project");
+  const inp = (v, ph) => h("input", { value: v || "", placeholder: ph || "" });
+  const gen = { name: inp(p.name), description: inp(p.description, "What this application does"), web_service: inp(p.web_service, "web"),
+    api_service: inp(p.api_service, "api"), production_hosts: inp((p.production_hosts || []).join(", "), "example.com, live.example.net"),
+    login_paths: inp((p.login_paths || []).join(", "), "^/sso/callback"), extra_write_hosts: inp((p.extra_write_hosts || []).join(", ")) };
+  const envBox = h("div", {}, ...Object.entries(p.environments).map(([n, e]) => envEditor(n, e)));
+  const lg = p.login || {};
+  const login = { login_path: inp(lg.login_path, "/login  (empty: the app redirects to its sign-in page)"),
+    success_text: inp(lg.success_text, "Sign out"), success_url_contains: inp(lg.success_url_contains, "/dashboard"),
+    username_selector: inp(lg.username_selector, "#email"), password_selector: inp(lg.password_selector, "#password"),
+    submit_selector: inp(lg.submit_selector, "button#sign-in"),
+    denied_texts: inp((lg.denied_texts || []).join(", "), "access denied, not authorized") };
+  const pages = listEditor(p.key_pages || [], "/workers  (a path the page-level checks visit)");
+  const b = p.bugs || {};
+  const bugs = { project_key: inp(b.project_key, "QA"), issue_type: inp(b.issue_type || "Bug", "Bug"),
+    labels: inp((b.labels || []).join(", "), "qa-agent-team"), attach: h("input", { type: "checkbox", checked: b.attach_screenshots !== false }) };
+  const csv = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+  const save = async () => {
+    const environments = {};
+    for (const box of envBox.children) { const { name, env } = box.read(); if (name) environments[name] = env; }
+    const body = { name: gen.name.value, description: gen.description.value, web_service: gen.web_service.value || "web",
+      api_service: gen.api_service.value || "api", production_hosts: csv(gen.production_hosts.value), login_paths: csv(gen.login_paths.value),
+      extra_write_hosts: csv(gen.extra_write_hosts.value), environments, key_pages: pages.read(),
+      login: { login_path: login.login_path.value.trim(), success_text: login.success_text.value.trim(),
+        success_url_contains: login.success_url_contains.value.trim(), username_selector: login.username_selector.value.trim(),
+        password_selector: login.password_selector.value.trim(), submit_selector: login.submit_selector.value.trim(),
+        denied_texts: csv(login.denied_texts.value) },
+      bugs: { project_key: bugs.project_key.value.trim(), issue_type: bugs.issue_type.value.trim() || "Bug",
+        labels: csv(bugs.labels.value), attach_screenshots: bugs.attach.checked } };
+    await act(() => api("PUT", "/api/project", body), "Project saved");
+    await loadState(); setup(view);
+  };
+  fill(view,
+    h("div", { class: "row spread" }, h("h1", { text: "Setup" }), h("button", { class: "primary", text: "Save project", onclick: save })),
+    h("p", { class: "sub" }, `Where ${p.name} runs and how to sign in. Users and roles are on `, h("a", { href: "#/users", text: "Users & roles" }),
+      "; knowledge sources on ", h("a", { href: "#/connections", text: "Connections" }), ". Data folder: ", h("span", { class: "mono", text: p.data_path })),
+    panel(h("h2", { text: "Application" }), h("div", { class: "row" }, field("Name", gen.name), field("Description", gen.description)),
+      h("div", { class: "row", style: "margin-top:8px" }, field("Main web app key", gen.web_service), field("Main API key", gen.api_service)),
+      h("div", { class: "row", style: "margin-top:8px" }, field("Production host suffixes (always blocked)", gen.production_hosts)),
+      h("details", { style: "margin-top:8px" }, h("summary", { text: "Advanced policy" }),
+        h("div", { class: "row" }, field("Extra login path regexes", gen.login_paths), field("Extra hosts that may receive writes", gen.extra_write_hosts)))),
+    panel(h("div", { class: "row spread" }, h("h2", { text: "Environments and URLs" }),
+      h("button", { class: "small", text: "+ Environment", onclick: () => envBox.append(envEditor("", { mode: "full", services: {} })) })),
+      h("p", { class: "muted", text: "Change a URL here and every agent uses the new one on its next run. An environment named prod/production/live, or with mode 'denied', is production: it is never tested and its hosts are blocked." }), envBox),
+    panel(h("h2", { text: "How to sign in" }),
+      h("p", { class: "muted", text: "Common login forms (including email-then-password) work without any of this. Fill it in when sign-in needs help, then use Verify sign-in on the Users & roles page." }),
+      h("div", { class: "row" }, field("Sign-in path on the web app", login.login_path), field("Visible once signed in (text)", login.success_text),
+        field("URL once signed in contains", login.success_url_contains)),
+      h("details", { style: "margin-top:8px" }, h("summary", { text: "Unusual form: CSS selectors" }),
+        h("div", { class: "row" }, field("Username field", login.username_selector), field("Password field", login.password_selector), field("Sign-in button", login.submit_selector))),
+      h("div", { class: "row", style: "margin-top:8px" }, field("Texts that mean 'access denied' (for role checks)", login.denied_texts))),
+    panel(h("h2", { text: "Key pages" }), h("p", { class: "muted", text: "Paths the accessibility, performance, visual and security agents visit (the home page is always included)." }), pages),
+    panel(h("h2", { text: "Bug filing (Jira)" }),
+      h("p", { class: "muted", text: "Approved bug drafts are filed with the first Jira connector into this project. Nothing is filed without your approval." }),
+      h("div", { class: "row" }, field("Jira project key", bugs.project_key), field("Issue type", bugs.issue_type), field("Labels", bugs.labels)),
+      h("label", { class: "row", style: "margin-top:8px" }, bugs.attach, "Attach screenshots")),
+    h("div", { class: "row" }, h("button", { class: "primary", text: "Save project", onclick: save })),
+  );
+}
+
+// ── Activity ─────────────────────────────────────────────────────────────────
+async function activity(view) {
+  const a = await api("GET", "/api/activity");
+  const logBox = h("div", {});
+  fill(view, h("h1", { text: "Activity" }), h("p", { class: "sub", text: "The agents, background jobs and every outward or blocked action." }),
+    panel(h("h2", { text: `Agents (one work item at a time: max_parallel ${a.max_parallel})` }),
+      h("table", {}, h("tr", {}, ...["Agent", "Model", "May write", "Budget", "Tries", "Does"].map((t) => h("th", { text: t }))),
+        ...a.agents.map((x) => h("tr", {}, h("td", { class: "mono", text: x.name }), h("td", { text: x.model }), h("td", { text: x.writes ? "yes" : "no" }),
+          h("td", { text: `${x.budget_s}s` }), h("td", { text: x.attempts }), h("td", { class: "muted", text: x.description }))))),
+    panel(h("h2", { text: "Jobs" }), a.jobs.length ? h("table", {}, ...a.jobs.map((j) => h("tr", { class: "click", onclick: () => jobLog(j.id, logBox) },
+      h("td", { class: "mono", text: j.id }), h("td", { text: j.title }), h("td", {}, verdict(j.status === "done" ? "passed" : j.status === "running" ? "running" : "failed", j.status)),
+      h("td", { class: "muted", text: time(j.started) })))) : h("p", { class: "muted", text: "No jobs since the server started." }), logBox),
+    panel(h("h2", { text: "Ledger" }), h("div", { class: "log", text: a.ledger.join("\n") || "Nothing yet." })));
+}
+
+// ── Projects ─────────────────────────────────────────────────────────────────
+async function projects(view) {
+  const st = S.state || (await api("GET", "/api/state"));
+  const c = { slug: h("input", { placeholder: "acme-portal" }), name: h("input", { placeholder: "Acme Portal" }), description: h("input", { placeholder: "optional" }) };
+  const im = { env_file: h("input", { value: st.dotenv || "", placeholder: "/path/to/.env" }), slug: h("input", { placeholder: "my-app" }), name: h("input", { placeholder: "My App" }),
+    data_dir: h("input", { value: st.dotenv_data_dir || "", placeholder: "existing data folder to reuse its KB (optional)" }),
+    production_hosts: h("input", { placeholder: "example.com" }), jira_jql: h("textarea", { placeholder: "project = ABC\nproject = DEF" }) };
+  fill(view, h("h1", { text: "Projects" }),
+    h("p", { class: "sub", text: "One project per application under test. Each has its own environments, knowledge base, runs and approvals." }),
+    panel(h("h2", { text: "Your projects" }), st.projects.length ? h("table", {}, ...st.projects.map((p) => h("tr", {},
+      h("td", { class: "mono", text: p.slug }), h("td", { text: p.name }),
+      h("td", {}, st.project && st.project.slug === p.slug ? verdict("passed", "active") : h("button", { class: "small", text: "Switch to", onclick: () =>
+        act(() => api("POST", `/api/projects/${p.slug}/activate`), "Project switched").then(async () => { await loadState(); location.hash = "#/"; }) })))))
+      : h("p", { class: "muted", text: "No projects yet: create one below, or import from an existing .env." })),
+    h("div", { class: "grid g2" },
+      panel(h("h2", { text: "New project" }), h("p", { class: "muted", text: "Then add environments, personas and knowledge sources in Setup, and import the knowledge base." }),
+        field("Id (lower-case, dashes)", c.slug), field("Name", c.name), field("Description", c.description),
+        h("button", { class: "primary", style: "margin-top:10px", text: "Create project", onclick: async () => {
+          await act(() => api("POST", "/api/projects", { slug: c.slug.value, name: c.name.value, description: c.description.value }), "Project created");
+          await loadState(); location.hash = "#/setup";
+        } })),
+      panel(h("h2", { text: "Import from an existing .env" }), h("p", { class: "muted", text: "Reads OAPW_URL_{ENV}_{SERVICE}, OAPW_ATLASSIAN_* and BITBUCKET_REPO_N. Environments named prod are marked production." }),
+        field(".env file", im.env_file), h("div", { class: "row" }, field("Id", im.slug), field("Name", im.name)), field("Reuse data folder", im.data_dir),
+        field("Production host suffixes", im.production_hosts), field("Jira queries (one per line)", im.jira_jql),
+        h("button", { class: "primary", style: "margin-top:10px", text: "Import project", onclick: async () => {
+          await act(() => api("POST", "/api/projects/import", Object.fromEntries(Object.entries(im).map(([k, el]) => [k, el.value]))), "Project imported");
+          await loadState(); location.hash = "#/setup";
+        } }))),
+    shareProjectPanels());
+}
+
+/** Export the active project as a bundle for a teammate; import one. Passwords and tokens never travel. */
+function shareProjectPanels() {
+  const st = S.state;
+  const full = h("input", { type: "checkbox" });
+  const file = h("input", { type: "file", accept: ".zip" });
+  const slugIn = h("input", { placeholder: "id for the imported project (optional)" });
+  const log = h("div", {});
+  return h("div", { class: "grid g2" },
+    panel(h("h2", { text: "Share this project" }),
+      st.project ? h("div", {},
+        h("p", { class: "muted", text: "Exports environments, URLs, roles, test users (names only), connectors (without tokens), test-data recipes, the regression suite, schedules, what the team learned and uploaded documents. Passwords and tokens stay in your keyring." }),
+        h("label", { class: "row" }, full, "Include the whole knowledge base (large; the teammate can also re-sync it)"),
+        h("button", { class: "primary", style: "margin-top:10px", text: `Download ${st.project.name} bundle`, onclick: () => {
+          location.href = `/api/project/export?full=${full.checked}`; } }))
+        : h("p", { class: "muted", text: "Pick a project first." })),
+    panel(h("h2", { text: "Import a shared project" }),
+      h("p", { class: "muted", text: "A bundle from a teammate. It becomes a new project here; add your own passwords and tokens afterwards." }),
+      file, field("Project id", slugIn),
+      h("button", { class: "primary", style: "margin-top:10px", text: "Import bundle", onclick: async () => {
+        if (!file.files.length) { toast("Choose a .zip bundle first", true); return; }
+        const r = await fetch("/api/projects/import-bundle", { method: "POST", body: file.files[0],
+          headers: { "X-OAPW-Token": window.OAPW_TOKEN, "Content-Type": "application/zip", "X-Project-Id": slugIn.value.trim() } });
+        const j = await r.json();
+        if (!r.ok) { toast(j.detail || "Import failed", true); return; }
+        jobLog(j.id, log, async () => { await loadState(); toast("Project imported"); });
+      } }), log));
+}

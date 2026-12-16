@@ -170,7 +170,7 @@ class PiiMasker:
         """Return a list of PII findings without modifying the text."""
         findings: list[PiiMatch] = []
         for i, (pattern, _) in enumerate(
-            zip([p for p, _ in _PATTERNS], _PATTERN_TYPES)
+            zip([p for p, _ in _PATTERNS], _PATTERN_TYPES, strict=False)
         ):
             ptype = _PATTERN_TYPES[i]
             for m in pattern.finditer(text):

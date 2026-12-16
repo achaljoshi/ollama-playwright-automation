@@ -78,7 +78,7 @@ class JiraTestGenerator:
 
     def __init__(
         self,
-        ollama: "OllamaClient | None" = None,
+        ollama: OllamaClient | None = None,
         model: str | None = None,
         use_kb: bool = True,
     ) -> None:
@@ -210,7 +210,7 @@ class JiraTestGenerator:
             from oapw.knowledge.rag import RAGRetriever
             retriever = RAGRetriever()
             snippets = await retriever.retrieve(
-                ticket_key, source_filter="jira", top_k=1
+                ticket_key, source="jira", top_k=1
             )
             if snippets:
                 s = snippets[0]

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -24,13 +24,13 @@ _BASE_WEIGHT = 0.25
 
 @dataclass
 class WeightedPage:
-    page: "ConfluencePage"
+    page: ConfluencePage
     score: float
     reasons: list[str] = field(default_factory=list)
 
 
 def weight_pages(
-    pages: list["ConfluencePage"],
+    pages: list[ConfluencePage],
     component: str | None = None,
     ref_date: datetime | None = None,
 ) -> list[WeightedPage]:
@@ -47,7 +47,7 @@ def weight_pages(
     if not pages:
         return []
 
-    now = ref_date or datetime.now(tz=timezone.utc)
+    now = ref_date or datetime.now(tz=UTC)
     cutoff = now - timedelta(days=_RECENT_DAYS)
 
     weighted: list[WeightedPage] = []

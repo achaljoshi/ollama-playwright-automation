@@ -51,6 +51,7 @@ from oapw.cache.manager import get_cache
 from oapw.core.config import get_config
 from oapw.core.dom import get_dom_context
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
+from oapw.knowledge.rag import get_rag_retriever
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -107,8 +108,9 @@ class AgentRunner:
         cfg = get_config()
         self._ollama = ollama or get_ollama_client()
         self._model = model or cfg.ollama_default_model
-        self._planner = planner or Planner(ollama=self._ollama, model=self._model)
-        self._executor = executor or Executor(ollama=self._ollama, model=self._model)
+        rag = _get_rag_safe()
+        self._planner = planner or Planner(ollama=self._ollama, model=self._model, rag=rag)
+        self._executor = executor or Executor(ollama=self._ollama, model=self._model, rag=rag)
         self._hooks = hooks or HookRegistry()
         self._max_steps = max_steps if max_steps is not None else cfg.agent_max_steps
         self._max_retries = max_retries if max_retries is not None else cfg.agent_max_step_retries
@@ -118,7 +120,7 @@ class AgentRunner:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    async def run(self, goal: str, page: "Page") -> RunResult:
+    async def run(self, goal: str, page: Page) -> RunResult:
         """Execute *goal* against *page* and return a :class:`RunResult`.
 
         This is the main entry point. It orchestrates the full planning +
@@ -240,7 +242,7 @@ class AgentRunner:
     async def _run_step(
         self,
         step: Step,
-        page: "Page",
+        page: Page,
         guard: LoopGuard,
         goal: str,
         plan: Plan,
@@ -308,7 +310,7 @@ class AgentRunner:
     async def _replan(
         self,
         goal: str,
-        page: "Page",
+        page: Page,
         completed: list[StepResult],
         failed_step: Step,
         error: str,
@@ -342,7 +344,15 @@ class AgentRunner:
             return None
 
 
-# ── Helper ────────────────────────────────────────────────────────────────────
+# ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _elapsed_ms(start: float) -> float:
     return (time.monotonic() - start) * 1000
+
+
+def _get_rag_safe():
+    """Return a RAGRetriever, or None if chromadb is not installed."""
+    try:
+        return get_rag_retriever()
+    except Exception:
+        return None

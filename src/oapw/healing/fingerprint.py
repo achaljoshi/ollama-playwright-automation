@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
@@ -33,7 +33,7 @@ class ElementFingerprint:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ElementFingerprint":
+    def from_dict(cls, data: dict[str, Any]) -> ElementFingerprint:
         return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
 
     def hash(self) -> str:

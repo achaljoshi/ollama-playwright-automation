@@ -17,13 +17,13 @@ Usage::
 
 from __future__ import annotations
 
+from pydantic import BaseModel
+
 import oapw.prompts as prompts
 from oapw.cache.manager import get_cache
 from oapw.core.config import get_config
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
 from oapw.qa_agent.models import QaGoal, TestScope
-
-from pydantic import BaseModel
 
 
 class _GoalParseResponse(BaseModel):

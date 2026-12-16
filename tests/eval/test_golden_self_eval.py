@@ -9,18 +9,17 @@ Run with:
 
 import pytest
 import pytest_asyncio
-from playwright.async_api import async_playwright, Browser, Page
-
 from oapw.agents.locator_resolver import LocatorResolver
 from oapw.eval.golden_pages import (
-    LOGIN_PAGE, LOGIN_BROKEN_PAGE,
-    SEARCH_PAGE, SEARCH_BROKEN_PAGE,
-    REGISTRATION_PAGE, PRODUCT_PAGE,
     CANONICAL_PAGES,
+    LOGIN_BROKEN_PAGE,
+    LOGIN_PAGE,
+    SEARCH_BROKEN_PAGE,
+    SEARCH_PAGE,
 )
 from oapw.eval.golden_suite import run_canonical_eval
 from oapw.eval.metrics import MetricsCollector
-
+from playwright.async_api import Browser, Page, async_playwright
 
 pytestmark = pytest.mark.asyncio
 

@@ -23,7 +23,6 @@ from pydantic import BaseModel, Field
 
 from oapw.factories.base import BaseFactory
 
-
 # ── User ──────────────────────────────────────────────────────────────────────
 
 class UserData(BaseModel):

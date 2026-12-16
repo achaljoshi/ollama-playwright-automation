@@ -1,11 +1,10 @@
 """Tests for ElementFingerprint and similarity scoring."""
 
-import pytest
 from oapw.healing.fingerprint import (
     ElementFingerprint,
+    find_best_match,
     fingerprint_from_element,
     fingerprint_similarity,
-    find_best_match,
 )
 
 

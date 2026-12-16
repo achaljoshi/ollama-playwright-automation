@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
-
 
 # ── Goal parsing ──────────────────────────────────────────────────────────────
 
@@ -107,10 +106,10 @@ class KnownIssue(BaseModel):
     test_name: str
     classification: JudgmentClassification
     first_seen: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     last_seen: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     occurrence_count: int = 1
     jira_ticket: str = ""
@@ -138,7 +137,7 @@ class QaRunResult(BaseModel):
     goal: QaGoal
     tests_run: list[TestRunResult] = Field(default_factory=list)
     started_at: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     finished_at: str = ""
     duration_ms: float = 0.0

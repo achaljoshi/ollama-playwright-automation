@@ -1,0 +1,45 @@
+archgram: 1
+diagram: sequence
+title: A test run, part 2 — testing, review and what comes back to you
+description: >-
+  When Smoke passed, the dispatcher runs each designed case with a testing agent against the
+  application, and the agent returns evidence; when Smoke failed, every case is held as an
+  environment issue instead of being reported as bugs. Each result must pass the evidence gate,
+  then a fresh reviewer re-judges it from the raw evidence on the model and asks the opposite
+  question, so a pass that could not have failed is downgraded. Finally the Curator turns the run
+  into cards for you: knowledge updates, drift decisions, bug drafts and regression-suite additions.
+look: avatars
+participants:
+  - { id: oapw, kind: service, label: QA Agent Team, source: ../../src/oapw/team/dispatcher.py }
+  - { id: testers, kind: agent, variant: multi, label: Testers, source: ../../src/oapw/team/agents/functional.py }
+  - { id: app, kind: service, variant: external, label: App }
+  - { id: reviewer, kind: agent, label: Reviewer, source: ../../src/oapw/team/agents/reviewer.py }
+  - { id: model, kind: model, label: Ollama, tech: ollama, source: ../../src/oapw/team/llm.py }
+  - { id: curator, kind: agent, label: Curator, source: ../../src/oapw/team/agents/curator.py }
+messages:
+  - phase: Run the cases
+  - alt:
+      - when: Smoke passed
+        messages:
+          - loop:
+              when: for each case
+              messages:
+                - { from: oapw, to: testers, label: run case, source: "../../src/oapw/team/dispatcher.py#await asyncio.gather(*(_guarded(i) for i in batch))" }
+                - { from: testers, to: app, label: steps, source: "../../src/oapw/team/agents/functional.py#run = await runner.run(_goal(case), ctx.page)" }
+                - { reply: app, label: pages }
+                - { reply: testers, label: evidence }
+      - when: else
+        source: '../../src/oapw/team/dispatcher.py#kind = "environment issue" if dep.agent_type == "smoke"'
+        messages:
+          - { from: oapw, to: oapw, label: held, async: true, refused: true, source: '../../src/oapw/team/dispatcher.py#kind = "environment issue" if dep.agent_type == "smoke"' }
+  - phase: Check and review
+  - { from: oapw, to: oapw, label: gate, async: true, source: "../../src/oapw/team/dispatcher.py#gate = gates.check(Path(evidence_dir), env)" }
+  - { from: oapw, to: reviewer, label: review, source: "../../src/oapw/team/dispatcher.py#board.add_item(item.task_id, REVIEWER" }
+  - { from: reviewer, to: model, label: re-judge, source: "../../src/oapw/team/agents/reviewer.py#j = await self._ask(ctx, criterion, evidence, kb)" }
+  - { reply: model, label: verdict }
+  - { from: reviewer, to: model, label: opposite?, source: "../../src/oapw/team/agents/reviewer.py#neg = await self._ask(ctx" }
+  - { reply: model, label: verdict }
+  - { reply: reviewer, label: verdict }
+  - phase: Back to you
+  - { from: oapw, to: curator, label: curate, source: '../../src/oapw/team/dispatcher.py#board.add_item(task.id, "curator"' }
+  - { from: curator, to: oapw, label: cards, async: true, source: "../../src/oapw/team/agents/curator.py#qid = learned.propose(" }

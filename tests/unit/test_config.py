@@ -1,7 +1,5 @@
 """Tests for OapwConfig."""
 
-import os
-import pytest
 from oapw.core.config import OapwConfig, get_config, reset_config
 
 

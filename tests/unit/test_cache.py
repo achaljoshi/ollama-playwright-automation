@@ -1,13 +1,11 @@
 """Tests for L1, L2, and CacheManager."""
 
 import time
-import pytest
 from pathlib import Path
 
 from oapw.cache.l1_memory import L1Cache
 from oapw.cache.l2_disk import L2Cache
 from oapw.cache.manager import CacheManager
-
 
 # ── L1 ────────────────────────────────────────────────────────────────────────
 

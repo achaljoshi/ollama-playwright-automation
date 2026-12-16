@@ -15,19 +15,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from oapw.qa_agent.models import QaRunResult, TestRunResult
+    from oapw.qa_agent.models import QaRunResult
 
 
 class ConsoleReporter:
     """Prints a QA run summary to stdout using Rich (or plain text fallback)."""
 
-    def report(self, result: "QaRunResult") -> None:
+    def report(self, result: QaRunResult) -> None:
         """Print the full run summary for *result*."""
         try:
             from rich.console import Console
-            from rich.panel import Panel
-            from rich.table import Table
-            from rich import box
 
             self._rich_report(result, Console())
         except ImportError:
@@ -35,11 +32,11 @@ class ConsoleReporter:
 
     # ── Rich rendering ────────────────────────────────────────────────────────
 
-    def _rich_report(self, result: "QaRunResult", console: object) -> None:
+    def _rich_report(self, result: QaRunResult, console: object) -> None:
+        from rich import box
         from rich.console import Console
         from rich.panel import Panel
         from rich.table import Table
-        from rich import box
 
         c: Console = console  # type: ignore[assignment]
 
@@ -106,7 +103,7 @@ class ConsoleReporter:
 
     # ── Plain-text fallback ───────────────────────────────────────────────────
 
-    def _plain_report(self, result: "QaRunResult") -> None:
+    def _plain_report(self, result: QaRunResult) -> None:
         print(f"\n=== QA Agent Run: {result.goal.raw} ===")
         print(f"Scope: {result.goal.scope.value}  Env: {result.environment or 'default'}\n")
 

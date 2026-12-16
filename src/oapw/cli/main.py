@@ -1,4 +1,4 @@
-"""oapw CLI — entry point for all framework commands."""
+"""qa-team CLI — QA Agent Team commands (the web app, `qa-team serve`, does everything else)."""
 
 from __future__ import annotations
 
@@ -7,19 +7,18 @@ import platform
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from rich import box
 
 from oapw import __version__
 
 app = typer.Typer(
-    name="oapw",
-    help="Ollama + Playwright AI Automation Framework",
+    name="qa-team",
+    help="QA Agent Team: AI agents that test web applications. Start the web app with `qa-team serve`.",
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
@@ -36,6 +35,35 @@ app.add_typer(kb_app)
 app.add_typer(auth_app)
 app.add_typer(generate_app)
 app.add_typer(run_app)
+
+from oapw.cli.project_cmd import project_app, serve  # noqa: E402
+from oapw.cli.team import team_app, team_tick  # noqa: E402  (QA agent team)
+
+app.add_typer(team_app)
+app.add_typer(project_app)
+app.command("serve")(serve)
+app.command("tick")(team_tick)   # `qa-team tick`: due schedules + story watcher (cron/launchd)
+
+
+@app.callback()
+def _select_project(
+    project: str | None = typer.Option(
+        None, "--project", "-p", envvar="OAPW_PROJECT",
+        help="Project to work on (default: the active one, see `qa-team project list`)",
+    ),
+) -> None:
+    """Point every command at a project's data folder and environments."""
+    import os
+
+    from oapw import project as projects
+
+    slug = project or ("" if os.environ.get("OAPW_DATA_DIR") else projects.active_slug())
+    if slug:
+        try:
+            projects.activate(slug)
+        except projects.ProjectError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(2) from exc
 
 
 # ── doctor ────────────────────────────────────────────────────────────────────
@@ -95,7 +123,7 @@ async def _doctor() -> None:
 
     all_pass = all(ok for _, ok, _ in checks)
     if all_pass:
-        console.print(Panel(f"[bold green]✓ All checks passed — oapw v{__version__} ready![/]", box=box.ROUNDED))
+        console.print(Panel(f"[bold green]✓ All checks passed — QA Agent Team v{__version__} ready![/]", box=box.ROUNDED))
     else:
         failed = sum(1 for _, ok, _ in checks if not ok)
         console.print(Panel(f"[bold yellow]{failed} check(s) need attention — see table above.[/]", box=box.ROUNDED))
@@ -103,7 +131,7 @@ async def _doctor() -> None:
 
 
 def _render_checks(checks: list[tuple[str, bool, str]]) -> None:
-    table = Table(title="oapw doctor", box=box.ROUNDED, show_header=True)
+    table = Table(title="qa-team doctor", box=box.ROUNDED, show_header=True)
     table.add_column("Check", style="bold")
     table.add_column("Status", justify="center")
     table.add_column("Detail")
@@ -192,16 +220,39 @@ def _print_cache_stats(stats: dict) -> None:
 
 @kb_app.command("sync")
 def kb_sync(
-    jira: Optional[str] = typer.Option(None, "--jira", help="JQL query, e.g. 'project = PROJ AND issuetype = Story'"),
-    confluence: Optional[str] = typer.Option(None, "--confluence", help="CQL query, e.g. 'label = qa AND space = ENG'"),
-    repo: Optional[list[str]] = typer.Option(None, "--repo", help="Git repo URL (repeatable). e.g. --repo https://bitbucket.org/ws/backend --repo https://bitbucket.org/ws/frontend"),
-    component: Optional[str] = typer.Option(None, "--component", help="Jira component name for Confluence weighting"),
-    branch: str = typer.Option("main", "--branch", help="Git branch for --repo syncs"),
-    username: Optional[str] = typer.Option(None, "--username", help="Bitbucket username (uses keyring credential)"),
+    jira: str | None = typer.Option(None, "--jira", help="JQL query, e.g. 'project = PROJ AND issuetype = Story'"),
+    confluence: str | None = typer.Option(None, "--confluence", help="CQL query, e.g. 'label = qa AND space = ENG'"),
+    repo: list[str] | None = typer.Option(None, "--repo", help="Git repo URL (repeatable). e.g. --repo https://bitbucket.org/ws/backend --repo https://bitbucket.org/ws/frontend"),
+    all_repos: bool = typer.Option(False, "--all-repos", help="Sync all repos defined as BITBUCKET_REPO_1..N in .env"),
+    component: str | None = typer.Option(None, "--component", help="Jira component name for Confluence weighting"),
+    branch: str | None = typer.Option(None, "--branch", help="Git branch for --repo syncs (default: BITBUCKET_BRANCH from .env, else 'main')"),
+    username: str | None = typer.Option(None, "--username", help="Bitbucket username (uses keyring credential)"),
     max_results: int = typer.Option(0, "--max", help="Max items per Jira/Confluence source (0 = no limit, fetch all)"),
 ) -> None:
     """Sync Jira tickets, Confluence pages, and/or code repos into the knowledge base."""
-    asyncio.run(_kb_sync(jira, confluence, repo or [], component, branch, username, max_results))
+    import os
+
+    # Collect repos from .env when --all-repos is passed
+    all_repo_urls: list[str] = list(repo or [])
+    if all_repos:
+        i = 1
+        while True:
+            url = os.environ.get(f"BITBUCKET_REPO_{i}", "").strip()
+            if not url:
+                break
+            all_repo_urls.append(url)
+            i += 1
+        if not all_repo_urls:
+            console.print("[yellow]--all-repos: no BITBUCKET_REPO_1, BITBUCKET_REPO_2, ... found in .env[/]")
+            raise typer.Exit(1)
+
+    # Resolve branch: CLI flag > BITBUCKET_BRANCH env var > "main"
+    resolved_branch = branch or os.environ.get("BITBUCKET_BRANCH", "main")
+
+    # Resolve username: CLI flag > BITBUCKET_USERNAME env var
+    resolved_username = username or os.environ.get("BITBUCKET_USERNAME", "")
+
+    asyncio.run(_kb_sync(jira, confluence, all_repo_urls, component, resolved_branch, resolved_username, max_results))
 
 
 async def _kb_sync(
@@ -245,12 +296,12 @@ async def _kb_sync(
         try:
             from oapw.enterprise.confluence_ingest import ConfluenceIngestor
             console.print(f"[bold]Ingesting Confluence:[/] {conf_cql}")
-            result = await ConfluenceIngestor().ingest_query(
+            conf_result = await ConfluenceIngestor().ingest_query(
                 conf_cql, max_results=max_results, component=component
             )
             console.print(
-                f"  [green]✓[/] {result.added}/{result.total} pages ingested"
-                + (f" ({result.errors} errors)" if result.errors else "")
+                f"  [green]✓[/] {conf_result.added}/{conf_result.total} pages ingested"
+                + (f" ({conf_result.errors} errors)" if conf_result.errors else "")
             )
         except Exception as exc:
             console.print(f"[red]Confluence ingest failed:[/] {exc}")
@@ -282,10 +333,89 @@ async def _kb_sync(
 def kb_stats() -> None:
     """Show knowledge base document counts."""
     try:
+        from collections import defaultdict
+
         from oapw.knowledge.vector_store import get_knowledge_store
+
         store = get_knowledge_store()
-        n = store.count()
-        console.print(f"Knowledge base: [bold]{n}[/] documents indexed")
+        col = store._get_collection()
+        total = col.count()
+
+        if total == 0:
+            console.print("[yellow]Knowledge base is empty.[/]")
+            return
+
+        # Fetch all metadata (no embeddings/documents — fast)
+        all_meta = col.get(include=["metadatas"])["metadatas"]
+
+        # Aggregate
+        jira_projects: dict[str, int] = defaultdict(int)       # project key → chunk count
+        repo_files: dict[str, set] = defaultdict(set)          # repo → unique file paths
+        repo_chunks: dict[str, int] = defaultdict(int)         # repo → chunk count
+
+        for m in all_meta:
+            source = m.get("source", "unknown")
+            if source == "jira":
+                key = m.get("jira_key", "UNKNOWN")
+                project = key.split("-")[0] if "-" in key else key
+                jira_projects[project] += 1
+            elif source == "code":
+                repo = m.get("repo_name", "unknown")
+                repo_chunks[repo] += 1
+                fp = m.get("file_path", "")
+                if fp:
+                    repo_files[repo].add(fp)
+
+        # ── Jira table ────────────────────────────────────────────────────────
+        console.print()
+        jira_table = Table(
+            title="📋  Jira Knowledge Base",
+            box=box.ROUNDED,
+            show_footer=True,
+            header_style="bold cyan",
+        )
+        jira_table.add_column("Project", style="bold white")
+        jira_table.add_column("Chunks (tickets)", justify="right",
+                               footer=f"[bold]{sum(jira_projects.values()):,}[/]")
+
+        for proj in sorted(jira_projects):
+            jira_table.add_row(proj, f"{jira_projects[proj]:,}")
+
+        console.print(jira_table)
+
+        # ── Code repos table ──────────────────────────────────────────────────
+        if repo_chunks:
+            console.print()
+            code_table = Table(
+                title="💻  Code Repository Knowledge Base",
+                box=box.ROUNDED,
+                show_footer=True,
+                header_style="bold cyan",
+            )
+            code_table.add_column("Repository", style="bold white")
+            code_table.add_column("Files indexed", justify="right",
+                                   footer=f"[bold]{sum(len(v) for v in repo_files.values()):,}[/]")
+            code_table.add_column("Chunks", justify="right",
+                                   footer=f"[bold]{sum(repo_chunks.values()):,}[/]")
+
+            for repo in sorted(repo_chunks):
+                code_table.add_row(
+                    repo,
+                    f"{len(repo_files.get(repo, set())):,}",
+                    f"{repo_chunks[repo]:,}",
+                )
+
+            console.print(code_table)
+
+        # ── Summary ───────────────────────────────────────────────────────────
+        console.print()
+        console.print(
+            f"  Total: [bold green]{total:,}[/] documents  "
+            f"([cyan]{sum(jira_projects.values()):,}[/] Jira  +  "
+            f"[magenta]{sum(repo_chunks.values()):,}[/] code chunks)"
+        )
+        console.print()
+
     except RuntimeError as exc:
         console.print(f"[yellow]{exc}[/]")
 
@@ -327,7 +457,7 @@ def kb_coverage() -> None:
 @auth_app.command("bitbucket")
 def auth_bitbucket(
     username: str = typer.Option(..., "--username", "-u", help="Bitbucket username"),
-    token: Optional[str] = typer.Option(None, "--token", "-t", help="API token (prompted if omitted). Create at: Bitbucket → Personal Settings → API tokens"),
+    token: str | None = typer.Option(None, "--token", "-t", help="API token (prompted if omitted). Create at: Bitbucket → Personal Settings → API tokens"),
 ) -> None:
     """Store your Bitbucket API token in the OS keyring.
 
@@ -345,13 +475,13 @@ def auth_bitbucket(
         token = typer.prompt("Bitbucket API token", hide_input=True)
     from oapw.enterprise.connectors.bitbucket import save_credential
     save_credential(username, token)
-    console.print(f"[green]✓[/] API token saved for {username}. Use --username {username} with oapw kb sync --repo.")
+    console.print(f"[green]✓[/] API token saved for {username}. Use --username {username} with qa-team kb sync --repo.")
 
 
 @auth_app.command("atlassian")
 def auth_atlassian(
     email: str = typer.Option(..., "--email", "-e", help="Atlassian account email"),
-    token: Optional[str] = typer.Option(None, "--token", "-t", help="API token (prompted if omitted)"),
+    token: str | None = typer.Option(None, "--token", "-t", help="API token (prompted if omitted)"),
 ) -> None:
     """Store your Atlassian API token in the OS keyring."""
     if not token:
@@ -366,8 +496,8 @@ def auth_atlassian(
 @generate_app.command("from-jira")
 def generate_from_jira(
     ticket: str = typer.Argument(..., help="Jira ticket key, e.g. AUTH-42"),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output directory for the generated test file"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override Ollama model"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output directory for the generated test file"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Override Ollama model"),
     no_kb: bool = typer.Option(False, "--no-kb", help="Skip knowledge base context retrieval"),
     mutate: int = typer.Option(0, "--mutate", help="Also generate N edge-case mutations (0 = disabled)"),
 ) -> None:
@@ -377,8 +507,8 @@ def generate_from_jira(
 
 async def _generate_from_jira(
     ticket_key: str,
-    out_dir: Optional[Path],
-    model: Optional[str],
+    out_dir: Path | None,
+    model: str | None,
     use_kb: bool,
     mutate: int,
 ) -> None:
@@ -412,9 +542,9 @@ async def _generate_from_jira(
 @generate_app.command("from-story")
 def generate_from_story(
     story: str = typer.Argument(..., help="User story text, e.g. 'As a user I want to reset my password'"),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output directory"),
-    feature: Optional[str] = typer.Option(None, "--feature", "-f", help="Short feature name for the filename"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override Ollama model"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output directory"),
+    feature: str | None = typer.Option(None, "--feature", "-f", help="Short feature name for the filename"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Override Ollama model"),
     no_kb: bool = typer.Option(False, "--no-kb", help="Skip knowledge base context retrieval"),
 ) -> None:
     """Generate a pytest test file from a plain-text user story."""
@@ -423,9 +553,9 @@ def generate_from_story(
 
 async def _generate_from_story(
     story: str,
-    out_dir: Optional[Path],
+    out_dir: Path | None,
     feature_name: str,
-    model: Optional[str],
+    model: str | None,
     use_kb: bool,
 ) -> None:
     from oapw.generators.from_user_story import UserStoryGenerator
@@ -444,9 +574,9 @@ async def _generate_from_story(
 @generate_app.command("smoke")
 def generate_smoke(
     url: str = typer.Argument(..., help="Base URL to crawl, e.g. http://localhost:3000"),
-    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output directory"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output directory"),
     max_pages: int = typer.Option(10, "--max-pages", help="Maximum pages to crawl"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override Ollama model"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Override Ollama model"),
 ) -> None:
     """Crawl a live URL and generate smoke tests for discovered pages."""
     asyncio.run(_generate_smoke(url, out, max_pages, model))
@@ -454,9 +584,9 @@ def generate_smoke(
 
 async def _generate_smoke(
     url: str,
-    out_dir: Optional[Path],
+    out_dir: Path | None,
     max_pages: int,
-    model: Optional[str],
+    model: str | None,
 ) -> None:
     from oapw.generators.crawler import SmokeTestCrawler
     crawler = SmokeTestCrawler(model=model)
@@ -472,34 +602,104 @@ async def _generate_smoke(
             console.print(r.test.code)
 
 
+# ── Environment URL resolver (service names and aliases live in oapw.team.envs) ─────────
+
+def _resolve_env(env_name: str, service: str = "") -> tuple[str, str, dict[str, str]]:
+    """Return (base_url, api_url, all_service_urls) for the given environment.
+
+    Args:
+        env_name: dev | qa | rc | stg (production is not a target)  (or aliases: release, staging, production)
+        service:  which service to use as the primary base URL (default: the project's main web app)
+
+    Returns a 3-tuple:
+        base_url        → OAPW_APP_BASE_URL override
+        api_url         → OAPW_APP_API_BASE_URL override
+        all_urls        → dict of {service_name: url} for all services in this env
+    """
+    from oapw.team.envs import EnvError, load_env
+
+    try:
+        profile = load_env(env_name)  # refuses production (owner's decision, 15 Dec 2026)
+    except EnvError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    base_url = profile.url(service) or profile.web_url
+    return base_url, profile.api_url, dict(profile.services)
+
+
+def _apply_env(env_name: str, service: str = "") -> tuple[str, dict[str, str]]:
+    """Apply env URLs to os.environ and return (base_url, all_urls).
+
+    Must be called before get_config() is invoked so config picks up the values.
+    """
+    import os
+    base_url, api_url, all_urls = _resolve_env(env_name, service)
+    os.environ["OAPW_APP_BASE_URL"] = base_url
+    if api_url:
+        os.environ["OAPW_APP_API_BASE_URL"] = api_url
+    return base_url, all_urls
+
+
 # ── oapw run ─────────────────────────────────────────────────────────────────
 
 @run_app.command("goal")
 def run_goal(
     goal: str = typer.Argument(..., help="Natural language goal to achieve in the browser"),
-    url: str = typer.Option(..., "--url", "-u", help="Starting URL to navigate to"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Ollama model override"),
-    max_steps: int = typer.Option(50, "--max-steps", help="Hard cap on total steps"),
-    max_retries: int = typer.Option(2, "--max-retries", help="Retries per failed step"),
-    interactive: bool = typer.Option(False, "--interactive", "-i", help="Enable human-in-loop console prompts"),
+    url: str | None = typer.Option(None, "--url", "-u", help="Starting URL (full URL, or the name of one of the environment's services, e.g. web, admin)"),
+    env: str | None = typer.Option(None, "--env", "-e", help="Target environment: dev | qa | rc | stg (production is not a target)"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Ollama model override"),
+    mode: str = typer.Option("step", "--mode", help="Execution mode: 'step' (default, action-by-action) or 'script' (Webwright-style, generates reusable .py)"),
+    max_steps: int = typer.Option(50, "--max-steps", help="Hard cap on total steps (step mode only)"),
+    max_retries: int = typer.Option(2, "--max-retries", help="Retries per failed step (step mode only)"),
+    interactive: bool = typer.Option(False, "--interactive", "-i", help="Enable human-in-loop console prompts (step mode only)"),
     headless: bool = typer.Option(True, "--headless/--no-headless", help="Run browser headlessly"),
+    report: bool = typer.Option(False, "--report", help="Generate an HTML + JSON report in .oapw/reports/"),
+    junit: bool = typer.Option(False, "--junit", help="Also write a JUnit XML file alongside the HTML report"),
+    save_as: Path | None = typer.Option(None, "--save-as", help="Save the generated script to this path (script mode only)"),
 ) -> None:
     """Run an AI agent to achieve a natural-language GOAL in a live browser.
 
+    Step mode (default): action-by-action execution with self-healing locators.
+    Script mode (--mode script): generates a reusable Playwright Python file.
+
     Example::
 
-        oapw run goal "Add the first product to cart and verify the cart badge shows 1" \\
-            --url http://localhost:3000/shop
+        oapw run goal "Navigate to the worker list" --env qa
+        oapw run goal "Test the login flow" --env qa --mode script --report
+        oapw run goal "Open the reports page" --env qa --url reports
     """
+    import os
+    resolved_url = url or ""
+    resolved_env = env or ""
+
+    if env:
+        service = url if url and not url.startswith("http") else ""
+        base_url, all_urls = _apply_env(env, service)
+        if not resolved_url or not resolved_url.startswith("http"):
+            resolved_url = base_url
+        env_line = f"  [dim]env: {env}  ({', '.join(f'{k}={v}' for k, v in list(all_urls.items())[:3])} …)[/]"
+        console.print(env_line)
+    elif not resolved_url:
+        resolved_url = os.environ.get("OAPW_APP_BASE_URL", "http://localhost:3000")
+
+    if mode not in ("step", "script"):
+        console.print(f"[red]Unknown --mode '{mode}'. Use 'step' or 'script'.[/]")
+        raise typer.Exit(1)
+
     asyncio.run(
         _run_goal(
             goal=goal,
-            url=url,
+            url=resolved_url,
+            env=resolved_env,
             model=model,
+            mode=mode,
             max_steps=max_steps,
             max_retries=max_retries,
             interactive=interactive,
             headless=headless,
+            report=report,
+            junit=junit,
+            save_as=save_as,
         )
     )
 
@@ -507,12 +707,46 @@ def run_goal(
 async def _run_goal(
     goal: str,
     url: str,
-    model: Optional[str],
+    env: str,
+    model: str | None,
+    mode: str,
     max_steps: int,
     max_retries: int,
     interactive: bool,
     headless: bool,
+    report: bool,
+    junit: bool,
+    save_as: Path | None,
 ) -> None:
+
+    console.print(f"[bold]Goal:[/] {goal}")
+    console.print(f"[bold]URL :[/] {url}  [dim][mode: {mode}][/]\n")
+
+    import time as _time
+    wall_start = _time.monotonic()
+
+    if mode == "script":
+        await _run_goal_script(goal, url, env, model, headless, report, junit, save_as, wall_start)
+    else:
+        await _run_goal_step(goal, url, env, model, max_steps, max_retries,
+                             interactive, headless, report, junit, wall_start)
+
+
+async def _run_goal_step(
+    goal: str,
+    url: str,
+    env: str,
+    model: str | None,
+    max_steps: int,
+    max_retries: int,
+    interactive: bool,
+    headless: bool,
+    report: bool,
+    junit: bool,
+    wall_start: float,
+) -> None:
+    import time as _time
+
     from oapw.agents.hooks import ConsoleHook, HookEvent, HookRegistry
     from oapw.agents.runner import AgentRunner
     from oapw.core.browser import managed_browser
@@ -524,22 +758,13 @@ async def _run_goal(
         hooks.register(HookEvent.LOOP_DETECTED, hook)
         hooks.register(HookEvent.PLAN_READY, hook)
 
-    runner = AgentRunner(
-        model=model,
-        hooks=hooks,
-        max_steps=max_steps,
-        max_retries=max_retries,
-    )
-
-    console.print(f"[bold]Goal:[/] {goal}")
-    console.print(f"[bold]URL :[/] {url}\n")
+    runner = AgentRunner(model=model, hooks=hooks, max_steps=max_steps, max_retries=max_retries)
 
     async with managed_browser(headless=headless) as mgr:
         async with mgr.new_page() as page:
             await page.goto(url)
             result = await runner.run(goal, page)
 
-    # Report
     status_color = "green" if result.ok else "red"
     console.print(
         f"\n[{status_color}][bold]Status:[/bold] {result.status.value}[/]"
@@ -552,7 +777,104 @@ async def _run_goal(
             console.print(f"  • {s.step.description}: {s.error}")
     if result.error:
         console.print(f"[red]Error:[/] {result.error}")
+
+    if report:
+        from oapw.reporting.builder import ReportBuilder, RunReport, StepReport
+        step_reports = [
+            StepReport(
+                action=r.step.action.value,
+                description=r.step.description or "",
+                passed=r.success,
+                duration_ms=r.duration_ms,
+                error=r.error or "",
+                screenshot=str(getattr(r, "screenshot", "") or ""),
+                kb_context_used=False,
+            )
+            for r in result.steps_executed
+        ]
+        run_report = RunReport(
+            goal=goal, env=env, url=url, mode="step",
+            status="passed" if result.ok else "failed",
+            duration_seconds=(_time.monotonic() - wall_start),
+            steps=step_reports,
+            assertions_passed=sum(1 for r in result.steps_executed if r.success and r.step.action.value == "assert"),
+            assertions_failed=sum(1 for r in result.steps_executed if not r.success and r.step.action.value == "assert"),
+        )
+        report_dir = ReportBuilder().build(run_report, junit=junit)
+        console.print(f"\n[bold]Report:[/] {report_dir}")
+        console.print(f"  HTML: {report_dir / 'report.html'}")
+        if junit:
+            console.print(f"  JUnit: {report_dir / 'junit.xml'}")
+
     if not result.ok:
+        raise typer.Exit(1)
+
+
+async def _run_goal_script(
+    goal: str,
+    url: str,
+    env: str,
+    model: str | None,
+    headless: bool,
+    report: bool,
+    junit: bool,
+    save_as: Path | None,
+    wall_start: float,
+) -> None:
+    import time as _time
+
+    from oapw.agents.script_executor import ScriptExecutor
+    from oapw.agents.script_planner import ScriptPlanner
+    from oapw.core.browser import managed_browser
+
+    def _get_rag_safe():
+        try:
+            from oapw.knowledge.rag import get_rag_retriever
+            return get_rag_retriever()
+        except Exception:
+            return None
+
+    rag = _get_rag_safe()
+    planner = ScriptPlanner(model=model, rag=rag)
+    executor = ScriptExecutor(planner=planner)
+
+    console.print("[dim]Generating Playwright script…[/]")
+    async with managed_browser(headless=headless) as mgr:
+        async with mgr.new_page() as page:
+            await page.goto(url)
+            script = await planner.plan(goal, page)
+
+    console.print(f"[dim]Script generated ({len(script.splitlines())} lines). Running…[/]")
+    result = await executor.execute(script, goal=goal, save_as=save_as)
+
+    status_color = "green" if result.passed else "red"
+    console.print(
+        f"\n[{status_color}][bold]{'PASSED' if result.passed else 'FAILED'}[/bold][/]"
+        f"  (iterations: {result.iterations}, "
+        f"assertions: {result.assertions_passed} passed / {result.assertions_failed} failed)"
+    )
+    console.print(f"[bold]Script:[/] {result.script_path}")
+    if result.output:
+        console.print("\n[dim]--- Output ---[/]")
+        console.print(result.output[-2000:])
+    if result.error and not result.passed:
+        console.print("\n[red]--- Error ---[/]")
+        console.print(result.error[-1000:])
+
+    if report:
+        from oapw.reporting.builder import ReportBuilder, RunReport
+        run_report = RunReport(
+            goal=goal, env=env, url=url, mode="script",
+            status="passed" if result.passed else "failed",
+            duration_seconds=(_time.monotonic() - wall_start),
+            script_path=str(result.script_path),
+            assertions_passed=result.assertions_passed,
+            assertions_failed=result.assertions_failed,
+        )
+        report_dir = ReportBuilder().build(run_report, junit=junit)
+        console.print(f"\n[bold]Report:[/] {report_dir}")
+
+    if not result.passed:
         raise typer.Exit(1)
 
 
@@ -561,7 +883,9 @@ async def _run_goal(
 @app.command("qa")
 def qa_run(
     goal: str = typer.Argument(..., help="Natural language QA goal"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="Ollama model override"),
+    env: str | None = typer.Option(None, "--env", "-e", help="Target environment: dev | qa | rc | stg (production is not a target)"),
+    service: str | None = typer.Option(None, "--service", "-s", help="Service to test: the name of one of the environment's services (default: the main web app)"),
+    model: str | None = typer.Option(None, "--model", "-m", help="Ollama model override"),
     top_k: int = typer.Option(20, "--top-k", help="Max tests to select"),
     no_investigate: bool = typer.Option(False, "--no-investigate", help="Skip investigation step"),
     no_report: bool = typer.Option(False, "--no-report", help="Suppress console report"),
@@ -573,9 +897,21 @@ def qa_run(
 
     Example::
 
-        oapw qa "regression of the login flow on QA"
-        oapw qa "smoke test checkout on staging" --top-k 5
+        oapw qa "regression of the login flow" --env qa
+        oapw qa "smoke test the reports page" --env qa --service reports
+        oapw qa "smoke test checkout on staging" --env stg --top-k 5
     """
+    if env:
+        base_url, all_urls = _apply_env(env, service or "")
+        svc = service or "web"
+        console.print(f"  [bold]Environment:[/] {env.upper()}  →  {base_url}")
+        if len(all_urls) > 1:
+            console.print(
+                "  [dim]Other services: "
+                + "  ".join(f"{k}={v}" for k, v in list(all_urls.items()) if k != (svc + "_web").replace("-", "_"))[:120]
+                + "[/]"
+            )
+
     asyncio.run(
         _qa_run(
             goal=goal,
@@ -589,7 +925,7 @@ def qa_run(
 
 async def _qa_run(
     goal: str,
-    model: Optional[str],
+    model: str | None,
     top_k: int,
     investigate: bool,
     print_report: bool,
@@ -651,7 +987,7 @@ def init_project(
         dest.write_text(content, encoding="utf-8")
         written.append(rel_path)
 
-    console.print(f"\n[bold]Initialised oapw project in[/] {target}\n")
+    console.print(f"\n[bold]Initialised a test project in[/] {target}\n")
     for f in written:
         console.print(f"  [green]created[/] {f}")
     for f in skipped:
@@ -666,7 +1002,7 @@ def init_project(
     )
 
 
-_INIT_CONFTEST = '''"""Project conftest — oapw fixtures are available automatically via the plugin."""
+_INIT_CONFTEST = '''"""Project conftest — QA Agent Team fixtures are available automatically via the plugin."""
 
 from __future__ import annotations
 import os
@@ -730,8 +1066,8 @@ async def test_home_page_performance(oapw_page, oapw_performance, base_url):
 
 @app.command()
 def version() -> None:
-    """Print the oapw version."""
-    console.print(f"oapw [bold]{__version__}[/]")
+    """Print the QA Agent Team version."""
+    console.print(f"QA Agent Team [bold]{__version__}[/]")
 
 
 if __name__ == "__main__":

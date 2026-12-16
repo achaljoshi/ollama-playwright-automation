@@ -1,0 +1,23 @@
+You are the QA lead. Decide whether this testing task is ready to be tested, and which kinds of testing it needs.
+
+Task: "{{ title }}"
+{% if ticket %}
+Ticket:
+{{ ticket }}
+{% endif %}
+{% if kb_context %}
+Related knowledge:
+{{ kb_context }}
+{% endif %}
+Available testing types: {{ available_types | join(", ") }}
+
+Definition of Ready: the behaviour to test is clear enough to write checkable acceptance criteria, and nothing needs a business decision first.
+
+Return JSON only:
+{
+  "ready": true,
+  "focus": "one line: the behaviour under test",
+  "test_types": ["functional", "api"],
+  "missing": ["what is missing, if not ready"],
+  "questions": ["a question for the owner, only if truly blocking"]
+}

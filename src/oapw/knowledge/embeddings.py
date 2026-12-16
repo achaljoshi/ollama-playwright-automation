@@ -6,8 +6,8 @@ import hashlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from oapw.core.ollama_client import OllamaClient
     from oapw.cache.manager import CacheManager
+    from oapw.core.ollama_client import OllamaClient
 
 _EMBED_MODEL = "nomic-embed-text"
 
@@ -17,19 +17,19 @@ class EmbeddingService:
 
     def __init__(
         self,
-        ollama: "OllamaClient | None" = None,
-        cache: "CacheManager | None" = None,
+        ollama: OllamaClient | None = None,
+        cache: CacheManager | None = None,
     ) -> None:
         self._ollama = ollama
         self._cache = cache
 
-    def _get_ollama(self) -> "OllamaClient":
+    def _get_ollama(self) -> OllamaClient:
         if self._ollama is None:
             from oapw.core.ollama_client import get_ollama_client
             self._ollama = get_ollama_client()
         return self._ollama
 
-    def _get_cache(self) -> "CacheManager":
+    def _get_cache(self) -> CacheManager:
         if self._cache is None:
             from oapw.cache.manager import get_cache
             self._cache = get_cache()
@@ -45,7 +45,20 @@ class EmbeddingService:
         cached = self._get_cache().get_llm(key)
         if cached and isinstance(cached, list):
             return cached
-        vector = await self._get_ollama().embed(text, model=_EMBED_MODEL)
+        from oapw.core.ollama_client import OllamaError
+        piece = text
+        for _ in range(4):
+            try:
+                vector = await self._get_ollama().embed(piece, model=_EMBED_MODEL)
+                break
+            except OllamaError as exc:
+                # Dense text (tables, minified code) can hold more tokens than the model takes:
+                # embed the first half instead of losing the whole chunk.
+                if "context length" not in str(exc) or len(piece) < 200:
+                    raise
+                piece = piece[: len(piece) // 2]
+        else:
+            raise OllamaError("text too long to embed, even after shortening it")
         self._get_cache().set_llm(key, vector)
         return vector
 

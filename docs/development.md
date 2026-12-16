@@ -1,6 +1,6 @@
 # Development Guide
 
-> Contributing to oapw, running tests, adding new capabilities.
+> Contributing to QA Agent Team, running tests, adding new capabilities.
 
 ---
 
@@ -22,8 +22,8 @@
 
 ```bash
 # Clone and install all dev dependencies
-git clone https://github.com/your-org/oapw
-cd oapw
+git clone https://github.com/your-org/qa-agent-team
+cd qa-agent-team
 poetry install --extras knowledge
 
 # Install Playwright browsers
@@ -34,7 +34,7 @@ ollama pull qwen2.5:3b
 ollama pull nomic-embed-text
 
 # Verify
-poetry run oapw doctor
+poetry run qa-team doctor
 ```
 
 ---

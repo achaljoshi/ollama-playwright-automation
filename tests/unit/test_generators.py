@@ -11,19 +11,17 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-from oapw.generators.models import GeneratedTest, GenerationResult, MutatedTest
+from oapw.cache.manager import CacheManager
+from oapw.generators.crawler import _url_to_test_name
 from oapw.generators.from_jira import (
     JiraTestGenerator,
-    _strip_fences,
     _is_valid_python,
     _safe_module_name,
+    _strip_fences,
 )
 from oapw.generators.from_user_story import UserStoryGenerator
-from oapw.generators.crawler import SmokeTestCrawler, _url_to_test_name
-from oapw.generators.mutator import EdgeCaseMutator, MUTATION_TYPES
-from oapw.cache.manager import CacheManager
-
+from oapw.generators.models import GeneratedTest, GenerationResult, MutatedTest
+from oapw.generators.mutator import MUTATION_TYPES, EdgeCaseMutator
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 

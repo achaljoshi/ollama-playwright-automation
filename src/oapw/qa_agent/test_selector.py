@@ -16,9 +16,10 @@ Usage::
 
 from __future__ import annotations
 
+from typing import Any
+
 from oapw.qa_agent.memory import QaMemory
 from oapw.qa_agent.models import QaGoal, TestCandidate, TestScope
-
 
 _SCOPE_PRIORITY_MAP: dict[TestScope, list[str]] = {
     TestScope.CRITICAL: ["critical", "high"],
@@ -43,7 +44,7 @@ class TestSelector:
     def __init__(
         self,
         memory: QaMemory | None = None,
-        kb: object | None = None,  # KnowledgeBase — avoid hard import
+        kb: Any = None,  # KnowledgeBase — avoid hard import
     ) -> None:
         self._memory = memory or QaMemory()
         self._kb = kb

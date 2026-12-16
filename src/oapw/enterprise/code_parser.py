@@ -133,13 +133,15 @@ _CS_CLASS = re.compile(
     re.MULTILINE,
 )
 _CS_METHOD = re.compile(
-    r"(?:public|private|protected|internal|static|virtual|override|"
-    r"abstract|async|sealed|new)\s+"
-    r"(?:(?:Task|ValueTask|IEnumerable|IAsyncEnumerable|List|IList|IReadOnlyList|"
-    r"IEnumerable|IDictionary|Dictionary|HashSet|ISet|"
-    r"string|int|bool|void|double|float|long|object|var|dynamic|"
-    r"[\w<>\[\], ?]+)\s+)+"
-    r"(\w+)\s*\([^)]{0,200}\)\s*(?:where[^{]+)?\s*\{",
+    # One or more access/modifier keywords
+    r"(?:public|private|protected|internal|static|virtual|override|abstract|async|sealed|new)"
+    r"(?:\s+(?:public|private|protected|internal|static|virtual|override|abstract|async|sealed|new))*"
+    r"\s+"
+    # Return type: one "word" token (handles generics via \S+ bounded by length)
+    r"[A-Za-z_][\w<>\[\],.? ]{0,80}\s+"
+    # Method name + params (non-backtracking param capture up to 200 chars)
+    r"([A-Za-z_]\w*)\s*\([^)]{0,200}\)"
+    r"(?:\s*where\s+[^{]{0,100})?\s*\{",
     re.MULTILINE,
 )
 

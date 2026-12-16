@@ -18,6 +18,7 @@ Usage::
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -134,7 +135,7 @@ class PerformanceCapture:
         self._observe_lcp = observe_lcp
         self._lcp_wait_ms = lcp_wait_ms
 
-    async def capture(self, page: "Page") -> PerformanceMetrics:
+    async def capture(self, page: Page) -> PerformanceMetrics:
         """Capture performance metrics from *page*.
 
         The page must already be navigated to the target URL.
@@ -160,7 +161,7 @@ class PerformanceCapture:
 
         return metrics
 
-    async def _measure_lcp(self, page: "Page") -> float:
+    async def _measure_lcp(self, page: Page) -> float:
         """Install a PerformanceObserver and wait for LCP entry."""
         _lcp_js = """
         new Promise((resolve) => {
@@ -179,7 +180,7 @@ class PerformanceCapture:
         """ % self._lcp_wait_ms
 
         try:
-            lcp = await page.evaluate(_lcp_js, timeout=self._lcp_wait_ms + 5000)
+            lcp = await asyncio.wait_for(page.evaluate(_lcp_js), timeout=(self._lcp_wait_ms + 5000) / 1000)
             return float(lcp or 0)
         except Exception:
             return 0.0

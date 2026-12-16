@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import pytest
 
-
 # ── Config ────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -50,8 +49,9 @@ async def oapw_page(oapw_config):
     Tracing can be enabled via ``OAPW_BROWSER_TRACE=1`` in the environment.
     """
     import os
-    from oapw.core.browser import managed_browser
+
     from oapw.core.ai_page import AiPage
+    from oapw.core.browser import managed_browser
 
     trace = os.getenv("OAPW_BROWSER_TRACE", "0") == "1"
     async with managed_browser() as mgr:

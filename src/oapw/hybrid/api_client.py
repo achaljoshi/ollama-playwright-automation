@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from oapw.cache.manager import get_cache
 
@@ -46,7 +46,7 @@ def _cache_key(method: str, url: str, params: dict | None) -> str:
 class ApiResponse:
     """Thin wrapper around Playwright's APIResponse for convenience."""
 
-    def __init__(self, pw_response: "APIResponse") -> None:
+    def __init__(self, pw_response: APIResponse) -> None:
         self._r = pw_response
 
     @property
@@ -94,7 +94,7 @@ class ApiClient:
 
     def __init__(
         self,
-        request_context: "APIRequestContext",
+        request_context: APIRequestContext,
         base_url: str = "",
         cache=None,
     ) -> None:
