@@ -1,11 +1,13 @@
 """FastAPI app behind the QA team's web page.
 
-Safety for a local server:
-  * it binds to 127.0.0.1 only (see ``oapw serve``);
+Safety:
+  * it binds to 127.0.0.1 only (see ``oapw serve``); hosting puts a tunnel in front;
   * requests whose Host header is not this server are refused (DNS-rebinding);
+  * when hosted, a single-user login (``oapw.web.auth``) gates every page and API
+    call — the per-run token below is CSRF protection, not authentication;
   * every state-changing request must carry the per-run token embedded in the page, so another web
     site open in the same browser cannot drive it (cross-site request forgery);
-  * secrets go into the OS keyring and are never returned by any endpoint.
+  * secrets go into the secret backend and are never returned by any endpoint.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from oapw import project as projects
 from oapw.web.jobs import JobManager
@@ -28,9 +30,10 @@ _OLLAMA_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
 
 
 def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_scheduler: bool = True,
-               manage_system: bool = True) -> FastAPI:
+               manage_system: bool = True, auth: bool | None = None) -> FastAPI:
     """``start_scheduler`` and ``manage_system`` (start Ollama with the app, stop it with the app) are
-    turned off in tests."""
+    turned off in tests. ``auth`` forces the login gate on/off; ``None`` resolves it from
+    ``OAPW_WEB_AUTH`` / hosted use / an existing password (see ``oapw.web.auth``)."""
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -55,13 +58,114 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     jobs = JobManager()
     app.state.token, app.state.jobs = token, jobs
 
+    from oapw.web import auth as web_auth
+
+    auth_enabled = web_auth.resolve_auth_enabled(extra_hosts, auth)
+    web_auth_state = web_auth.WebAuth() if auth_enabled else None
+    if web_auth_state is not None:
+        web_auth_state.start()
+    app.state.auth_enabled, app.state.auth = auth_enabled, web_auth_state
+
+    def _set_session_cookie(response: Response, request: Request) -> None:
+        assert web_auth_state is not None
+        response.set_cookie(
+            web_auth.SESSION_COOKIE, web_auth_state.sessions.create(),
+            max_age=web_auth.SESSION_TTL_SECONDS, path="/", httponly=True,
+            samesite="lax", secure=web_auth.cookie_secure(request),
+        )
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        # 1) Host allowlist (DNS-rebinding) — always first, even for /login.
         if request.headers.get("host", "") not in allowed_hosts:
             return JSONResponse({"detail": "unknown host"}, status_code=403)
-        if request.method not in ("GET", "HEAD") and request.headers.get("x-oapw-token") != token:
+        path = request.url.path
+        # 2) Login gate (when enabled).
+        if web_auth_state is not None and not web_auth.is_public_path(path):
+            if web_auth_state.setup_mode:
+                if web_auth.is_api_path(path):
+                    return JSONResponse({"detail": "setup required"}, status_code=401)
+                return RedirectResponse("/setup", status_code=302)
+            if not web_auth_state.authenticated(request):
+                if web_auth.is_api_path(path):
+                    return JSONResponse({"detail": "login required"}, status_code=401)
+                return RedirectResponse("/login", status_code=302)
+        elif web_auth_state is not None and path == "/login" and web_auth_state.setup_mode:
+            return RedirectResponse("/setup", status_code=302)
+        # 3) CSRF token for mutations (login/setup posts are exempt: no page token exists yet).
+        if (request.method not in ("GET", "HEAD") and path not in ("/login", "/setup")
+                and request.headers.get("x-oapw-token") != token):
             return JSONResponse({"detail": "missing or wrong token"}, status_code=403)
         return await call_next(request)
+
+    # ── Login / setup / logout ─────────────────────────────────────────────
+
+    def _auth_page(name: str) -> HTMLResponse:
+        html = (STATIC / name).read_text(encoding="utf-8")
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request):
+        if web_auth_state is None or web_auth_state.authenticated(request):
+            return RedirectResponse("/", status_code=302)
+        return _auth_page("login.html")
+
+    @app.post("/login")
+    async def login(request: Request, body: dict[str, Any] = Body(...)):
+        if web_auth_state is None:
+            return RedirectResponse("/", status_code=303)
+        key = web_auth.client_key(request)
+        if web_auth_state.limiter.locked(key):
+            return JSONResponse({"detail": "too many failed attempts; try again in a few minutes"},
+                                status_code=429)
+        if not web_auth.verify_password(str(body.get("password", "")), web_auth.get_password_hash()):
+            web_auth_state.limiter.record_failure(key)
+            return JSONResponse({"detail": "wrong password"}, status_code=401)
+        web_auth_state.limiter.reset(key)
+        response = RedirectResponse("/", status_code=303)
+        _set_session_cookie(response, request)
+        return response
+
+    @app.get("/setup", response_class=HTMLResponse)
+    async def setup_page(request: Request):
+        if web_auth_state is None or not web_auth_state.setup_mode:
+            return RedirectResponse("/login" if web_auth_state else "/", status_code=302)
+        return _auth_page("setup.html")
+
+    @app.post("/setup")
+    async def setup(request: Request, body: dict[str, Any] = Body(...)):
+        if web_auth_state is None or not web_auth_state.setup_mode:
+            return JSONResponse({"detail": "setup is not pending"}, status_code=409)
+        if not web_auth.verify_setup_code(str(body.get("code", ""))):
+            web_auth_state.setup_failures += 1
+            if web_auth_state.setup_failures >= web_auth.MAX_SETUP_FAILURES:
+                web_auth.ensure_setup_code()
+                web_auth_state.setup_failures = 0
+                return JSONResponse({"detail": "invalid setup code; a new code was generated"},
+                                    status_code=403)
+            return JSONResponse({"detail": "invalid setup code"}, status_code=403)
+        password = str(body.get("password", ""))
+        if len(password) < web_auth.MIN_PASSWORD_LEN:
+            return JSONResponse(
+                {"detail": f"password must be at least {web_auth.MIN_PASSWORD_LEN} characters"},
+                status_code=400)
+        try:
+            web_auth.set_password(password)
+        except Exception as exc:  # secret backend read-only (env) or unavailable
+            return JSONResponse({"detail": f"could not store the password: {exc}"}, status_code=503)
+        web_auth.clear_setup_code()
+        web_auth_state.setup_failures = 0
+        response = RedirectResponse("/", status_code=303)
+        _set_session_cookie(response, request)
+        return response
+
+    @app.post("/logout")
+    async def logout(request: Request):
+        if web_auth_state is not None:
+            web_auth_state.sessions.invalidate(request.cookies.get(web_auth.SESSION_COOKIE, ""))
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(web_auth.SESSION_COOKIE, path="/")
+        return response
 
     def need_project() -> projects.Project:
         p = projects.current()
