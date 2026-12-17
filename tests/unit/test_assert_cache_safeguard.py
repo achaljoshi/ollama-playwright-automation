@@ -29,7 +29,7 @@ class FakeOllama:
 
         return hashlib.blake2b(f"{model}:{temperature}:{prompt}".encode(), digest_size=16).hexdigest()
 
-    async def generate_structured(self, prompt, schema, model, temperature):
+    async def generate_structured(self, prompt, schema, model=None, temperature=0.0, system=None, **kw):
         self.calls += 1
         if schema is AssertionResult:
             passed = "Cart: 1 item" in prompt

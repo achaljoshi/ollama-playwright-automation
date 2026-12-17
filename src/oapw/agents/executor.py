@@ -206,15 +206,16 @@ class Executor:
             prompt = prompts.render(
                 "assert.j2",
                 assertion=assertion,
-                page_text=page_text,
-                dom_context=dom_ctx,
-                kb_context=kb_context,
+                page_text=prompts.fence("page-text", page_text),
+                dom_context=prompts.fence("page-elements", dom_ctx),
+                kb_context=prompts.fence("knowledge-base", kb_context) if kb_context else "",
             )
             result = await self._ollama.generate_structured(
                 prompt=prompt,
                 schema=AssertionResult,
                 model=self._model,
                 temperature=0.0,
+                system=prompts.DATA_RULE,
             )
             if not _assert_cache_disabled():
                 self._cache.set_llm(cache_key, result.model_dump())
@@ -239,13 +240,14 @@ class Executor:
         prompt = prompts.render(
             "extract.j2",
             query=query,
-            page_text=page_text,
+            page_text=prompts.fence("page-text", page_text),
         )
         result = await self._ollama.generate_structured(
             prompt=prompt,
             schema=ExtractionResult,
             model=self._model,
             temperature=0.0,
+            system=prompts.DATA_RULE,
         )
         if not _assert_cache_disabled():
             self._cache.set_llm(cache_key, result.model_dump())

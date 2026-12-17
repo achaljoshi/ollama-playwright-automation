@@ -442,3 +442,21 @@ def test_gate_flags_unsupported_deterministic_claims_and_recomputes_overall():
     assert result.ok and result.overall == "unverified"
     assert any("looks right" in w and "no compared values" in w for w in result.warnings)
     assert not any("checked properly" in w for w in result.warnings)
+
+
+async def test_model_unavailable_blocks_the_item_with_the_reason():
+    from oapw.llm.base import ModelUnavailable
+
+    class Needy(QaAgent):
+        name = "fake_needy"
+        reviewable = False
+
+        async def run(self, ctx):
+            raise ModelUnavailable("the step agent needs Ollama")
+
+    registry.register(Needy)
+    task = board.create_task("t", "qa")
+    item = board.add_item(task.id, "fake_needy", "work")
+    await dispatcher.dispatch_once()
+    final = board.get_item(item.id)
+    assert final.stage == "blocked" and "model unavailable: the step agent needs Ollama" in final.reason

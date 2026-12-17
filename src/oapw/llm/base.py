@@ -27,6 +27,10 @@ class BudgetReached(ProviderError):
     """The run's or the month's model budget is used up; no more model calls until it is raised."""
 
 
+class ModelUnavailable(ProviderError):
+    """The model this work needs cannot be reached; the item is blocked up front with the reason."""
+
+
 @dataclass
 class Usage:
     input: int = 0

@@ -23,7 +23,7 @@ from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from oapw.llm.base import BudgetReached, Refused
+from oapw.llm.base import BudgetReached, ModelUnavailable, Refused
 from oapw.team import agents as registry
 from oapw.team import approvals, board, gates, ledger
 from oapw.team.agents.base import AgentContext, AgentResult
@@ -189,6 +189,8 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
                        llm=TeamLLM(item.agent_type, cfg.model, task_id=task.id), config=cfg, rag=_rag(), answers=answers)
 
     agent = agent_cls()
+    from oapw.llm import usage as _usage
+    _task_token = _usage.set_task_context(task.id)
     try:
         async with AsyncExitStack() as stack:
             if agent_cls.needs_browser:
@@ -219,6 +221,11 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
         ledger.log(item.agent_type, "budget", f"{item.id}: {exc}", task.id)
         board.move(item.id, "blocked", ACTOR, f"model budget: {exc}", evidence_dir=str(evidence.dir))
         return
+    except ModelUnavailable as exc:   # no retry: the model has to become reachable first
+        evidence.save()
+        ledger.log(item.agent_type, "model-unavailable", f"{item.id}: {exc}", task.id)
+        board.move(item.id, "blocked", ACTOR, f"model unavailable: {exc}", evidence_dir=str(evidence.dir))
+        return
     except Refused as exc:         # the model declined: a person has to look, retrying will not help
         evidence.save()
         ledger.log(item.agent_type, "model-refused", f"{item.id}: {exc}", task.id)
@@ -229,6 +236,8 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
         ledger.log(item.agent_type, "error", f"{item.id}: {type(exc).__name__}: {exc}", task.id)
         _retry_or_end(item, cfg.max_attempts, "failed", f"{type(exc).__name__}: {exc}")
         return
+    finally:
+        _usage.reset_task_context(_task_token)
 
     evidence.blocked_requests = policy.blocked
     evidence.save()

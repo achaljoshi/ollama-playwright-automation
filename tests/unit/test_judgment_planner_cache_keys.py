@@ -38,7 +38,7 @@ class FakeOllama:
             f"{model}:{temperature}:{prompt}".encode(), digest_size=16
         ).hexdigest()
 
-    async def generate_structured(self, prompt, schema, model, temperature):
+    async def generate_structured(self, prompt, schema, model=None, temperature=0.0, system=None, **kw):
         self.calls += 1
         if schema is _JudgmentResponse:
             # Classification flips with the expected behaviour in the prompt.

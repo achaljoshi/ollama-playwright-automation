@@ -141,27 +141,45 @@ class TeamLLM:
                    f"out={u.output} ${usd:.4f}"
                    + (f" tools={len(result.tool_calls)}" if result.tool_calls else ""), self.task_id)
 
-    async def _run(self, call, intent: str, temperature: float) -> Completion:
+    async def _run(self, call, intent: str, temperature: float, prompt_chars: int = 0, turns: int = 1) -> Completion:
         model, r = await self.route(intent)
         provider = self.provider()
         opts = self._options(model, r, temperature)
         if provider.capability.local:
             async with _lock():
-                return await call(provider, opts)
-        usage.check(self.task_id)
-        async with _sem():
-            result = await call(provider, opts)
+                client = provider._ollama() if hasattr(provider, "_ollama") else None
+                if client is not None:
+                    client.suppress_record_hook = True     # _record below is this call's ledger line
+                try:
+                    result = await call(provider, opts)
+                finally:
+                    if client is not None:
+                        client.suppress_record_hook = False
+            self._record(result, model, r.intent, provider.name)
+            return result
+        # Fail closed: an unpriced model is refused, and the estimated cost is
+        # reserved before the call starts (re-checked inside the semaphore) so
+        # parallel calls cannot all pass one stale budget check.
+        reserved = usage.try_reserve(self.task_id, usage.estimate(model, prompt_chars, opts.max_tokens, turns))
+        try:
+            async with _sem():
+                usage.check(self.task_id, own_reserved=reserved)
+                result = await call(provider, opts)
+        except Exception:
+            usage.release(self.task_id, reserved)
+            raise
+        usage.release(self.task_id, reserved)
         self._record(result, model, r.intent, provider.name)
         return result
 
     async def structured(self, prompt: str, schema: type[T], temperature: float = 0.0, intent: str = "") -> T:
         result = await self._run(lambda p, o: p.complete(system=DATA_RULE, prompt=prompt, schema=schema, opts=o),
-                                 intent, temperature)
+                                 intent, temperature, prompt_chars=len(prompt))
         return result.parsed
 
     async def text(self, prompt: str, temperature: float = 0.1, intent: str = "") -> str:
         result = await self._run(lambda p, o: p.complete(system=DATA_RULE, prompt=prompt, schema=None, opts=o),
-                                 intent, temperature)
+                                 intent, temperature, prompt_chars=len(prompt))
         return result.text
 
     async def tools(self, prompt: str, tools: list[Tool], schema: type[T], intent: str = "",
@@ -170,7 +188,47 @@ class TeamLLM:
         Providers without tools (Ollama) answer from the prompt alone."""
         return await self._run(lambda p, o: p.tool_loop(system=DATA_RULE, prompt=prompt, tools=tools, schema=schema,
                                                         opts=o, max_turns=max_turns, on_tool=on_tool),
-                               intent, temperature)
+                               intent, temperature, prompt_chars=len(prompt), turns=max_turns)
+
+
+def _legacy_model_call(model: str, input_tokens: int, output_tokens: int) -> None:
+    """Ledger + usage line for legacy stepping calls (planner/executor/healer go to Ollama directly)."""
+    from oapw.llm.base import Usage
+    task = usage.current_task()
+    usage.record(task=task, agent="legacy-stepping", provider="ollama", model=model,
+                 intent="legacy", usage=Usage(input=input_tokens, output=output_tokens))
+    ledger.log("legacy-stepping", "model-call",
+               f"ollama:{model} legacy in={input_tokens} out={output_tokens} $0.0000", task)
+
+
+def _install_legacy_hook() -> None:
+    from oapw.core.ollama_client import OllamaClient
+    OllamaClient.record_hook = staticmethod(_legacy_model_call)  # type: ignore[method-assign]
+
+
+_install_legacy_hook()
+
+
+async def legacy_stepping_ready() -> tuple[bool, str]:
+    """Can the legacy step agent (planner + executor on a local Ollama model) run at all?
+
+    It always steps with Ollama, whatever provider judges the results. When
+    Ollama is unreachable the honest outcome is an up-front block with the
+    reason, not a run that fails step by step.
+    """
+    from oapw.core.ollama_client import get_ollama_client
+    try:
+        models = await get_ollama_client().list_models()
+    except Exception:
+        models = []
+    if models:
+        return True, ""
+    if registry.is_local():
+        return False, ("the step agent needs a local Ollama model, but Ollama is not reachable or has "
+                       "no models downloaded; start Ollama and download a model on the System page")
+    return False, ("the step agent runs on a local Ollama model, but Ollama is not reachable and the "
+                   f"configured provider is {registry.get().label}; start Ollama (stepping stays local) "
+                   "or switch the provider to Ollama")
 
 
 def reset() -> None:

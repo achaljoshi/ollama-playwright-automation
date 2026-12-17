@@ -556,3 +556,96 @@ async def test_a_cloud_designer_searches_the_knowledge_base_and_cites_what_it_fo
     assert [s["tag"] for s in data["conditions"][0]["sources"]] == ["CODE-1"]          # CODE-99 was invented
     assert any(s["tag"] == "CODE-1" and s["why"] == "designer search" for s in data["sources"])
     assert [s["tag"] for s in data["cases"][0]["sources"]] == ["CODE-1"]
+
+
+# ── Budgets fail closed (issue #12) ──────────────────────────────────────────
+
+def test_unpriced_cloud_model_is_refused_before_the_first_call(_home, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OAPW_PROVIDER", "anthropic")
+    _settings(providers={"anthropic": {"models": {"strong": "mystery-model-9000"}}})
+    fake = FakeCloud()
+    monkeypatch.setattr(registry, "get", lambda name=None: fake)
+    team = llm.TeamLLM("test_designer", task_id="T-unpriced")
+    with pytest.raises(BudgetReached, match="no price is known"):
+        asyncio.run(team.structured("p", _Out, intent="design"))
+    assert fake.calls == []                       # never sent: unknown cost cannot be budgeted
+    _settings(prices={"mystery-model-9000": [1.0, 2.0]})
+    assert asyncio.run(team.structured("p", _Out, intent="design")).answer == "ok"
+
+
+def test_parallel_cloud_calls_stay_within_budget_plus_one_reservation(_home, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OAPW_PROVIDER", "anthropic")
+    _settings(prices={"claude-haiku-5-5": [10.0, 10.0]}, run_budget_usd=0.01)
+    fake = FakeCloud()
+    monkeypatch.setattr(registry, "get", lambda name=None: fake)
+    team = llm.TeamLLM("functional", task_id="T-parallel")
+
+    async def go():
+        return await asyncio.gather(*(team.structured("p", _Out, intent="act") for _ in range(4)),
+                                    return_exceptions=True)
+
+    results = asyncio.run(go())
+    refused = [r for r in results if isinstance(r, BudgetReached)]
+    done = [r for r in results if not isinstance(r, BaseException)]
+    assert done and refused                       # some ran, the burst was bounded
+    spent = usage.totals(task="T-parallel")
+    one_reservation = usage.estimate("claude-haiku-5-5", 1, 16000)
+    assert spent["usd"] <= 0.01 + one_reservation
+    assert spent["calls"] == len(done) == len(fake.calls)
+
+
+def test_budget_settings_fail_closed(_home):  # noqa: F811
+    _settings(run_budget_usd=0)                   # an explicit zero is honoured, not defaulted
+    assert usage.budgets()["run"] == 0.0
+    with pytest.raises(BudgetReached, match="budget is used up"):
+        usage.check("T-zero")
+    _settings(run_budget_usd="lots")
+    with pytest.raises(BudgetReached, match="not a number"):
+        usage.check("T-zero")
+    (home() / "settings.json").write_text("{not json")
+    with pytest.raises(BudgetReached, match="unreadable"):
+        usage.check("T-zero")
+
+
+def test_local_and_legacy_calls_are_recorded(_home):  # noqa: F811
+    class FakeOllama:
+        last_usage = (7, 3)
+        suppress_record_hook = False
+
+        async def list_models(self):
+            return ["qwen-test"]
+
+        async def generate_structured(self, *, prompt, schema, model=None, system=None, temperature=0.0,
+                                      keep_alive=None, num_ctx=None):
+            return schema(answer="ok")
+
+        async def generate(self, **kw):
+            return "ok"
+
+    team = llm.TeamLLM("functional", ollama=FakeOllama(), task_id="T-local")
+    assert asyncio.run(team.structured("p", _Out, intent="act")).answer == "ok"
+    spent = usage.totals(task="T-local")
+    assert spent["calls"] == 1 and spent["input"] == 7 and spent["output"] == 3 and spent["usd"] == 0.0
+
+    token = usage.set_task_context("T-legacy")
+    try:
+        llm._legacy_model_call("qwen-test", 11, 5)
+    finally:
+        usage.reset_task_context(token)
+    spent = usage.totals(task="T-legacy")
+    assert spent["calls"] == 1 and spent["input"] == 11
+    assert any("legacy-stepping" in line and "model-call" in line for line in ledger.tail(10))
+
+
+def test_cloud_provider_with_ollama_stopped_blocks_stepping_up_front(_home, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OAPW_PROVIDER", "anthropic")
+
+    class Stopped:
+        async def list_models(self):
+            raise RuntimeError("connection refused")
+
+    monkeypatch.setattr("oapw.core.ollama_client.get_ollama_client", lambda: Stopped())
+    ready, why = asyncio.run(llm.legacy_stepping_ready())
+    assert not ready and "step agent" in why and "Ollama is not reachable" in why
+
+

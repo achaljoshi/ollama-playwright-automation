@@ -281,14 +281,15 @@ class LocatorResolver:
             prompt = prompts.render(
                 "locator_resolve.j2",
                 intent=intent,
-                dom_context=dom_ctx,
-                aom_context=aom_ctx,
+                dom_context=prompts.fence("page-elements", dom_ctx),
+                aom_context=prompts.fence("accessibility-tree", aom_ctx),
             )
             proposal = await self._ollama.generate_structured(
                 prompt=prompt,
                 schema=LocatorProposal,
                 model=self._model,
                 temperature=0.0,
+                system=prompts.DATA_RULE,
             )
             self._cache.set_llm(llm_cache_key, proposal.model_dump())
 

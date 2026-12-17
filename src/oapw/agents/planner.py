@@ -64,8 +64,8 @@ class Planner:
             "planner.j2",
             goal=goal,
             url=url,
-            dom_context=dom_ctx,
-            kb_context=kb_context,
+            dom_context=prompts.fence("page-elements", dom_ctx),
+            kb_context=prompts.fence("knowledge-base", kb_context) if kb_context else "",
         )
 
         response = await self._ollama.generate_structured(
@@ -73,6 +73,7 @@ class Planner:
             schema=_PlannerResponse,
             model=self._model,
             temperature=0.1,
+            system=prompts.DATA_RULE,
         )
 
         plan = Plan(goal=goal, steps=response.steps)

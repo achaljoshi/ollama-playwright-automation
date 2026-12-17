@@ -110,6 +110,11 @@ class Functional(QaAgent):
         if not persona:
             await ctx.page.goto(ctx.env.web_url, wait_until="domcontentloaded")  # type: ignore[union-attr]
 
+        from oapw.llm.base import ModelUnavailable
+        from oapw.team.llm import legacy_stepping_ready
+        ready, why_not = await legacy_stepping_ready()
+        if not ready:
+            raise ModelUnavailable(why_not)
         from oapw.agents.runner import AgentRunner
         runner = AgentRunner(max_steps=25, max_retries=1)
         run = await runner.run(_goal(case), ctx.page)  # type: ignore[arg-type]

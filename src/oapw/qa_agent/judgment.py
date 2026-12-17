@@ -147,9 +147,9 @@ class JudgmentEngine:
             test_name=test_name,
             expected_behavior=expected_behavior,
             observed_error=observed_error,
-            dom_diff=dom_diff,
-            confluence_context=confluence_context or extra_context,
-            jira_context=jira_context,
+            dom_diff=prompts.fence("dom-diff", dom_diff),
+            confluence_context=prompts.fence("knowledge-base", confluence_context or extra_context),
+            jira_context=prompts.fence("jira", jira_context),
         )
 
         resp = await self._ollama.generate_structured(
@@ -157,6 +157,7 @@ class JudgmentEngine:
             schema=_JudgmentResponse,
             model=self._model,
             temperature=0.0,
+            system=prompts.DATA_RULE,
         )
         self._cache.set_llm(cache_key, resp.model_dump())
         return self._to_judgment(resp)

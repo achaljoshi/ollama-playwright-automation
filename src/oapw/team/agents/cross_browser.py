@@ -35,6 +35,11 @@ class CrossBrowser(QaAgent):
         if note:
             case.preconditions = (case.preconditions + "\n" if case.preconditions else "") + note
         engines = ctx.item.spec.get("engines") or list(ENGINES)
+        from oapw.llm.base import ModelUnavailable
+        from oapw.team.llm import legacy_stepping_ready
+        ready, why_not = await legacy_stepping_ready()
+        if not ready:
+            raise ModelUnavailable(why_not)
         from oapw.agents.runner import AgentRunner
         from oapw.core.config import get_config
 

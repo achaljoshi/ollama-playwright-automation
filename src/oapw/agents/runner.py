@@ -336,13 +336,14 @@ class AgentRunner:
                 failed_step=failed_step,
                 error=error,
                 url=url,
-                dom_context=dom_ctx,
+                dom_context=prompts.fence("page-elements", dom_ctx),
             )
             response = await self._ollama.generate_structured(
                 prompt=prompt_text,
                 schema=_Resp,
                 model=self._model,
                 temperature=0.1,
+                system=prompts.DATA_RULE,
             )
             return response.steps or None
         except Exception:

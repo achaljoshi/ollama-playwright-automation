@@ -25,10 +25,18 @@ class OllamaError(RuntimeError):
 
 
 class OllamaClient:
+    # Set by the team layer: called after every successful generate with
+    # (model, input_tokens, output_tokens) so legacy stepping calls are
+    # recorded in the usage ledger like TeamLLM calls. ``suppress_record_hook``
+    # is set while TeamLLM records the call itself.
+    record_hook: Any = None
+
     def __init__(self, base_url: str | None = None, timeout: int | None = None) -> None:
         cfg = get_config()
         self._base_url = (base_url or cfg.ollama_base_url).rstrip("/")
         self._timeout = timeout or cfg.ollama_timeout
+        self.last_usage: tuple[int, int] = (0, 0)
+        self.suppress_record_hook = False
 
     # ── Health ────────────────────────────────────────────────────────────────
 
@@ -114,11 +122,18 @@ class OllamaClient:
                             raise OllamaError(f"Ollama generate failed: {chunk['error']}")
                         parts.append(chunk.get("response", ""))
                         if chunk.get("done"):
+                            self.last_usage = (int(chunk.get("prompt_eval_count") or 0),
+                                               int(chunk.get("eval_count") or 0))
                             break
         except httpx.ReadTimeout as exc:
             raise OllamaError(f"the model sent nothing for {silence} s (is Ollama overloaded?)") from exc
         except TimeoutError as exc:
             raise OllamaError(f"the model's answer took longer than {MAX_ANSWER_SECONDS // 60} minutes") from exc
+        if self.record_hook is not None and not self.suppress_record_hook:
+            try:
+                self.record_hook(payload["model"], self.last_usage[0], self.last_usage[1])
+            except Exception:
+                pass        # recording must never break a model call
         return "".join(parts)
 
     # ── Memory saver ──────────────────────────────────────────────────────────
