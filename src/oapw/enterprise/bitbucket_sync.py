@@ -49,8 +49,8 @@ class BitbucketSyncError(RuntimeError):
 @dataclass
 class BitbucketConfig:
     workspace: str
-    repos: list[str] = field(default_factory=list)    # repo slugs; [] = every repo in the workspace
-    branch: str = "main"
+    repos: list[tuple[str, str]] = field(default_factory=list)  # (repo slug, branch); [] = every repo
+    branch: str = "main"                                        # fallback branch
 
 
 @dataclass
@@ -66,10 +66,15 @@ class RepoSyncResult:
 
 
 def config_from_connector(conn: ConnectorConfig) -> BitbucketConfig:
-    """Bitbucket settings from a connector (new settings, or legacy clone URLs)."""
+    """Bitbucket settings from a connector (new settings, or legacy clone URLs).
+
+    Repo entries may carry their own branch (``<clone URL> develop`` or
+    ``<slug> develop``); that branch wins over the connector-wide fallback.
+    """
     settings = conn.settings or {}
     workspace = str(settings.get("workspace") or "")
-    repos: list[str] = []
+    default_branch = str(settings.get("branch") or "main")
+    repos: list[tuple[str, str]] = []
     raw_repos = settings.get("repos") or []
     if isinstance(raw_repos, str):
         raw_repos = [raw_repos]
@@ -77,41 +82,101 @@ def config_from_connector(conn: ConnectorConfig) -> BitbucketConfig:
         entry = str(entry).strip()
         if not entry:
             continue
+        parts = entry.split()
+        branch = parts[1] if len(parts) > 1 else default_branch
         m = re.search(r"bitbucket\.org[/:]([^/]+)/([^/\s]+?)(?:\.git)?(?:\s|$)", entry)
         if m:
             workspace = workspace or m.group(1)
-            repos.append(m.group(2))
+            repos.append((m.group(2), branch))
         else:
-            repos.append(entry.split()[0])            # a bare repo slug
+            repos.append((parts[0], branch))          # a bare repo slug
     if not workspace:
         raise BitbucketSyncError("Bitbucket connector needs a workspace (settings.workspace)")
-    return BitbucketConfig(workspace=workspace, repos=repos, branch=str(settings.get("branch") or "main"))
+    return BitbucketConfig(workspace=workspace, repos=repos, branch=default_branch)
+
+
+def resolve_email(project: Project, conn: ConnectorConfig) -> str:
+    """The Atlassian account email for REST Basic auth.
+
+    Bitbucket's REST API accepts Basic auth only with the Atlassian account
+    email — the Bitbucket *username* (a common console setting) is rejected
+    with 401. Resolve, in order: the ``bitbucket_email`` secret, the
+    connector's ``email`` setting, a Jira/Confluence connector's ``email``
+    setting on the same project, the project's legacy Atlassian email. The
+    ``username`` setting counts only when it is actually an email address.
+    """
+    candidates = [
+        connector_secret(project.slug, conn, "bitbucket_email"),
+        str((conn.settings or {}).get("email") or ""),
+    ]
+    for other in project.connectors_of():
+        if other.type in ("jira", "confluence"):
+            candidates.append(str((other.settings or {}).get("email") or ""))
+    candidates.append(str(getattr(project.knowledge, "atlassian_email", "") or ""))
+    candidates.append(str((conn.settings or {}).get("username") or ""))
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if "@" in candidate:
+            return candidate
+    return ""
 
 
 class BitbucketClient:
-    """Minimal Bitbucket Cloud REST client (repositories, branch heads, source trees)."""
+    """Minimal Bitbucket Cloud REST client (repositories, branch heads, source trees).
+
+    Auth forms, in order: HTTP Basic with the Atlassian account email (the
+    form scoped API tokens document for REST), then ``Authorization: Bearer``
+    (access tokens, and API tokens since 2026-08). A 401 on the first form
+    retries once with the other and keeps whichever form worked.
+    """
 
     def __init__(self, token: str, email: str = "", transport: httpx.AsyncBaseTransport | None = None,
                  base_url: str = API_BASE) -> None:
         if not token:
             raise BitbucketSyncError("no Bitbucket token in the secret backend "
                                      "(connector secret 'bitbucket_token')")
-        headers = {"Accept": "application/json"}
-        auth: httpx.Auth | None = None
-        if email:
-            auth = httpx.BasicAuth(email, token)        # email + API token / app password
-        else:
-            headers["Authorization"] = f"Bearer {token}"
-        self._client = httpx.AsyncClient(base_url=base_url, headers=headers, auth=auth,
+        self._token = token
+        self._email = email.strip()
+        self._auth_form = "basic" if self._email else "bearer"
+        self._client = httpx.AsyncClient(base_url=base_url, headers={"Accept": "application/json"},
                                          transport=transport, timeout=60.0)
 
     async def close(self) -> None:
         await self._client.aclose()
 
+    def _auth(self, form: str) -> httpx.Auth | None:
+        return httpx.BasicAuth(self._email, self._token) if form == "basic" else None
+
+    def _headers(self, form: str) -> dict[str, str]:
+        return {} if form == "basic" else {"Authorization": f"Bearer {self._token}"}
+
+    async def _request(self, url: str) -> httpx.Response:
+        resp = await self._client.get(url, auth=self._auth(self._auth_form),
+                                      headers=self._headers(self._auth_form))
+        if resp.status_code == 401:
+            alternate = "bearer" if self._auth_form == "basic" else "basic"
+            if alternate == "basic" and not self._email:
+                return resp
+            retry = await self._client.get(url, auth=self._auth(alternate),
+                                           headers=self._headers(alternate))
+            if retry.status_code != 401:
+                self._auth_form = alternate
+                return retry
+        return resp
+
     async def _get_json(self, url: str) -> dict[str, Any]:
-        resp = await self._client.get(url)
+        resp = await self._request(url)
         if resp.status_code != 200:
-            raise BitbucketSyncError(f"Bitbucket GET {url.split('?')[0]} failed: HTTP {resp.status_code}")
+            detail = ""
+            try:
+                detail = str((resp.json().get("error") or {}).get("message") or "")[:200]
+            except Exception:
+                detail = resp.text[:200]
+            hint = (" (check the token has Bitbucket scopes such as "
+                    "read:repository:bitbucket)" if resp.status_code == 401 else "")
+            raise BitbucketSyncError(
+                f"Bitbucket GET {url.split('?')[0]} failed: HTTP {resp.status_code}"
+                + (f" — {detail}" if detail else "") + hint)
         return resp.json()
 
     async def _paged(self, url: str) -> list[dict[str, Any]]:
@@ -152,7 +217,7 @@ class BitbucketClient:
         return files
 
     async def fetch_file(self, workspace: str, repo: str, sha: str, path: str) -> bytes:
-        resp = await self._client.get(f"/repositories/{workspace}/{repo}/src/{sha}/{path}")
+        resp = await self._request(f"/repositories/{workspace}/{repo}/src/{sha}/{path}")
         if resp.status_code != 200:
             raise BitbucketSyncError(f"Bitbucket fetch {repo}/{path} failed: HTTP {resp.status_code}")
         return resp.content
@@ -223,22 +288,21 @@ async def sync_bitbucket(project: Project, client: BitbucketClient | None = None
         if own_client:
             token = connector_secret(project.slug, conn, "bitbucket_token") \
                 or connector_secret(project.slug, conn, "token")
-            email = connector_secret(project.slug, conn, "bitbucket_email") \
-                or str(conn.settings.get("email") or conn.settings.get("username") or "")
-            client = BitbucketClient(token, email=email)
+            client = BitbucketClient(token, email=resolve_email(project, conn))
         assert client is not None
         try:
-            repos = cfg.repos or await client.list_repositories(cfg.workspace)
+            repos = cfg.repos or [(slug, cfg.branch)
+                                  for slug in await client.list_repositories(cfg.workspace)]
         except Exception as exc:
             results.append(RepoSyncResult(repo=f"{cfg.workspace}/*", errors=1, error=str(exc)[:300]))
             continue
-        for repo in repos:
+        for repo, branch in repos:
             result = RepoSyncResult(repo=f"{cfg.workspace}/{repo}")
             results.append(result)
             try:
-                head = await client.branch_head(cfg.workspace, repo, cfg.branch)
+                head = await client.branch_head(cfg.workspace, repo, branch)
                 if not head:
-                    raise BitbucketSyncError(f"branch {cfg.branch} has no head commit")
+                    raise BitbucketSyncError(f"branch {branch} has no head commit")
                 result.sha = head
                 key = f"{cfg.workspace}/{repo}"
                 if state.get(key, {}).get("sha") == head:
@@ -249,7 +313,7 @@ async def sync_bitbucket(project: Project, client: BitbucketClient | None = None
                 code = ingestor or CodeIngestor()
                 synced = await code.sync_repo(RepoConfig(
                     url=f"https://bitbucket.org/{cfg.workspace}/{repo}",
-                    branch=cfg.branch, name=repo, local_path=mirror, local_sha=head))
+                    branch=branch, name=repo, local_path=mirror, local_sha=head))
                 result.files_indexed = synced.files_indexed
                 result.chunks_added = synced.chunks_added
                 result.errors += synced.errors
@@ -258,7 +322,7 @@ async def sync_bitbucket(project: Project, client: BitbucketClient | None = None
                 if not synced.errors:
                     # Only a clean sync may mark the commit done; a failed file must
                     # be retried by the next sync instead of skipped as "unchanged".
-                    state[key] = {"sha": head, "branch": cfg.branch,
+                    state[key] = {"sha": head, "branch": branch,
                                   "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
                                   "files": result.files_written}
                     _save_state(state)

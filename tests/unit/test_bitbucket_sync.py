@@ -133,7 +133,50 @@ async def test_config_from_legacy_clone_urls():
         "repos": ["https://bitbucket.org/acme/api main", "https://bitbucket.org/acme/web.git main"]})
     cfg = config_from_connector(conn)
     assert cfg.workspace == "acme"
-    assert cfg.repos == ["api", "web"]
+    assert cfg.repos == [("api", "main"), ("web", "main")]
+
+
+async def test_config_per_repo_branch_wins_over_fallback():
+    conn = profile.ConnectorConfig("bitbucket", "bitbucket", "Bitbucket", settings={
+        "workspace": "acme", "branch": "main",
+        "repos": ["https://bitbucket.org/acme/api.git develop", "web", "docs release"]})
+    cfg = config_from_connector(conn)
+    assert cfg.repos == [("api", "develop"), ("web", "main"), ("docs", "release")]
+
+
+async def test_resolve_email_never_uses_bitbucket_username():
+    jira = profile.ConnectorConfig("jira", "jira", "Jira",
+                                   settings={"email": "qa@example.com"})
+    conn = profile.ConnectorConfig("bitbucket", "bitbucket", "Bitbucket",
+                                   settings={"workspace": "acme", "username": "ajoshi"})
+    project = profile.Project(slug="demo", name="Demo",
+                              knowledge=profile.KnowledgeSources(connectors=[jira, conn]))
+    assert bitbucket_sync.resolve_email(project, conn) == "qa@example.com"
+
+    bare = profile.ConnectorConfig("bitbucket", "bitbucket", "Bitbucket",
+                                   settings={"workspace": "acme", "username": "ajoshi"})
+    project2 = profile.Project(slug="demo", name="Demo",
+                               knowledge=profile.KnowledgeSources(connectors=[bare]))
+    assert bitbucket_sync.resolve_email(project2, bare) == ""
+
+
+async def test_auth_falls_back_to_bearer_on_401(home):
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization", ""))
+        if request.headers.get("authorization", "").startswith("Basic "):
+            return httpx.Response(401, json={"error": {"message": "bad credentials"}})
+        return httpx.Response(200, json={"target": {"hash": HEAD}})
+
+    client = BitbucketClient("tok-3", email="qa@example.com",
+                             transport=httpx.MockTransport(handler))
+    assert await client.branch_head("acme", "api", "main") == HEAD
+    assert seen[0].startswith("Basic ") and seen[-1] == "Bearer tok-3"
+    # The working form sticks for later requests.
+    seen.clear()
+    assert await client.branch_head("acme", "api", "main") == HEAD
+    assert seen == ["Bearer tok-3"]
 
 
 def test_missing_token_and_workspace_errors(home):

@@ -50,47 +50,49 @@ def _write_status(status: dict) -> None:
     tmp.replace(path)
 
 
-async def _sync_jira(project: profile.Project) -> dict:
-    from oapw.enterprise.jira_ingest import JiraIngestor
+async def _sync_via_connectors(project: profile.Project, type_: str) -> dict:
+    """Sync through the canonical connector path (the same one the web console uses).
 
-    ingestor = JiraIngestor()
+    Delegating to ``connectors.sync`` keeps credential wiring (per-connector
+    site/email/token from the secret backend), incremental JQL, deletion
+    reconciliation and error detail identical between the console and this
+    runner. Building ingestors directly here previously fell back to legacy
+    ``OAPW_ATLASSIAN_*`` config and failed with "credentials not configured"
+    on connector-configured projects.
+    """
+    from oapw.knowledge import connectors
+
     total = added = failed = 0
     errors: list[str] = []
-    for conn in project.connectors_of("jira", enabled_only=True):
-        queries = conn.settings.get("queries") or []
-        if isinstance(queries, str):
-            queries = [queries]
-        if not queries:
-            errors.append(f"connector {conn.id}: no JQL queries configured")
+
+    def log(message: str) -> None:
+        print(connectors.redact(str(message)), flush=True)
+
+    conns = project.connectors_of(type_, enabled_only=True)
+    if not conns:
+        return {"total": 0, "added": 0, "failed": 1,
+                "errors": [f"no enabled {type_} connector on this project"]}
+    for conn in conns:
+        total += 1
+        try:
+            summary = await connectors.sync(project, conn, log)
+            added += int(summary.get("added") or 0)
+            conn_errors = int(summary.get("errors") or 0)
+            failed += conn_errors
+            if conn_errors:
+                errors.append(f"connector {conn.id}: {conn_errors} ingest error(s); see sync log")
+        except Exception as exc:
             failed += 1
-        for jql in queries:
-            result = await ingestor.ingest_query(str(jql))
-            total += result.total
-            added += result.added
-            failed += result.errors
+            errors.append(f"connector {conn.id}: {connectors.redact(str(exc))[:300]}")
     return {"total": total, "added": added, "failed": failed, "errors": errors}
+
+
+async def _sync_jira(project: profile.Project) -> dict:
+    return await _sync_via_connectors(project, "jira")
 
 
 async def _sync_confluence(project: profile.Project) -> dict:
-    from oapw.enterprise.confluence_ingest import ConfluenceIngestor
-
-    ingestor = ConfluenceIngestor()
-    total = added = failed = 0
-    errors: list[str] = []
-    for conn in project.connectors_of("confluence", enabled_only=True):
-        queries = [str(q) for q in (conn.settings.get("queries") or [])]
-        spaces = [str(s) for s in (conn.settings.get("spaces") or [])]
-        queries += [f'space = "{s}" ORDER BY lastmodified DESC' for s in spaces]
-        if not queries:
-            errors.append(f"connector {conn.id}: no CQL queries or spaces configured")
-            failed += 1
-        max_results = int(conn.settings.get("max_results") or 500)
-        for cql in queries:
-            result = await ingestor.ingest_query(cql, max_results=max_results)
-            total += result.total
-            added += result.added
-            failed += result.errors
-    return {"total": total, "added": added, "failed": failed, "errors": errors}
+    return await _sync_via_connectors(project, "confluence")
 
 
 async def _sync_bitbucket(project: profile.Project) -> dict:
