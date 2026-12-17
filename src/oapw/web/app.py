@@ -35,7 +35,7 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         from oapw.web import extra, system
-        if manage_system and system.settings()["ollama_autostart"]:
+        if manage_system and system.settings()["ollama_autostart"] and system.ollama_needed():
             async def bring_up(log, cancel):
                 result = await asyncio.to_thread(system.OLLAMA.start)
                 log(result["message"])
@@ -106,7 +106,18 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
         from oapw.core import model_router
         from oapw.core.config import get_config
         from oapw.core.ollama_client import OllamaClient
+        from oapw.knowledge.embeddings import backend
+        from oapw.llm import registry
+        from oapw.web import system as sysmod
         cfg = get_config()
+        if not sysmod.ollama_needed():          # a cloud provider and Voyage embeddings: Ollama is not used
+            tiers = model_router.tier_models()
+            info = registry.PROVIDERS[registry.current()]
+            value = {"needed": False, "provider": registry.current(), "provider_label": info.label,
+                     "provider_ok": bool(not info.secret or registry.has_secret(info.name)) and bool(tiers["strong"]),
+                     "default_model": tiers["fast"], "judge_model": tiers["strong"], "embeddings": backend()}
+            _OLLAMA_CACHE.update(at=time.monotonic(), value=value)
+            return value
         client = OllamaClient(timeout=3)
         up = await client.is_running()
         models = await client.list_models() if up else []
@@ -116,7 +127,11 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
         def has(m: str) -> bool:
             return m in models or f"{m}:latest" in models
 
-        value = {"up": up, "models": models, "default_model": tiers["fast"],
+        info = registry.PROVIDERS[registry.current()]
+        value = {"needed": True, "provider": registry.current(), "provider_label": info.label,
+                 "provider_ok": bool(not info.secret or registry.has_secret(info.name)) and bool(tiers["strong"]),
+                 "embeddings": backend(),
+                 "up": up, "models": models, "default_model": tiers["fast"],
                  "default_ok": has(tiers["fast"]), "judge_model": judge, "judge_ok": has(judge),
                  "embed_model": cfg.ollama_embed_model, "embed_ok": any(m.startswith(cfg.ollama_embed_model) for m in models)}
         _OLLAMA_CACHE.update(at=time.monotonic(), value=value)

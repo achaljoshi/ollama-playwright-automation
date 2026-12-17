@@ -29,12 +29,10 @@ DEFAULT_TYPES = ("functional", "api")          # what the model may pick when th
 
 
 def kb_ticket(key: str) -> str:
-    """The ticket's own document from the KB (exact id lookup, no similarity search)."""
+    """The whole ticket from the KB (exact lookup, no similarity search; all its chunks, in order)."""
     try:
-        from oapw.knowledge.vector_store import get_knowledge_store
-        got = get_knowledge_store()._get_collection().get(ids=[f"jira:{key}"], include=["documents"])
-        docs = got.get("documents") or []
-        return docs[0] if docs else ""
+        from oapw.knowledge.tickets import ticket_text
+        return ticket_text(key)
     except Exception:
         return ""
 

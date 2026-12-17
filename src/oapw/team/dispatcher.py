@@ -23,6 +23,7 @@ from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from oapw.llm.base import BudgetReached, Refused
 from oapw.team import agents as registry
 from oapw.team import approvals, board, gates, ledger
 from oapw.team.agents.base import AgentContext, AgentResult
@@ -142,7 +143,8 @@ def _same_model_first(ready: list[WorkItem]) -> list[WorkItem]:
     loaded yet: the small fast model first). Switching models costs a reload and, on small machines,
     memory the browser needs."""
     from oapw.core import model_router, ollama_client
-    if not ready:
+    from oapw.llm import registry
+    if not ready or not registry.is_local():   # cloud models are not loaded into this machine's memory
         return ready
     loaded = model_router.tier_of_model(ollama_client._LAST_MODEL) or "fast"
 
@@ -179,7 +181,7 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
     for card in answers:
         approvals.mark_delivered(card.id)
     ctx = AgentContext(task=task, item=item, env=env, policy=policy, evidence=evidence,
-                       llm=TeamLLM(item.agent_type, cfg.model), config=cfg, rag=_rag(), answers=answers)
+                       llm=TeamLLM(item.agent_type, cfg.model, task_id=task.id), config=cfg, rag=_rag(), answers=answers)
 
     agent = agent_cls()
     try:
@@ -206,6 +208,17 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
         evidence.blocked_requests = policy.blocked
         evidence.save()
         board.move(item.id, "blocked", ACTOR, f"policy: {exc}", evidence_dir=str(evidence.dir))
+        return
+    except BudgetReached as exc:   # no retry: the budget has to be raised first
+        evidence.save()
+        ledger.log(item.agent_type, "budget", f"{item.id}: {exc}", task.id)
+        board.move(item.id, "blocked", ACTOR, f"model budget: {exc}", evidence_dir=str(evidence.dir))
+        return
+    except Refused as exc:         # the model declined: a person has to look, retrying will not help
+        evidence.save()
+        ledger.log(item.agent_type, "model-refused", f"{item.id}: {exc}", task.id)
+        board.move(item.id, "done", ACTOR, f"not verified: {exc}", verdict="unverified",
+                   evidence_dir=str(evidence.dir))
         return
     except Exception as exc:  # agent defect or unexpected page state
         ledger.log(item.agent_type, "error", f"{item.id}: {type(exc).__name__}: {exc}", task.id)
@@ -436,7 +449,8 @@ async def dispatch_once(drain: bool = True, headless: bool = True) -> DispatchRe
 async def _free_models() -> None:
     """Nothing left to run: give the memory back (memory saver), instead of waiting for keep-alive."""
     from oapw.core import model_router, ollama_client
-    if not model_router.memory_saver():
+    from oapw.llm import registry
+    if not registry.is_local() or not model_router.memory_saver():
         return
     try:
         gone = await ollama_client.get_ollama_client().unload_chat_models()

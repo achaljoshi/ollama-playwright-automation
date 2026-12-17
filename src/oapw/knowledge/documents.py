@@ -1,8 +1,12 @@
 """Documents into the knowledge base: text extraction, chunking and upsert.
 
-Supported: PDF (pypdf), Word .docx, PowerPoint .pptx, Excel .xlsx (shared strings), Markdown, text,
-HTML, CSV, JSON, Gherkin .feature. Office formats are read straight from their XML, so no Office
-library is needed.
+With Docling installed (the `knowledge` extra), PDF, Word, PowerPoint, Excel and HTML files are
+converted to Markdown that keeps headings, lists and tables (layout and table-structure models run on
+this machine; OCR is off, so scanned pages without a text layer stay empty). Markdown is chunked by
+section, and each chunk says which section it is from.
+
+Without Docling, or when it cannot read a file: PDF via pypdf, and Office formats straight from their
+XML. Markdown, text, CSV, JSON, Gherkin .feature and similar are read as text.
 """
 
 from __future__ import annotations
@@ -38,11 +42,53 @@ def file_ext(name: str) -> str:
     return ("." + base.rsplit(".", 1)[-1].lower()) if "." in base else ""
 
 
-def extract_text(name: str, data: bytes, ext: str | None = None) -> str:
-    """Plain text of a document. Raises DocumentError for unsupported or unreadable files."""
+RICH = (".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm")
+_CONVERTER: Any = None
+
+
+def _docling_converter() -> Any:
+    global _CONVERTER
+    if _CONVERTER is None:
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+        pdf = PdfPipelineOptions()
+        pdf.do_ocr = False                      # no OCR models; text-layer PDFs only
+        pdf.do_table_structure = True
+        _CONVERTER = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf)})
+    return _CONVERTER
+
+
+def docling_markdown(name: str, data: bytes) -> str | None:
+    """Markdown of a document through Docling, or None when Docling is not installed, is switched off
+    (OAPW_DOCLING=0, e.g. in tests) or cannot read the file."""
+    import os
+    if os.environ.get("OAPW_DOCLING", "").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    try:
+        from docling.datamodel.base_models import DocumentStream
+    except ImportError:
+        return None
+    try:
+        result = _docling_converter().convert(DocumentStream(name=name.rsplit("/", 1)[-1], stream=io.BytesIO(data)),
+                                              raises_on_error=False)
+        doc = getattr(result, "document", None)
+        md = doc.export_to_markdown() if doc is not None else ""
+        return md if md.strip() else None
+    except Exception:
+        return None
+
+
+def extract_text(name: str, data: bytes, ext: str | None = None, rich: bool = True) -> str:
+    """Text of a document (Markdown when Docling read it). ``rich=False`` skips Docling (a quick check
+    that the file can be read). Raises DocumentError for unsupported or unreadable files."""
     if len(data) > MAX_BYTES:
         raise DocumentError(f"{name}: larger than {MAX_BYTES // 1024 // 1024} MB")
     ext = ext or file_ext(name)
+    if rich and ext in RICH:
+        md = docling_markdown(name, data)
+        if md is not None:
+            return md
     try:
         if ext == ".pdf":
             from pypdf import PdfReader
@@ -101,6 +147,42 @@ def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = OVERLAP) -> li
     return chunks
 
 
+_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+
+
+def chunk_markdown(text: str, size: int = CHUNK_CHARS, overlap: int = OVERLAP) -> list[str]:
+    """Chunks that never cross a section boundary, each starting with its section path."""
+    sections: list[tuple[str, list[str]]] = []
+    stack: list[tuple[int, str]] = []          # (level, title) of the headings above this line
+    body: list[str] = []
+    in_code = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        m = None if in_code else _HEADING.match(line)
+        if m:
+            if any(x.strip() for x in body):
+                sections.append((" > ".join(t for _, t in stack), body))
+            level = len(m.group(1))
+            while stack and stack[-1][0] >= level:     # a sibling or a higher heading closes the section
+                stack.pop()
+            stack.append((level, m.group(2).strip()))
+            body = []
+        else:
+            body.append(line)
+    if any(x.strip() for x in body):
+        sections.append((" > ".join(t for _, t in stack), body))
+    out: list[str] = []
+    for where, lines in sections:
+        for piece in chunk_text("\n".join(lines), size - min(len(where), 200) - 12, overlap):
+            out.append(f"Section: {where[:200]}\n\n{piece}" if where else piece)
+    return out
+
+
+def looks_like_markdown(text: str) -> bool:
+    return sum(1 for line in text.splitlines()[:400] if _HEADING.match(line)) >= 2
+
+
 def doc_key(source: str, name: str) -> str:
     return hashlib.blake2b(f"{source}:{name}".encode(), digest_size=8).hexdigest()
 
@@ -108,10 +190,11 @@ def doc_key(source: str, name: str) -> str:
 async def ingest_document(source: str, name: str, data: bytes, metadata: dict[str, Any] | None = None,
                           ext: str | None = None) -> int:
     """Replace any earlier version of this document in the KB with its new chunks. Returns chunk count."""
-    from oapw.knowledge.vector_store import get_knowledge_store
+    import asyncio
 
-    text = extract_text(name, data, ext)
-    chunks = chunk_text(text)
+    from oapw.knowledge.vector_store import get_knowledge_store
+    text = await asyncio.to_thread(extract_text, name, data, ext)    # Docling is slow: off the event loop
+    chunks = chunk_markdown(text) if looks_like_markdown(text) else chunk_text(text)
     key = doc_key(source, name)
     store = get_knowledge_store()
     col = store._get_collection()

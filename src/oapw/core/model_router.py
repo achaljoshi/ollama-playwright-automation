@@ -36,19 +36,21 @@ TIERS = ("strong", "fast", "code")
 class Intent:
     name: str
     tier: str
-    num_ctx: int
+    num_ctx: int          # Ollama context window
     label: str
+    effort: str = "medium"   # cloud models: how hard to think (low | medium | high)
+    max_tokens: int = 16000  # cloud models: longest answer
 
 
 INTENTS: dict[str, Intent] = {i.name: i for i in (
-    Intent("plan", "strong", 8192, "Plan a test run; check a story is ready to test"),
-    Intent("design", "strong", 8192, "Design test cases; turn a bug into a test case"),
-    Intent("review", "strong", 8192, "Review a story before it is built"),
-    Intent("evaluate", "strong", 6144, "Judge each check against its evidence; review verdicts; audit"),
-    Intent("answer", "strong", 8192, "Answer questions on Ask the KB"),
-    Intent("code", "code", 8192, "Write Playwright TypeScript tests"),
-    Intent("act", "fast", 4096, "Pick the next browser action, find an element, fix a failed step"),
-    Intent("draft", "fast", 4096, "Write bug drafts and short summaries"),
+    Intent("plan", "strong", 8192, "Plan a test run; check a story is ready to test", "medium"),
+    Intent("design", "strong", 8192, "Design test cases; turn a bug into a test case", "high", 64000),
+    Intent("review", "strong", 8192, "Review a story before it is built", "high", 32000),
+    Intent("evaluate", "strong", 6144, "Judge each check against its evidence; review verdicts; audit", "medium"),
+    Intent("answer", "strong", 8192, "Answer questions on Ask the KB", "medium"),
+    Intent("code", "code", 8192, "Write Playwright TypeScript tests", "high", 64000),
+    Intent("act", "fast", 4096, "Pick the next browser action, find an element, fix a failed step", "low", 8000),
+    Intent("draft", "fast", 4096, "Write bug drafts and short summaries", "low", 8000),
 )}
 
 # Which intent an agent's calls have when the call does not name one.
@@ -84,6 +86,12 @@ def memory_saver() -> bool:
 
 
 def tier_models() -> dict[str, str]:
+    """The model of each tier, from the provider the team uses (one provider for every agent)."""
+    from oapw.llm import registry
+    if not registry.is_local():
+        models = registry.tier_models_for(registry.current())
+        strong = models.get("strong") or models.get("fast") or ""
+        return {"strong": strong, "fast": models.get("fast") or strong, "code": models.get("code") or strong}
     from oapw.core.config import get_config
     from oapw.team.config import team_config  # agents.toml [team] judge_model / coder_model, .env
     cfg, team = get_config(), team_config()
@@ -132,18 +140,25 @@ class Route:
     model: str
     num_ctx: int
     keep_alive: str
-    fallbacks: tuple[str, ...]        # tried in order when ``model`` is not pulled
+    fallbacks: tuple[str, ...]        # tried in order when ``model`` is not pulled (Ollama only)
+    provider: str = "ollama"
+    effort: str = "medium"
+    max_tokens: int = 16000
 
 
 def route(intent: str) -> Route:
+    from oapw.llm import registry
     tier = tier_for(intent)
     models = tier_models()
+    provider = registry.current()
+    spec = INTENTS.get(intent) or INTENTS["act"]
+    if provider != "ollama":
+        return Route(intent, tier, models[tier], spec.num_ctx, "", (), provider, spec.effort, spec.max_tokens)
     order = {"strong": ("strong", "fast"), "fast": ("fast", "strong"), "code": ("code", "strong", "fast")}[tier]
     chain = [models[t] for t in order]
     fallbacks = tuple(dict.fromkeys(m for m in chain[1:] if m != chain[0]))
-    spec = INTENTS.get(intent) or INTENTS["act"]
     keep = KEEP_ALIVE[tier] if memory_saver() else KEEP_ALIVE_RELAXED
-    return Route(intent, tier, chain[0], spec.num_ctx, keep, fallbacks)
+    return Route(intent, tier, chain[0], spec.num_ctx, keep, fallbacks, provider, spec.effort, spec.max_tokens)
 
 
 def model_for(intent: str, available: set[str] | None = None) -> str:
@@ -184,10 +199,12 @@ def recommended(gb: float | None = None) -> dict[str, str]:
 
 def overview() -> dict[str, Any]:
     """Everything the System page shows: tiers, intents, the machine and the advice for it."""
+    from oapw.llm import registry
     models = tier_models()
     return {
+        "provider": registry.current(), "local": registry.is_local(),
         "memory_gb": round(memory_gb(), 1), "recommended": recommended(), "models": models,
         "memory_saver": memory_saver(),
         "intents": [{"name": i.name, "label": i.label, "tier": tier_for(i.name), "default_tier": i.tier,
-                     "model": models[tier_for(i.name)]} for i in INTENTS.values()],
+                     "model": models[tier_for(i.name)], "effort": i.effort} for i in INTENTS.values()],
     }

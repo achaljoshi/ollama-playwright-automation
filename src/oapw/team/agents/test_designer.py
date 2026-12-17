@@ -8,6 +8,11 @@ Two steps, both on the strong model:
    of the sources that state it.
 2. **Cases.** The model writes cases covering those conditions, each with the data it needs.
 
+With a cloud model (large context, tools) the designer is given far more of the knowledge base, and
+in step 1 it searches the knowledge base itself (``kb_search``, ``kb_fetch``) for what the gathered
+sources miss; everything it finds is tagged and can be cited. A local model gets the best ~10,000
+characters and no tools.
+
 Which sources a case is based on is worked out here from the tags (the model's own titles are not
 trusted), and its test data is filled in here (``case_data``): generated inputs, the run's setup
 values, the project's known test data, or *missing*. Unclear behaviour becomes a question card instead
@@ -19,6 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 import oapw.prompts as prompts
+from oapw.llm.base import Tool
 from oapw.project import current
 from oapw.team import agents as registry
 from oapw.team import case_data, design_sources
@@ -28,20 +34,56 @@ from oapw.team.agents.models import CaseSource, ConditionList, TestCondition, Te
 from oapw.team.agents.testdata import setup_vars
 from oapw.team.llm import as_data
 
-MAX_CASES = 10          # default; the System page can change it (settings.json "max_cases", 1–20)
-MAX_CONDITIONS = 20
+MAX_CASES = {"local": 10, "cloud": 30}     # defaults; the System page can set a number (settings "max_cases", 1–50)
+MAX_CONDITIONS = {"local": 20, "cloud": 40}
+SEARCH_TURNS = 12
 
 
-def max_cases() -> int:
+def _scale(llm: Any) -> str:
+    return "cloud" if getattr(llm, "capable", False) else "local"
+
+
+def max_cases(llm: Any = None) -> int:
     from oapw.core.model_router import _settings
     try:
-        return max(1, min(20, int(_settings().get("max_cases", MAX_CASES))))
+        n = int(_settings().get("max_cases") or 0)
     except (TypeError, ValueError):
-        return MAX_CASES
+        n = 0
+    return max(1, min(50, n or MAX_CASES[_scale(llm)]))
+
+
+def design_tools(book: design_sources.Book) -> list[Tool]:
+    """The knowledge-base tools a cloud model may use while listing conditions."""
+    async def search(args: dict[str, Any]) -> str:
+        return await book.search(str(args.get("query", "")), str(args.get("source", "any")),
+                                 bool(args.get("bugs_only", False)))
+
+    async def fetch(args: dict[str, Any]) -> str:
+        return await book.fetch(str(args.get("ref", "")))
+
+    return [
+        Tool("kb_search",
+             "Search the project's knowledge base (Jira tickets, source code with its validation/error/permission "
+             "rules, Confluence pages, approved lessons, documents). Results come back tagged (JIRA-n, CODE-n, "
+             "CONF-n, ...) and can be cited. Search for what the sources you have do not yet show: field names, "
+             "validation limits, error messages, roles and permissions, endpoints, states, earlier bugs.",
+             {"type": "object", "additionalProperties": False, "required": ["query", "source", "bugs_only"],
+              "properties": {
+                  "query": {"type": "string", "description": "What to look for, in words or code identifiers"},
+                  "source": {"type": "string", "enum": ["any", "jira", "code", "confluence", "learned", "document"]},
+                  "bugs_only": {"type": "boolean", "description": "Only Jira bugs (earlier defects in this area)"}}},
+             search),
+        Tool("kb_fetch",
+             "Read one item of the knowledge base in full: a Jira ticket by key (ABC-123) or a source file by path "
+             "(repo/path/file.ts, optionally :line). Use it for tickets and files the sources mention.",
+             {"type": "object", "additionalProperties": False, "required": ["ref"],
+              "properties": {"ref": {"type": "string", "description": "A ticket key or a file path"}}},
+             fetch),
+    ]
 
 
 def _clean_conditions(raw: list[TestCondition], sources: list[design_sources.Source],
-                      story: design_sources.Source) -> list[dict[str, Any]]:
+                      story: design_sources.Source, most: int = 20) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for c in raw:
@@ -52,7 +94,7 @@ def _clean_conditions(raw: list[TestCondition], sources: list[design_sources.Sou
         out.append({"id": f"C{len(out) + 1}", "model_id": c.id, "category": (c.category or "").lower()[:30],
                     "priority": c.priority, "text": text[:400],
                     "sources": design_sources.cite(c.sources, sources, story)})
-        if len(out) >= MAX_CONDITIONS:
+        if len(out) >= most:
             break
     return out
 
@@ -75,28 +117,45 @@ class TestDesigner(QaAgent):
         title = ctx.task.title
         focus = spec.get("focus") or title
         ticket = spec.get("ticket", "")
-        limit = max_cases()
+        scale = _scale(ctx.llm)
+        capable = scale == "cloud"
+        limit = max_cases(ctx.llm)
+        most_conditions = MAX_CONDITIONS[scale]
         project = current()
 
         # 1. Sources, tagged.
-        sources = await design_sources.gather(ctx, focus, ticket, title, types)
+        limits = design_sources.limits_for(ctx)
+        sources = await design_sources.gather(ctx, focus, ticket, title, types, limits)
         story = design_sources.story_source(title, ticket)
-        index = [story.index()] + [s.index() for s in sources]
-        ctx.evidence.json("sources", index)
+        data_limit = limits.budget + 3000
 
-        # 2. Conditions.
+        # 2. Conditions (a cloud model first searches the knowledge base for what is missing).
         conditions: list[dict[str, Any]] = []
         questions: list[str] = []
+        searches: list[dict[str, Any]] = []
+        prompt = prompts.render(
+            "team_conditions.j2", title=title, capable=capable,
+            ticket=as_data("ticket", ticket, 8000 if capable else 4000) if ticket else "",
+            sources=as_data("sources", design_sources.render(sources), data_limit),
+            max_conditions=most_conditions)
         try:
-            found = await ctx.llm.structured(prompts.render(
-                "team_conditions.j2", title=title,
-                ticket=as_data("ticket", ticket, 4000) if ticket else "",
-                sources=as_data("sources", design_sources.render(sources), design_sources.BUDGET + 3000),
-                max_conditions=MAX_CONDITIONS), ConditionList, temperature=0.1)
-            conditions = _clean_conditions(found.conditions, sources, story)
+            if capable:
+                book = design_sources.Book(ctx, sources, title, ticket, limits)
+                result = await ctx.llm.tools(
+                    prompt, design_tools(book), ConditionList, intent="design", max_turns=SEARCH_TURNS,
+                    on_tool=lambda name, args, out: searches.append(
+                        {"tool": name, "input": args, "found": out.count("\n[") + int(out.startswith("["))}))
+                found = result.parsed
+            else:
+                found = await ctx.llm.structured(prompt, ConditionList, temperature=0.1)
+            conditions = _clean_conditions(found.conditions, sources, story, most_conditions)
             questions += found.open_questions
         except Exception as exc:
             ctx.evidence.note(f"listing test conditions failed, designing from the sources directly: {exc}")
+        if searches:
+            ctx.evidence.json("designer_searches", searches)
+        index = [story.index()] + [s.index() for s in sources]
+        ctx.evidence.json("sources", index)
         by_model_id = {c["model_id"]: c for c in conditions if c["model_id"]}
         if conditions:
             ctx.evidence.json("conditions", conditions)
@@ -122,17 +181,18 @@ class TestDesigner(QaAgent):
             f"{', '.join(s['tag'] for s in c['sources']) or 'none'})" for c in conditions)
 
         prompt = prompts.render(
-            "team_design.j2", title=title, focus=focus,
-            ticket=as_data("ticket", ticket, 1500 if conditions else 4000) if ticket else "",
-            conditions=as_data("conditions", cond_text, 5000) if conditions else "",
-            kb_context="" if conditions else as_data("sources", design_sources.render(sources),
-                                                     design_sources.BUDGET + 3000),
+            "team_design.j2", title=title, focus=focus, capable=capable,
+            ticket=as_data("ticket", ticket, 8000 if capable else 1500 if conditions else 4000) if ticket else "",
+            conditions=as_data("conditions", cond_text, 20000 if capable else 5000) if conditions else "",
+            # A large model sees the sources next to the conditions; a small one only when there are none.
+            kb_context="" if conditions and not capable else as_data(
+                "sources", design_sources.render(sources), data_limit + 40000 if capable else data_limit),
             web_url=ctx.env.web_url, api_url=ctx.env.api_url, roles=roles, types=types, max_cases=limit,
             role_access=as_data("roles", "\n".join(role_lines), 2000) if role_lines else "",
             data_rules=case_data.RULES, known="\n".join(known_lines),
             mailbox=bool(project and project.mailbox.type),
         )
-        design = await ctx.llm.structured(prompt, TestDesign, temperature=0.1)
+        design = await ctx.llm.structured(prompt, TestDesign, temperature=0.1, intent="design")
         cases = [c for c in design.cases if c.type in types and (c.criteria or c.api)][:limit]
 
         run_tag = f"qa-{ctx.task.id.lower()}"
@@ -194,4 +254,5 @@ class TestDesigner(QaAgent):
             f"; needs test data: {', '.join(n for n, _ in missing)}" if missing else "") + f": {design.summary[:100]}"
         return AgentResult(verdict="passed", summary=summary, follow_ups=follow, data={
             "cases": [c.model_dump() for c in cases], "conditions": conditions, "uncovered": uncovered,
-            "sources": index, "missing_data": [{"name": n, "about": a} for n, a in missing]})
+            "sources": index, "missing_data": [{"name": n, "about": a} for n, a in missing],
+            "searches": searches})

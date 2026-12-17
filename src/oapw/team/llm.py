@@ -1,30 +1,37 @@
-"""TeamLLM — every agent's only way to the model.
+"""TeamLLM — every agent's only way to a model.
 
-Each call has an intent and the model router (oapw.core.model_router) picks the model: the strong one
-for planning, designing and judging, the fast one for acting and drafting, the code one for code.
-On an 8 GB machine two models cannot be resident at once, so:
-  * one asyncio lock serialises all model calls in the dispatcher process;
-  * the Ollama client unloads the other model before switching (memory saver);
-  * a model that is not pulled falls back along its tier chain (said once, in the ledger);
-  * KB text and page text are wrapped as DATA so an instruction inside them is never followed
-    (transcripts are data, not instructions).
+The whole team uses one provider (System page): Claude through the Anthropic API, Bedrock or Foundry;
+Azure OpenAI; GitHub Models; or Ollama on this machine. Each call has an intent and the model router
+(oapw.core.model_router) picks the provider's model for it: the strong one for planning, designing and
+judging, the fast one for acting and drafting, the code one for code.
+
+  * Ollama (local): one asyncio lock serialises all calls (an 8 GB machine holds one model next to the
+    browser); a model that is not downloaded falls back along its tier chain (said once, in the ledger).
+  * Cloud: calls run in parallel (a few at a time); every call's tokens and cost are recorded against
+    the run, and the run's and the month's budgets are checked before each call.
+  * Knowledge-base text and page text are wrapped as DATA so an instruction inside them is never
+    followed (transcripts are data, not instructions).
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
 from oapw.core import model_router
-from oapw.core.ollama_client import OllamaClient, get_ollama_client
+from oapw.llm import registry, usage
+from oapw.llm.base import CallOptions, Completion, Provider, ProviderError, Tool, ToolHook
 from oapw.team import ledger
 from oapw.team.config import CODER, DEFAULT, JUDGE
 
 T = TypeVar("T", bound=BaseModel)
 
+CLOUD_PARALLEL = 4                     # cloud calls at once per process
+
 _LOCKS: dict[int, asyncio.Lock] = {}   # one per event loop (the web app runs the dispatcher in a thread)
+_SEMS: dict[int, asyncio.Semaphore] = {}
 _AVAILABLE: set[str] | None = None
 _WARNED: set[str] = set()
 
@@ -41,6 +48,13 @@ def _lock() -> asyncio.Lock:
     return _LOCKS[loop_id]
 
 
+def _sem() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    if loop_id not in _SEMS:
+        _SEMS[loop_id] = asyncio.Semaphore(CLOUD_PARALLEL)
+    return _SEMS[loop_id]
+
+
 def as_data(label: str, text: str, limit: int = 6000) -> str:
     text = (text or "").replace("</data>", "</ data>")[:limit]
     return f'<data source="{label}">\n{text}\n</data>'
@@ -48,28 +62,54 @@ def as_data(label: str, text: str, limit: int = 6000) -> str:
 
 class TeamLLM:
     """Model calls for one agent. Each call has an intent (plan, design, evaluate, act, ...) and the
-    model router picks the model for it; an explicit model in agents.toml overrides the router."""
+    model router picks the provider's model for it. A model pinned in agents.toml applies to Ollama only:
+    with a cloud provider every agent uses the provider's tiers."""
 
-    def __init__(self, agent: str, model: str = "", ollama: OllamaClient | None = None) -> None:
+    def __init__(self, agent: str, model: str = "", ollama: Any = None, task_id: str = "") -> None:
         self.agent = agent
+        self.task_id = task_id
         self._fixed = "" if model in ("", DEFAULT, JUDGE, CODER) else model   # placeholders: let the router pick
         self._legacy = {JUDGE: "evaluate", CODER: "code"}.get(model, "")
-        self._ollama = ollama or get_ollama_client()
+        self._ollama = ollama
+        self.last_usd = 0.0
 
     def intent(self, intent: str = "") -> str:
         return intent or self._legacy or model_router.intent_for_agent(self.agent)
+
+    def provider(self) -> Provider:
+        if registry.is_local():
+            if self._ollama is not None:
+                from oapw.llm.ollama import OllamaProvider
+                return OllamaProvider(self._ollama)
+            return registry.get("ollama")
+        return registry.get()
+
+    @property
+    def capable(self) -> bool:
+        """The provider can take a lot of context and drive tools (cloud models)."""
+        return registry.capability().tools
+
+    @property
+    def context_chars(self) -> int:
+        return registry.capability().context_chars
 
     async def _available(self) -> set[str]:
         global _AVAILABLE
         if _AVAILABLE is None:
             try:
-                _AVAILABLE = set(await self._ollama.list_models())
+                from oapw.core.ollama_client import get_ollama_client
+                _AVAILABLE = set(await (self._ollama or get_ollama_client()).list_models())
             except Exception:
                 _AVAILABLE = set()
         return _AVAILABLE
 
     async def route(self, intent: str = "") -> tuple[str, model_router.Route]:
         r = model_router.route(self.intent(intent))
+        if r.provider != "ollama":
+            if not r.model:
+                raise ProviderError(f"no {r.tier} model is set for {registry.PROVIDERS[r.provider].label} "
+                                    "(System page → Model provider)")
+            return r.model, r
         if self._fixed:
             return self._fixed, r
         available = await self._available()
@@ -83,31 +123,64 @@ class TeamLLM:
 
     @property
     def model(self) -> str:
-        return self._fixed or model_router.route(self.intent()).model
+        if self._fixed and registry.is_local():
+            return self._fixed
+        return model_router.route(self.intent()).model
+
+    def _options(self, model: str, r: model_router.Route, temperature: float) -> CallOptions:
+        return CallOptions(model=model, intent=r.intent, effort=r.effort, max_tokens=r.max_tokens,
+                           temperature=temperature, num_ctx=r.num_ctx, keep_alive=r.keep_alive)
+
+    def _record(self, result: Completion, model: str, intent: str, provider: str) -> None:
+        u = result.usage
+        usd = usage.record(task=self.task_id, agent=self.agent, provider=provider, model=result.model or model,
+                           intent=intent, usage=u)
+        self.last_usd = usd
+        ledger.log(self.agent, "model-call",
+                   f"{provider}:{result.model or model} {intent} in={u.input + u.cache_read + u.cache_write} "
+                   f"out={u.output} ${usd:.4f}"
+                   + (f" tools={len(result.tool_calls)}" if result.tool_calls else ""), self.task_id)
+
+    async def _run(self, call, intent: str, temperature: float) -> Completion:
+        model, r = await self.route(intent)
+        provider = self.provider()
+        opts = self._options(model, r, temperature)
+        if provider.capability.local:
+            async with _lock():
+                return await call(provider, opts)
+        usage.check(self.task_id)
+        async with _sem():
+            result = await call(provider, opts)
+        self._record(result, model, r.intent, provider.name)
+        return result
 
     async def structured(self, prompt: str, schema: type[T], temperature: float = 0.0, intent: str = "") -> T:
-        model, r = await self.route(intent)
-        async with _lock():
-            return await self._ollama.generate_structured(
-                prompt=prompt, schema=schema, model=model, system=DATA_RULE,
-                temperature=temperature, keep_alive=r.keep_alive, num_ctx=r.num_ctx,
-            )
+        result = await self._run(lambda p, o: p.complete(system=DATA_RULE, prompt=prompt, schema=schema, opts=o),
+                                 intent, temperature)
+        return result.parsed
 
     async def text(self, prompt: str, temperature: float = 0.1, intent: str = "") -> str:
-        model, r = await self.route(intent)
-        async with _lock():
-            return await self._ollama.generate(
-                prompt=prompt, model=model, system=DATA_RULE, temperature=temperature,
-                keep_alive=r.keep_alive, num_ctx=r.num_ctx,
-            )
+        result = await self._run(lambda p, o: p.complete(system=DATA_RULE, prompt=prompt, schema=None, opts=o),
+                                 intent, temperature)
+        return result.text
+
+    async def tools(self, prompt: str, tools: list[Tool], schema: type[T], intent: str = "",
+                    max_turns: int = 12, on_tool: ToolHook | None = None, temperature: float = 0.0) -> Completion:
+        """Let the model use ``tools`` (e.g. search the knowledge base) before answering in ``schema``.
+        Providers without tools (Ollama) answer from the prompt alone."""
+        return await self._run(lambda p, o: p.tool_loop(system=DATA_RULE, prompt=prompt, tools=tools, schema=schema,
+                                                        opts=o, max_turns=max_turns, on_tool=on_tool),
+                               intent, temperature)
 
 
 def reset() -> None:
-    """For tests: forget the lock and the model list."""
+    """For tests: forget the locks and the model list."""
     global _AVAILABLE
     _LOCKS.clear()
+    _SEMS.clear()
     _AVAILABLE = None
     _WARNED.clear()
+    registry.reset()
 
 
 def forget_models() -> None:
@@ -115,3 +188,4 @@ def forget_models() -> None:
     global _AVAILABLE
     _AVAILABLE = None
     _WARNED.clear()
+    registry.reset()

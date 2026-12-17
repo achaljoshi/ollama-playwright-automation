@@ -46,8 +46,10 @@ def jira_fingerprints(keys: list[str]) -> dict[str, str]:
     if not keys:
         return {}
     try:
-        got = _store()._get_collection().get(ids=[f"jira:{k}" for k in keys], include=["documents"])
-        return {i.removeprefix("jira:"): _hash(d or "") for i, d in zip(got["ids"], got["documents"], strict=False)}
+        from oapw.knowledge.tickets import ticket_text
+        store = _store()
+        texts = {k: ticket_text(k, store) for k in keys}
+        return {k: _hash(t) for k, t in texts.items() if t}
     except Exception:
         return {}
 

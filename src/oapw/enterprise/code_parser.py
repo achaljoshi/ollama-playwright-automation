@@ -5,10 +5,12 @@ Each parser produces two levels of chunks per PLAN §8 "both file + function":
   2. function / class / component / interface — name, signature, body, doc comment
 
 Supported languages:
-  - C# (.cs): regex extraction of classes, methods, interfaces, XML doc comments
-  - TypeScript/TSX/JS/JSX (.ts .tsx .js .jsx): React components, hooks, exported
-    functions, type/interface definitions, API route handlers
-  - Generic: sliding-window 80-line chunks with 20-line overlap
+  - With tree-sitter installed (the `knowledge` extra): C#, TypeScript/TSX, JavaScript, Python, Java
+    and Go are parsed into real syntax trees (oapw.enterprise.syntax): every class, interface, type,
+    method, function, React component and hook with its exact extent and doc comment.
+  - Without it, or when a file does not parse: regular expressions for C# and TypeScript/JavaScript,
+    and a sliding window (80-line chunks, 20-line overlap) for everything else.
+Every source file also gets a "rules" chunk: the lines that state a checkable rule.
 """
 
 from __future__ import annotations
@@ -121,7 +123,7 @@ def _symbol_text(
 
 
 # Bump when chunking changes: a repo indexed by an older parser is re-indexed in full on its next sync.
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 PART_CHARS = 1500           # a long function is stored as consecutive parts of about this size
 MAX_PARTS = 40              # ~2,000 lines; beyond this the rest is covered only by the file's rules chunk
@@ -526,6 +528,69 @@ def parse_generic(source: str, repo_name: str, repo_url: str, file_path: str) ->
     return chunks
 
 
+# ── Syntax-tree parser (tree-sitter) ──────────────────────────────────────────
+
+def parse_with_syntax(source: str, repo_name: str, repo_url: str, file_path: str) -> list[CodeChunk] | None:
+    """Chunks from the file's syntax tree, or None when tree-sitter cannot parse it."""
+    from oapw.enterprise import syntax
+    found = syntax.symbols(source, file_path)
+    if found is None:
+        return None
+    language = detect_language(file_path)
+    if language in ("typescript", "javascript"):
+        language = "typescript" if Path(file_path).suffix.lower() in (".ts", ".tsx", ".mts", ".cts") else "javascript"
+    ns = syntax.namespace(source, file_path)
+    meta = {"namespace": ns} if ns else {}
+    offsets = _line_offsets(source)
+    chunks: list[CodeChunk] = [CodeChunk(
+        id=_chunk_id(repo_name, file_path, "__file__"),
+        text=_file_summary_text(repo_name, file_path, language, source),
+        chunk_type="file_summary", repo_name=repo_name, repo_url=repo_url, file_path=file_path,
+        language=language, name="", line_start=1, line_end=min(60, source.count("\n") + 1), metadata=dict(meta),
+    )]
+    if language in ("typescript", "javascript"):
+        routes = [f"{m.group(1).upper()} {m.group(2)}" for m in _TS_API_ROUTE.finditer(source)]
+        if routes:
+            chunks.append(CodeChunk(
+                id=_chunk_id(repo_name, file_path, "__routes__"),
+                text=f"# {repo_name}/{file_path} — API Routes\nLanguage: {language}\n\n" + "\n".join(routes),
+                chunk_type="api_routes", repo_name=repo_name, repo_url=repo_url, file_path=file_path,
+                language=language, name="__routes__",
+            ))
+    used: dict[str, int] = {}
+    members: dict[str, list[str]] = {}
+    for s in found:
+        if s.container:
+            members.setdefault(s.container, []).append(f"{s.name}()" if s.kind in ("function", "hook", "component")
+                                                         else s.name)
+    for s in found:
+        qual = f"{s.container}.{s.name}" if s.container else s.name
+        base = f"{qual}()" if s.kind in ("function", "hook", "component") else qual
+        used[base] = used.get(base, 0) + 1
+        id_name = base if used[base] == 1 else f"{base}#{used[base]}"     # overloads keep their own chunk
+        sym_meta = {**meta, **({"container": s.container} if s.container else {})}
+        if s.kind in ("class", "interface", "type"):
+            outline = members.get(s.name, [])
+            body = source[s.start:s.end]
+            text = _symbol_text(repo_name, file_path, language, s.kind, qual, s.doc,
+                                (f"Members: {', '.join(outline[:60])}\n\n" if outline else "") + body)
+            chunks.append(CodeChunk(
+                id=_chunk_id(repo_name, file_path, id_name), text=text, chunk_type=s.kind if s.kind != "type" else "interface",
+                repo_name=repo_name, repo_url=repo_url, file_path=file_path, language=language, name=qual,
+                line_start=_char_to_line(s.start, offsets), line_end=_char_to_line(max(s.start, s.end - 1), offsets),
+                metadata=sym_meta,
+            ))
+            continue
+        chunks += _symbol_chunks(source, offsets, repo_name, repo_url, file_path, language, s.kind,
+                                 qual, id_name, s.doc, s.start, max(s.start, s.end - 1), sym_meta)
+    if not any(s.kind not in ("class", "interface", "type") for s in found) and not found:
+        return None                      # nothing recognised: let the generic parser window the file
+    rules = _rules_chunk(repo_name, repo_url, file_path, language, source)
+    if rules:
+        chunks.append(rules)
+    return chunks
+
+
 # ── Dispatcher ────────────────────────────────────────────────────────────────
 
 def parse_file(
@@ -534,7 +599,13 @@ def parse_file(
     repo_url: str,
     file_path: str,
 ) -> list[CodeChunk]:
-    """Parse a source file into indexable CodeChunk objects."""
+    """Parse a source file into indexable CodeChunk objects (syntax tree first, regex as the fallback)."""
+    try:
+        parsed = parse_with_syntax(source, repo_name, repo_url, file_path)
+    except Exception:  # a grammar crash must not lose the file
+        parsed = None
+    if parsed is not None:
+        return parsed
     lang = detect_language(file_path)
     if lang == "csharp":
         return parse_csharp(source, repo_name, repo_url, file_path)

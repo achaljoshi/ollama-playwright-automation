@@ -26,7 +26,12 @@ from oapw.project import home
 
 DEFAULTS: dict[str, Any] = {"ollama_autostart": True, "trace": "on_failure", "video": "on_failure",
                             "models": {}, "intent_tiers": {}, "memory_saver": True,   # model router (core/model_router.py)
-                            "max_cases": 10}                                         # test cases designed per story
+                            "max_cases": 0,                    # test cases per story; 0 = the provider's default
+                            "provider": "ollama", "providers": {},                   # oapw.llm.registry
+                            "run_budget_usd": 5.0, "month_budget_usd": 100.0, "prices": {},   # oapw.llm.usage
+                            "embeddings": "ollama"}            # oapw.knowledge.embeddings (set by the rebuild)
+MAX_CASES = {"local": 10, "cloud": 30}
+MAX_CASES_LIMIT = 50
 _CHOICES = {"trace": ("on_failure", "always", "off"), "video": ("on_failure", "always", "off")}
 LAUNCH_LABEL = "com.qaagentteam.server"
 APP_NAME = "QA Agent Team"
@@ -67,15 +72,60 @@ def save_settings(**changes: Any) -> dict[str, Any]:
         changes["memory_saver"] = bool(changes["memory_saver"])
     if "max_cases" in changes:
         try:
-            n = int(changes["max_cases"])
+            n = int(changes["max_cases"] or 0)
         except (TypeError, ValueError):
             raise ValueError("max_cases must be a whole number") from None
-        if not 1 <= n <= 20:
-            raise ValueError("max_cases must be between 1 and 20")
+        if not 0 <= n <= MAX_CASES_LIMIT:
+            raise ValueError(f"max_cases must be between 1 and {MAX_CASES_LIMIT} (0 = the provider's default)")
         changes["max_cases"] = n
+    from oapw.llm import registry
+    if "provider" in changes:
+        if changes["provider"] not in registry.PROVIDERS:
+            raise ValueError(f"provider must be one of {', '.join(registry.PROVIDERS)}")
+    if "providers" in changes:
+        given = changes["providers"] or {}
+        if not isinstance(given, dict):
+            raise ValueError("providers: settings per provider")
+        merged = dict(current.get("providers") or {})
+        for name, values in given.items():
+            if not isinstance(values, dict):
+                raise ValueError(f"providers.{name}: settings as an object")
+            merged[name] = {**(merged.get(name) or {}), **registry.clean(name, values)}
+        changes["providers"] = merged
+    for key in ("run_budget_usd", "month_budget_usd"):
+        if key in changes:
+            try:
+                value = float(changes[key])
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} must be a number of dollars") from None
+            if not 0 < value <= 100_000:
+                raise ValueError(f"{key} must be more than 0")
+            changes[key] = round(value, 2)
+    if "prices" in changes:
+        prices = changes["prices"] or {}
+        if not isinstance(prices, dict) or not all(isinstance(v, list) and 2 <= len(v) <= 4 and
+                                                   all(isinstance(x, int | float) and x >= 0 for x in v)
+                                                   for v in prices.values()):
+            raise ValueError("prices: {model: [input, output, cache read, cache write]} in $ per million tokens")
+    if "embeddings" in changes and changes["embeddings"] not in ("ollama", "voyage"):
+        raise ValueError("embeddings must be ollama or voyage")
     current.update({k: v for k, v in changes.items() if k in DEFAULTS})
     _settings_file().write_text(json.dumps(current, indent=1))
     return current
+
+
+def max_cases() -> int:
+    """Test cases designed per story: the owner's number, else the provider's default."""
+    from oapw.llm import registry
+    n = int(settings().get("max_cases") or 0)
+    return n or MAX_CASES["local" if registry.is_local() else "cloud"]
+
+
+def ollama_needed() -> bool:
+    """Ollama runs only for the local provider, or for the knowledge base before its Voyage rebuild."""
+    from oapw.knowledge.embeddings import backend
+    from oapw.llm import registry
+    return registry.is_local() or backend() == "ollama"
 
 
 def is_macos() -> bool:

@@ -63,8 +63,10 @@ class OllamaClient:
         keep_alive: str | None = None,
         num_ctx: int | None = None,
         images: list[str] | None = None,
+        schema: dict[str, Any] | None = None,
     ) -> str:
-        """``images``: base64-encoded images, for vision models."""
+        """``images``: base64-encoded images, for vision models. ``schema``: a JSON schema the answer must
+        fit (Ollama enforces it while the model writes); otherwise ``json_mode`` asks for any JSON."""
         cfg = get_config()
         options: dict[str, Any] = {"temperature": temperature}
         if num_ctx:
@@ -82,7 +84,9 @@ class OllamaClient:
         }
         if system:
             payload["system"] = system
-        if json_mode:
+        if schema is not None:
+            payload["format"] = schema
+        elif json_mode:
             payload["format"] = "json"
         if keep_alive is not None:
             payload["keep_alive"] = keep_alive
@@ -173,6 +177,7 @@ class OllamaClient:
             json_mode=True,
             keep_alive=keep_alive,
             num_ctx=num_ctx,
+            schema=schema.model_json_schema(),
         )
         try:
             data = json.loads(raw)

@@ -7,6 +7,16 @@ Story [STORY]: "{{ title }}"
 
 Sources (each starts with its tag in brackets):
 {{ sources }}
+{% if capable %}
+
+Before you answer, use the tools to fill the gaps in these sources. kb_search searches the whole knowledge base (Jira, code, Confluence, approved lessons, documents); kb_fetch reads one ticket or file. Look for:
+- every field, form and endpoint the story touches, and the code that validates or saves it (limits, formats, required fields, error messages);
+- the roles and permission checks around it, and what each role must not be able to do;
+- the states and statuses involved and the transitions between them;
+- earlier bugs in this area (bugs_only), and related stories whose behaviour must keep working;
+- tickets and files the story or the sources mention but that you have not seen.
+Search with the words the code and tickets use (field names, class names, messages). Stop when another search would not change the conditions; then answer.
+{% endif %}
 
 How to find conditions:
 - STORY: each acceptance criterion and each stated behaviour is at least one condition.
@@ -16,6 +26,9 @@ How to find conditions:
 - LEARNED: rules the owner approved; always follow them.
 Categories: happy path, validation, boundary, permission, state, error, security, regression, integration.
 Cover the unhappy paths as well as the happy path. Do not repeat a condition.
+{% if capable %}
+Think like a senior QA engineer: for each behaviour consider the positive path, every invalid input and its exact message, the boundaries on both sides of each limit, empty and missing data, each role (allowed and denied), each state the data can be in, what happens on a second attempt or at the same time as another user, and the integrations it depends on.
+{% endif %}
 
 Return JSON only, at most {{ max_conditions }} conditions, most important first:
 {

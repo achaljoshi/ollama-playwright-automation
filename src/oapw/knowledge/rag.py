@@ -68,21 +68,43 @@ class RAGRetriever:
         source: str | None = None,
         linked_jira: list[str] | None = None,
         top_k: int = 3,
-        min_score: float = 0.3,
+        min_score: float | None = None,
         where: dict | None = None,
+        answer: bool = False,
     ) -> list[KnowledgeSnippet]:
-        """Find the top_k most relevant knowledge snippets for a query (``where``: extra metadata filters)."""
+        """Find the top_k most relevant knowledge snippets for a query (``where``: extra metadata filters).
+
+        Steps (each switchable in ``rag_config``): similarity search, plus keyword search when
+        ``hybrid``; optional rewrites of the question (``multi_query``); retired and replaced entries
+        dropped; Voyage reranking of the candidates (``rerank``); trust weights and age; the best chunk
+        of each ticket or page (``one_per_parent``); threshold; top_k; neighbouring chunks added to the
+        text (``expand_parent``). ``answer`` is for Ask the KB: a stricter threshold, so a question the
+        knowledge base cannot answer gets no sources rather than weak ones.
+        """
+        from oapw.knowledge import rag_config
+        cfg = rag_config.get()
+        if min_score is None:
+            min_score = cfg.ask_min_score if answer else cfg.min_score
         clauses = ([{"source": source}] if source else []) + [{k: v} for k, v in (where or {}).items()]
         where = clauses[0] if len(clauses) == 1 else {"$and": clauses} if clauses else None
-        results = await self._get_store().search(query, top_k=top_k * 3, where=where)
+        wide = top_k * max(1, cfg.candidates)
+        if cfg.rerank:
+            wide = max(wide, cfg.rerank_candidates)
+        queries = [query] + (await rewrite_query(query) if cfg.multi_query else [])
+        results: dict[str, Any] = {}
+        for q in queries:
+            for r in await self._get_store().search(q, top_k=wide, where=where):
+                if r.id not in results or r.score > results[r.id].score:
+                    results[r.id] = r
+        found = [r for r in results.values() if not (r.metadata.get("superseded_by") or r.metadata.get("retired"))]
+        if cfg.rerank and found:
+            found = await rerank(query, found, cfg)
+            min_score = cfg.rerank_answer_min_score if answer else cfg.rerank_min_score
         weights = source_weights()
 
         snippets: list[KnowledgeSnippet] = []
-        for r in results:
+        for r in found:
             if r.score < min_score:
-                continue
-            # Replaced or retired knowledge stays in the store as history but is never retrieved.
-            if r.metadata.get("superseded_by") or r.metadata.get("retired"):
                 continue
             score = r.score
             src = r.metadata.get("source", "")
@@ -103,7 +125,46 @@ class RAGRetriever:
             ))
 
         snippets.sort(key=lambda s: s.score, reverse=True)
-        return snippets[:top_k]
+        if cfg.one_per_parent:
+            seen: set[str] = set()
+            kept = []
+            for s in snippets:
+                parent = str(s.metadata.get("parent") or s.id)
+                if parent not in seen:
+                    seen.add(parent)
+                    kept.append(s)
+            snippets = kept
+        snippets = snippets[:top_k]
+        if cfg.expand_parent:
+            self._expand(snippets)
+        return snippets
+
+    def _expand(self, snippets: list[KnowledgeSnippet]) -> None:
+        """Give each matched chunk of a ticket or page its neighbours (small to big)."""
+        want: dict[str, list[str]] = {}
+        for s in snippets:
+            parent, n, total = s.metadata.get("parent"), int(s.metadata.get("chunk") or 0), int(s.metadata.get("chunks") or 0)
+            if not parent or total < 2 or not n:
+                continue
+            want[s.id] = [parent if k == 1 else f"{parent}#{k}" for k in (n - 1, n + 1) if 1 <= k <= total]
+        ids = sorted({i for v in want.values() for i in v})
+        if not ids:
+            return
+        try:
+            got = self._get_store()._get_collection().get(ids=ids, include=["documents"])
+        except Exception:
+            return
+        texts = dict(zip(got.get("ids") or [], got.get("documents") or [], strict=False))
+        for s in snippets:
+            if s.id not in want:
+                continue
+            header = s.text.split("\n\n", 1)[0]
+            def body(t: str, header: str = header) -> str:
+                return t[len(header):].lstrip() if t.startswith(header) else t
+            n = int(s.metadata.get("chunk") or 0)
+            before = [texts[i] for i in want[s.id] if i in texts and _chunk_no(i) < n]
+            after = [texts[i] for i in want[s.id] if i in texts and _chunk_no(i) > n]
+            s.text = "\n\n…\n\n".join([header] + [body(t) for t in before] + [body(s.text)] + [body(t) for t in after])
 
     def format_context(
         self,
@@ -119,6 +180,7 @@ class RAGRetriever:
                          + trust_order(source_weights())
                          + ". Wiki pages and documents may be out of date; tickets and code show what is built.\n")
         total = 0
+        picked: list[tuple[KnowledgeSnippet, str]] = []
         for s in snippets:
             header = f"### {s.title} [{s.source.upper()}] (relevance: {s.score:.2f})"
             edited = str(s.metadata.get("last_modified") or s.metadata.get("modified") or "")[:10]
@@ -130,9 +192,59 @@ class RAGRetriever:
             entry = f"{header}\n{body}\n\n"
             if total + len(entry) > max_chars:
                 break
-            lines.append(entry)
+            picked.append((s, entry))
             total += len(entry)
+        from oapw.knowledge import rag_config
+        if rag_config.get().edge_order:                 # what fits the budget, strongest at both ends
+            order = order_edges([s for s, _ in picked])
+            picked = sorted(picked, key=lambda p: order.index(p[0]))
+        lines += [entry for _, entry in picked]
         return "\n".join(lines)
+
+
+def _chunk_no(entry_id: str) -> int:
+    tail = entry_id.rsplit("#", 1)
+    return int(tail[1]) if len(tail) == 2 and tail[1].isdigit() else 1
+
+
+async def rerank(query: str, results: list[Any], cfg: Any) -> list[Any]:
+    """Reorder candidates with Voyage's reranker; its relevance (0-1) becomes the score.
+
+    The reranker reads the question and each candidate together, so its scores are comparable across
+    code and prose. If it cannot be reached, the candidates keep their search scores.
+    """
+    try:
+        from oapw.knowledge.embeddings import get_voyage
+        sdk = get_voyage()._sdk()
+        got = await sdk.rerank(query, [r.text[:4000] or " " for r in results], model=cfg.rerank_model,
+                               truncation=True)
+        get_voyage().tokens += int(getattr(got, "total_tokens", 0) or 0)
+    except Exception:
+        return results
+    for item in got.results:
+        results[item.index].score = float(item.relevance_score)
+    return sorted(results, key=lambda r: -r.score)
+
+
+async def rewrite_query(query: str) -> list[str]:
+    """Three rewordings of the question by the fast model (``multi_query``); none if it fails."""
+    try:
+        from oapw.team.llm import TeamLLM
+        text = await TeamLLM("ask").text(
+            "Rewrite this search question three different ways a QA engineer might phrase it, using the "
+            "words a ticket, a wiki page or source code would use. One per line, no numbering, nothing "
+            f"else.\n\nQuestion: {query}", intent="draft", temperature=0.3)
+    except Exception:
+        return []
+    lines = [line.strip(" -*0123456789.\t") for line in text.splitlines()]
+    return [line for line in lines if len(line) > 8][:3]
+
+
+def order_edges(snippets: list[Any]) -> list[Any]:
+    """Strongest first and last, weaker ones in the middle (models read the ends of a prompt best)."""
+    ranked = sorted(snippets, key=lambda s: -s.score)
+    front, back = ranked[0::2], ranked[1::2]
+    return front + back[::-1]
 
 
 _retriever: RAGRetriever | None = None

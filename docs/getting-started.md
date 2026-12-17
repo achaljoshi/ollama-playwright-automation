@@ -24,14 +24,19 @@ here is specific to one product: every application is a *project* you set up in 
 | Python 3.11 or 3.12 | the app | [python.org](https://www.python.org/downloads/) or `pyenv install 3.12` |
 | Poetry | dependencies | `pipx install poetry` |
 | Git | code connectors | usually present; `git --version` |
-| Ollama | the local model | [ollama.com/download](https://ollama.com/download) |
+| A model provider | the thinking | a Claude (Anthropic) API key, Claude on AWS Bedrock or Microsoft Foundry, Azure OpenAI, GitHub Models, or [Ollama](https://ollama.com/download) on this machine |
+| Voyage AI key (recommended) | knowledge base search | [voyageai.com](https://www.voyageai.com); without it, Ollama's `nomic-embed-text` is used |
 
-Install Ollama like any app. Then, **once**, in a terminal (this is the only time you need one):
+Then, **once**, in a terminal (this is the only time you need one):
 
 ```bash
 git clone <this repository> qa-agent-team && cd qa-agent-team
-poetry install && poetry run playwright install chromium && poetry run qa-team serve
+poetry install -E knowledge -E cloud && poetry run playwright install chromium && poetry run qa-team serve
 ```
+
+`-E knowledge` adds Docling for reading PDF, Word, PowerPoint and Excel documents (it brings PyTorch, about
+1 GB); `-E cloud` adds the Claude and OpenAI SDKs for the cloud providers. Voyage AI and the tree-sitter
+code parsers are always installed.
 
 The page opens at `http://127.0.0.1:7130`. From now on everything happens there:
 
@@ -40,11 +45,13 @@ The page opens at `http://127.0.0.1:7130`. From now on everything happens there:
    page. You can close the terminal.
 2. **System → Start QA Agent Team when I log in** (optional, recommended): it is then always running,
    so schedules and the story watcher fire even when no page is open.
-3. **System → Models → Download** the missing models: a fast model (`qwen2.5:3b`) that steps through
-   pages, a strong one (`qwen2.5:7b`, about 5 GB) that designs tests and judges evidence, and
-   `nomic-embed-text`. **System → Which model does what** shows which model each kind of work uses and
-   recommends bigger ones on machines with more memory. Ollama itself is started and stopped with QA
-   Agent Team, one model in memory at a time (memory saver); there is nothing to start by hand.
+3. **System → Model provider.** Pick the provider every agent uses, fill in its settings, paste its key
+   (it goes to the OS keyring) and press **Test connection**. Then set **Knowledge base search**: paste
+   the Voyage AI key. If a knowledge base already exists, press **Rebuild the knowledge base with
+   Voyage AI**. **Cost and limits** sets the budget per run and per month.
+   *With Ollama instead:* **System → Models → Download** a fast model (`qwen2.5:3b`), a strong one
+   (`qwen2.5:7b`, about 5 GB) and `nomic-embed-text`. Ollama is started and stopped with QA Agent Team,
+   one model in memory at a time.
 4. **System → Install Firefox and WebKit** only if you want cross-browser runs.
 
 The dashboard's **Getting started** checklist follows the steps below.
@@ -235,7 +242,9 @@ Everything the web page does is also on the command line: `qa-team team task ABC
 
 | Symptom | Cause and fix |
 |---|---|
-| Dashboard says *Ollama not running* | **System → Start Ollama**; if it says Ollama is not installed, install it from ollama.com, then Start |
+| Dashboard says *Ollama not running* | **System → Start Ollama**; if it says Ollama is not installed, install it from ollama.com, then Start. With a cloud provider and Voyage embeddings Ollama is not needed |
+| A run's items are *blocked: model budget* | the run's or the month's budget was reached: raise it on **System → Cost and limits** and run again |
+| *the key or sign-in was refused* | paste the provider's key again on **System → Model provider**, then **Test connection** |
 | *Verify sign-in* stays on the login form | wrong password, MFA, or an unusual form: fill **Setup → How to sign in** |
 | Every case is *blocked: environment issue* | the Smoke check failed: open its result to see which service or sign-in failed |
 | Results are mostly *unverified* | the model was unsure or the evidence thin: add acceptance criteria to the story, or pull `qwen2.5:7b` |

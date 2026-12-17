@@ -38,6 +38,8 @@ class JiraTicket:
     acceptance_criteria: str
     url: str
     linked_confluence: list[str] = field(default_factory=list)
+    description_md: str = ""          # the description as Markdown (headings, lists, tables kept)
+    updated: str = ""
 
 
 @dataclass
@@ -52,9 +54,10 @@ class ConfluencePage:
     author: str
     labels: list[str] = field(default_factory=list)
     linked_jira: list[str] = field(default_factory=list)
+    body_md: str = ""                 # the page as Markdown (headings, lists, tables kept)
 
 
-_JIRA_FIELDS = "summary,description,status,issuetype,priority,components,labels"
+_JIRA_FIELDS = "summary,description,status,issuetype,priority,components,labels,updated"
 _CONF_EXPAND = "body.storage,version,metadata.labels,history"
 _ATLASSIAN_TTL = 24 * 3600  # 1 day
 
@@ -157,7 +160,8 @@ class AtlassianClient:
             params={"fields": _JIRA_FIELDS},
         )
         fields = data.get("fields", {})
-        desc = _adf_to_text(fields.get("description") or {})
+        raw_desc = fields.get("description") or {}
+        desc = _adf_to_text(raw_desc)
         return JiraTicket(
             id=data["id"],
             key=data["key"],
@@ -273,7 +277,9 @@ class AtlassianClient:
 
     def _parse_jira_issue(self, issue: dict) -> JiraTicket:
         fields = issue.get("fields", {})
-        desc = _adf_to_text(fields.get("description") or {})
+        raw_desc = fields.get("description") or {}
+        desc = _adf_to_text(raw_desc)
+        from oapw.knowledge.text_prep import adf_to_markdown
         return JiraTicket(
             id=issue["id"],
             key=issue["key"],
@@ -286,6 +292,8 @@ class AtlassianClient:
             labels=fields.get("labels") or [],
             acceptance_criteria=_extract_ac(desc),
             url=f"{self._base_url}/browse/{issue['key']}",
+            description_md=adf_to_markdown(raw_desc),
+            updated=str(fields.get("updated") or "")[:10],
         )
 
     # ── Confluence ────────────────────────────────────────────────────────────
@@ -295,15 +303,15 @@ class AtlassianClient:
             f"/wiki/rest/api/content/{page_id}",
             params={"expand": _CONF_EXPAND},
         )
-        body = _html_to_text(
-            data.get("body", {}).get("storage", {}).get("value") or ""
-        )
+        storage = data.get("body", {}).get("storage", {}).get("value") or ""
+        body = _html_to_text(storage)
         history = data.get("history", {}).get("lastUpdated", {})
         return ConfluencePage(
             id=data["id"],
             title=data.get("title", ""),
             space_key=(data.get("space") or {}).get("key", ""),
             body=body,
+            body_md=_md(storage),
             url=f"{self._base_url}/wiki{data.get('_links', {}).get('webui', '')}",
             version=(data.get("version") or {}).get("number", 0),
             last_modified=history.get("when", ""),
@@ -345,15 +353,15 @@ class AtlassianClient:
                 break
         pages: list[ConfluencePage] = []
         for item in items:
-            body = _html_to_text(
-                item.get("body", {}).get("storage", {}).get("value") or ""
-            )
+            storage = item.get("body", {}).get("storage", {}).get("value") or ""
+            body = _html_to_text(storage)
             history = item.get("history", {}).get("lastUpdated", {})
             pages.append(ConfluencePage(
                 id=item["id"],
                 title=item.get("title", ""),
                 space_key=(item.get("space") or {}).get("key", ""),
                 body=body,
+                body_md=_md(storage),
                 url=f"{self._base_url}/wiki{item.get('_links', {}).get('webui', '')}",
                 version=(item.get("version") or {}).get("number", 0),
                 last_modified=history.get("when", ""),
@@ -385,6 +393,11 @@ class AtlassianClient:
 
 
 # ── Text extraction helpers ───────────────────────────────────────────────────
+
+def _md(storage: str) -> str:
+    from oapw.knowledge.text_prep import html_to_markdown
+    return html_to_markdown(storage)
+
 
 def _html_to_text(html: str) -> str:
     """Strip HTML tags to plain text."""

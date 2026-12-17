@@ -9,10 +9,13 @@ Focus: {{ focus }}
 Test conditions found in the story and the knowledge base (id, category, text, sources):
 {{ conditions }}
 
-Write cases that together cover as many conditions as possible, high priority first. A case may cover several conditions; list their ids in "conditions".
-{% else %}
+Write cases that together cover as many conditions as possible, high priority first. A case may cover several conditions; list their ids in "conditions".{% if capable %} Every high-priority condition must be covered by at least one case.{% endif %}
+{% endif %}
+{% if kb_context %}
 Knowledge base (each source starts with its tag in brackets):
-{{ kb_context or "(nothing found)" }}
+{{ kb_context }}
+{% elif not conditions %}
+Knowledge base: (nothing found)
 {% endif %}
 
 Application under test: web at {{ web_url }}{% if api_url %}, API at {{ api_url }}{% endif %}
@@ -34,6 +37,9 @@ TEST DATA. Every case lists the data it needs in "data", and uses each value in 
 {% endif %}
 
 Write at most {{ max_cases }} cases, of these types only: {{ types | join(", ") }}. Mix positive, negative and boundary cases.
+{% if capable %}
+Design like a senior QA engineer: positive paths, each validation and its exact message, both sides of every boundary, empty and missing data, each role allowed and denied, state transitions, repeated and concurrent actions, regressions of earlier bugs, and the integrations involved. Each case checks one thing clearly, with concrete steps and observable expected results taken from the sources (exact texts, limits, status codes).
+{% endif %}
 For "functional" cases: steps are plain-English browser actions; criteria are observable on screen.
 {% if mailbox is defined and mailbox %}
 When the story says the application sends an email (invitation, password reset, notification, approval),

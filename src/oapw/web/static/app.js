@@ -112,11 +112,15 @@ async function loadState() {
   badge.hidden = !st.open_cards; badge.textContent = st.open_cards || "";
   const o = st.ollama || {};
   const dot = (ok, warn) => h("span", { class: "dot " + (ok ? "ok" : warn ? "warn" : "") });
-  fill($("#health"), 
-    o.up ? h("div", {}, dot(true), "Ollama running") : h("a", { href: "#/system", style: "color:inherit" }, dot(false), "Ollama not running: start it"),
-    o.up ? h("div", {}, dot(o.default_ok), o.default_model) : null,
-    o.up ? h("div", {}, dot(o.judge_ok, true), o.judge_model, o.judge_ok ? "" : " (fallback)") : null,
-    o.up ? h("div", {}, dot(o.embed_ok), o.embed_model) : null,
+  const cloud = o.provider && o.provider !== "ollama";
+  fill($("#health"),
+    cloud ? h("a", { href: "#/system", style: "color:inherit" }, dot(o.provider_ok), o.provider_label, o.provider_ok ? "" : ": set it up") : null,
+    cloud ? h("div", {}, dot(o.provider_ok), o.judge_model) : null,
+    o.needed === false ? h("div", {}, dot(true), "Knowledge search: Voyage AI") : null,
+    o.needed === false ? null : o.up ? h("div", {}, dot(true), "Ollama running") : h("a", { href: "#/system", style: "color:inherit" }, dot(false), "Ollama not running: start it"),
+    o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.default_ok), o.default_model) : null,
+    o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.judge_ok, true), o.judge_model, o.judge_ok ? "" : " (fallback)") : null,
+    o.needed !== false && o.up ? h("div", {}, dot(o.embed_ok), o.embed_model) : null,
     st.jobs.length ? h("div", {}, dot(true, true), `${st.jobs.length} job(s) running`) : null,
   );
   const banner = $("#stop-banner");
@@ -223,7 +227,9 @@ async function home(view) {
     [envsOk, "Add your test environments and their URLs", "#/setup"],
     [project.connectors.length > 0, "Connect your knowledge sources (Jira, Confluence, repos, SharePoint, documents)", "#/connections"],
     [kb.total > 0, "Build the knowledge base: sync your sources", "#/connections"],
-    [o.up && o.default_ok && o.embed_ok, `Start Ollama and download ${o.default_model || "the default model"} and ${o.embed_model || "the embedding model"} (System page)`, "#/system"],
+    o.provider && o.provider !== "ollama"
+      ? [o.provider_ok && (o.needed === false || (o.up && o.embed_ok)), `Set up ${o.provider_label || "the model provider"}${o.needed === false ? "" : " and start Ollama for knowledge search (or rebuild it with Voyage AI)"} (System page)`, "#/system"]
+      : [o.up && o.default_ok && o.embed_ok, `Choose a model provider, or start Ollama and download ${o.default_model || "the default model"} and ${o.embed_model || "the embedding model"} (System page)`, "#/system"],
     [personasOk, "Add your roles and a test user per role (Users & roles), then verify they can sign in", "#/users"],
     [tasks.length > 0, "Run your first test: pick a story on the Stories page, or type one below", "#/stories"],
   ];
@@ -450,11 +456,17 @@ function testCasesPanel(rec, select, redraw) {
     ["running", n("running")], ["not run", n("not run")]].filter(([, k]) => k).map(([r, k]) => `${k} ${r}`).join(" · ");
   const counts = rec.knowledge_counts || {};
   const kinds = Object.keys(counts).filter((k) => k !== "story");
+  const cost = rec.cost ? h("div", { class: "muted", style: "font-size:12px;margin:4px 0",
+    text: `Model use for this run: ${rec.cost.calls} calls · ${(rec.cost.input + rec.cost.cache_read + rec.cost.cache_write).toLocaleString()} tokens in, ${rec.cost.output.toLocaleString()} out · $${Number(rec.cost.usd).toFixed(2)}` }) : null;
   const knowledge = (rec.knowledge || []).length ? h("details", { style: "margin:6px 0" },
     h("summary", {}, h("span", { class: "muted", text: "Knowledge used: " }),
       h("span", { class: "chip src src-story", text: "Story" }), " ",
       ...kinds.map((k) => h("span", { class: `chip src src-${k}`, style: "margin-right:4px", text: `${counts[k]} ${SRC_LABEL[k] || k}` })),
-      kinds.length ? null : h("span", { class: "muted", text: " (nothing relevant in the knowledge base)" })),
+      kinds.length ? null : h("span", { class: "muted", text: " (nothing relevant in the knowledge base)" }),
+      (rec.searches || []).length ? h("span", { class: "muted", text: ` · the designer searched ${rec.searches.length} more time(s)` }) : null),
+    (rec.searches || []).length ? h("div", { class: "muted", style: "font-size:12px;margin:4px 0" },
+      "Designer searches: ", ...rec.searches.map((q, i) => h("span", { class: "mono", text: (i ? " · " : "") +
+        (q.tool === "kb_fetch" ? `read ${q.input.ref}` : `"${q.input.query}"${q.input.source && q.input.source !== "any" ? ` in ${q.input.source}` : ""}${q.input.bugs_only ? " (bugs)" : ""}`) + ` → ${q.found}` }))) : null,
     h("table", { style: "margin-top:6px" }, ...(rec.knowledge || []).map((k) => h("tr", {},
       h("td", { class: "mono", text: k.tag }), h("td", {}, sourceChip(k)),
       h("td", {}, k.url ? h("a", { href: k.url, target: "_blank", rel: "noopener", text: k.title }) : k.title,
@@ -474,7 +486,7 @@ function testCasesPanel(rec, select, redraw) {
     h("div", { class: "row spread" }, h("h2", { text: `Test cases generated for this story: ${rec.cases.length}` }),
       h("span", { class: "muted", text: "Saved with the run's evidence as test-record.md / .json" })),
     h("p", { class: "muted", style: "margin-top:0", text: `${tally}. Unverified means the team could not prove pass or fail: the reason is under each result.` }),
-    knowledge, conditions, testDataNeeded(rec, redraw),
+    knowledge, cost, conditions, testDataNeeded(rec, redraw),
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Case (and where it came from)" }), h("th", { text: "What it checks" }),
       h("th", { text: "Test data" }), h("th", { text: "Result" }), h("th", { text: "Evidence" }))), h("tbody", {}, ...rows)),
     rec.other_checks.length ? h("p", { class: "muted", style: "margin-top:8px" },

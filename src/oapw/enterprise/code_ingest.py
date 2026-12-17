@@ -192,8 +192,11 @@ class CodeIngestor:
 
     def _last_sha_key(self, repo_name: str) -> str:
         # The parser version is part of the key: a repo indexed by an older parser is re-indexed in full.
+        # So is the Voyage layout: a repo indexed into the old single collection is indexed again there.
         from oapw.enterprise.code_parser import PARSER_VERSION
-        return f"code:last_sha:{repo_name}" + (f":p{PARSER_VERSION}" if PARSER_VERSION > 1 else "")
+        from oapw.knowledge.embeddings import backend
+        return (f"code:last_sha:{repo_name}" + (f":p{PARSER_VERSION}" if PARSER_VERSION > 1 else "")
+                + (":voyage" if backend() == "voyage" else ""))
 
     def _get_last_sha(self, repo_name: str) -> str | None:
         return self._get_cache().get_llm(self._last_sha_key(repo_name))

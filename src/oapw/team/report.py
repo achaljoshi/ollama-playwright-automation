@@ -109,11 +109,13 @@ def test_record(task_id: str, summary: dict[str, Any] | None = None) -> dict[str
     designed: list[dict[str, Any]] = []
     knowledge: list[dict[str, Any]] = []
     conditions: list[dict[str, Any]] = []
+    searches: list[dict[str, Any]] = []
     for d in designers:
         it = board.get_item(d["id"])
         data = (it.result.get("data") or {}) if it else {}
         knowledge = data.get("sources") or knowledge          # the latest design's sources and conditions
         conditions = data.get("conditions") or conditions
+        searches = data.get("searches") or searches
         for c in data.get("cases") or []:
             if c.get("id") not in {x.get("id") for x in designed}:
                 designed.append(c)
@@ -195,7 +197,17 @@ def test_record(task_id: str, summary: dict[str, Any] | None = None) -> dict[str
             "design_note": design_note, "cases": cases, "other_checks": others,
             "knowledge": knowledge, "knowledge_counts": counts, "conditions": conditions,
             "uncovered": [c["id"] for c in conditions if c["id"] not in covered],
-            "missing_data": list(missing.values())}
+            "missing_data": list(missing.values()), "searches": searches, "cost": _cost(t["id"])}
+
+
+def _cost(task_id: str) -> dict[str, Any] | None:
+    """Model tokens and dollars spent on this run (cloud providers), or None when nothing was recorded."""
+    try:
+        from oapw.llm import usage
+        got = usage.totals(task=task_id)
+    except Exception:
+        return None
+    return got if got.get("calls") else None
 
 
 def _data_resolver(task: dict[str, Any]):

@@ -144,7 +144,7 @@ async def upload(name: str, data: bytes) -> int:
     from oapw.knowledge.connectors import uploads_dir
     from oapw.knowledge.documents import extract_text, ingest_document
     safe = re.sub(r"[^A-Za-z0-9._ -]+", "_", name).strip(" .")[:120] or "document"
-    extract_text(safe, data)                              # validate before keeping the file
+    extract_text(safe, data, rich=False)                  # validate before keeping the file (quick)
     (uploads_dir() / safe).write_bytes(data)
     return await ingest_document("document", safe, data, {"title": safe, "connector": "upload"})
 

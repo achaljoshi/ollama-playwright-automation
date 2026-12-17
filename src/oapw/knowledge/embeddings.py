@@ -1,19 +1,241 @@
-"""Embedding service — delegates to Ollama nomic-embed-text with L2 cache backing."""
+"""Embeddings for the knowledge base: Voyage AI (cloud), or Ollama's nomic-embed-text (this machine).
+
+Voyage (settings "embeddings": "voyage", key in the keyring as oapw:llm/voyage or VOYAGE_API_KEY):
+  * two spaces, because code and prose retrieve best with different models:
+      code  voyage-code-4     (source code chunks)
+      text  voyage-4-large    (Jira, Confluence, documents, learned notes)
+    Vectors of the two models are never compared with each other: each space has its own collection.
+  * documents are embedded with input_type="document", searches with input_type="query";
+  * batches stay under 1,000 texts and ~100k tokens per request; rate limits are retried with backoff;
+  * an account without a payment method is held to 3 requests and 10,000 tokens a minute: when Voyage
+    says so, requests shrink and are paced to fit (slow, but it finishes; a card lifts the limit);
+  * only query vectors are cached (a small in-memory cache); document vectors live in the store.
+
+Ollama (settings "embeddings": "ollama", the default until the knowledge base is rebuilt with Voyage):
+  one space, nomic-embed-text, cached in the L2 cache as before.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-from typing import TYPE_CHECKING
+import json
+from collections import OrderedDict
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from oapw.cache.manager import CacheManager
     from oapw.core.ollama_client import OllamaClient
 
 _EMBED_MODEL = "nomic-embed-text"
+VOYAGE_MODELS = {"code": "voyage-code-4", "text": "voyage-4-large"}
+VOYAGE_SECRET = "voyage"            # keyring entry under oapw:llm
+_MAX_TEXTS = 1000
+_MAX_TOKENS = 100_000               # under the smallest per-request limit (120k), with room for estimates
+_CHARS_PER_TOKEN = 3                # conservative estimate for code and prose
+# Voyage's reduced limits for accounts without a payment method: 3 requests and 10K tokens a minute.
+_SLOW_TOKENS = 8_000                # per request, estimated (a real count is lower)
+_SLOW_TPM = 9_000                   # paced below the 10K limit
+_SLOW_GAP = 21.0                    # seconds between requests (3 a minute)
+
+
+class EmbeddingError(RuntimeError):
+    pass
+
+
+def backend() -> str:
+    """'voyage' or 'ollama' (settings.json "embeddings"; OAPW_EMBEDDINGS overrides for tests and scripts)."""
+    import os
+    env = os.environ.get("OAPW_EMBEDDINGS", "").strip().lower()
+    if env in ("voyage", "ollama"):
+        return env
+    from oapw.project import home
+    try:
+        value = json.loads((home() / "settings.json").read_text()).get("embeddings")
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        value = None
+    return "voyage" if value == "voyage" else "ollama"
+
+
+def space_for(source: str | None) -> str:
+    return "code" if source == "code" else "text"
+
+
+def voyage_key() -> str:
+    import os
+    try:
+        import keyring
+        value = keyring.get_password("oapw:llm", VOYAGE_SECRET) or ""
+    except Exception:
+        value = ""
+    return value or os.environ.get("VOYAGE_API_KEY", "")
+
+
+def set_voyage_key(value: str) -> None:
+    import keyring
+    value = (value or "").strip()
+    if value:
+        keyring.set_password("oapw:llm", VOYAGE_SECRET, value)
+    else:
+        try:
+            keyring.delete_password("oapw:llm", VOYAGE_SECRET)
+        except Exception:
+            pass
+
+
+def batches(texts: list[str], max_tokens: int = _MAX_TOKENS) -> list[list[int]]:
+    """Index groups that fit one Voyage request (contiguous, in order)."""
+    out: list[list[int]] = []
+    cur: list[int] = []
+    tokens = 0
+    for i, t in enumerate(texts):
+        need = max(1, len(t) // _CHARS_PER_TOKEN)
+        if cur and (len(cur) >= _MAX_TEXTS or tokens + need > max_tokens):
+            out.append(cur)
+            cur, tokens = [], 0
+        cur.append(i)
+        tokens += need
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _reduced_limits(exc: Exception) -> bool:
+    """Voyage's 429 for an account without a payment method (3 RPM / 10K TPM)."""
+    text = str(exc).lower()
+    return "payment method" in text or "reduced rate limit" in text
+
+
+class _Smaller(Exception):
+    """The request is too big for the reduced limits: split the remaining texts again."""
+
+
+class VoyageEmbeddings:
+    """Voyage AI embeddings, one model per space."""
+
+    def __init__(self, client: Any = None, api_key: str = "", sleep: Any = None,
+                 clock: Any = None) -> None:
+        import time
+        self._client = client
+        self._key = api_key
+        self._queries: OrderedDict[str, list[float]] = OrderedDict()
+        self.tokens = 0                 # tokens embedded by this process (shown by the rebuild job)
+        self.slow = False               # True once Voyage reports the reduced (no payment method) limits
+        self.on_notice: Any = None      # callable(str): the rebuild job logs the switch to slow mode
+        self._sleep = sleep or asyncio.sleep
+        self._clock = clock or time.monotonic
+        self._next = 0.0                # slow mode: the earliest time of the next request
+        self._gate: asyncio.Lock | None = None
+
+    def _go_slow(self) -> None:
+        if self.slow:
+            return
+        self.slow = True
+        if self.on_notice:
+            self.on_notice("Voyage AI allows this account only 3 requests and 10,000 tokens a minute "
+                           "(no payment method on the account), so the rest goes slowly, about 10,000 "
+                           "tokens a minute. Adding a payment method at dashboard.voyageai.com lifts "
+                           "the limit; the free tokens still apply.")
+
+    async def _paced(self, texts: list[str], model: str, input_type: str) -> Any:
+        """One request; in slow mode, one at a time and spaced to stay under 3 RPM / 10K TPM."""
+        if not self.slow:
+            return await self._sdk().embed(texts, model=model, input_type=input_type, truncation=True)
+        if self._gate is None:
+            self._gate = asyncio.Lock()
+        async with self._gate:
+            wait = self._next - self._clock()
+            if wait > 0:
+                await self._sleep(wait)
+            try:
+                got = await self._sdk().embed(texts, model=model, input_type=input_type, truncation=True)
+            except Exception:
+                self._next = self._clock() + 60.0          # let the minute's window empty
+                raise
+            used = int(getattr(got, "total_tokens", 0) or 0)
+            self._next = self._clock() + max(_SLOW_GAP, used * 60.0 / _SLOW_TPM)
+            return got
+
+    def _sdk(self) -> Any:
+        if self._client is None:
+            try:
+                import voyageai
+            except ImportError as exc:
+                raise EmbeddingError("the Voyage SDK is not installed (poetry install -E knowledge)") from exc
+            key = self._key or voyage_key()
+            if not key:
+                raise EmbeddingError("save the Voyage AI key on the System page first")
+            self._client = voyageai.AsyncClient(api_key=key, max_retries=0, timeout=120)
+        return self._client
+
+    async def _embed(self, texts: list[str], space: str, input_type: str) -> list[list[float]]:
+        import voyageai.error as verr
+        model = VOYAGE_MODELS[space]
+        if self.slow:
+            texts = [t[: _SLOW_TOKENS * _CHARS_PER_TOKEN] for t in texts]
+        delay = 2.0
+        attempts = 6
+        attempt = 0
+        while True:
+            try:
+                got = await self._paced(texts, model, input_type)
+                self.tokens += int(getattr(got, "total_tokens", 0) or 0)
+                return [list(map(float, v)) for v in got.embeddings]
+            except verr.AuthenticationError as exc:
+                raise EmbeddingError("Voyage AI refused the key; save a valid key on the System page") from exc
+            except (verr.InvalidRequestError, verr.MalformedRequestError) as exc:
+                raise EmbeddingError(f"Voyage AI rejected the request: {exc}"[:300]) from exc
+            except (verr.RateLimitError, verr.ServiceUnavailableError, verr.ServerError, verr.TryAgain,
+                    verr.Timeout, verr.APIConnectionError) as exc:
+                if isinstance(exc, verr.RateLimitError) and _reduced_limits(exc) and not self.slow:
+                    self._go_slow()
+                    self._next = self._clock() + 60.0
+                    attempts = attempt + 10     # paced from now on: allow more tries
+                    if sum(len(t) // _CHARS_PER_TOKEN + 1 for t in texts) > _SLOW_TOKENS:
+                        raise _Smaller() from exc
+                    texts = [t[: _SLOW_TOKENS * _CHARS_PER_TOKEN] for t in texts]
+                attempt += 1
+                if attempt >= attempts:
+                    raise EmbeddingError(f"Voyage AI is not answering: {type(exc).__name__}: {exc}"[:400]) from exc
+                if not self.slow:
+                    await self._sleep(delay)
+                    delay = min(delay * 2, 60.0)
+
+    async def embed_documents(self, texts: list[str], space: str) -> list[list[float]]:
+        vectors: list[list[float]] = [[] for _ in texts]
+        todo = list(range(len(texts)))
+        while todo:
+            cap = _SLOW_TOKENS if self.slow else _MAX_TOKENS
+            done = 0
+            try:
+                for group in batches([texts[i] for i in todo], cap):
+                    idx = [todo[j] for j in group]
+                    got = await self._embed([texts[i] or " " for i in idx], space, "document")
+                    for i, v in zip(idx, got, strict=True):
+                        vectors[i] = v
+                    done += len(idx)
+            except _Smaller:
+                pass                            # reduced limits found: split what is left smaller
+            todo = todo[done:]
+        return vectors
+
+    async def embed_query(self, text: str, space: str) -> list[float]:
+        key = f"{space}:{hashlib.blake2b(text.encode(), digest_size=16).hexdigest()}"
+        if key in self._queries:
+            self._queries.move_to_end(key)
+            return self._queries[key]
+        try:
+            vector = (await self._embed([text or " "], space, "query"))[0]
+        except _Smaller:
+            vector = (await self._embed([text or " "], space, "query"))[0]
+        self._queries[key] = vector
+        if len(self._queries) > 512:
+            self._queries.popitem(last=False)
+        return vector
 
 
 class EmbeddingService:
-    """Generates and caches text embeddings via Ollama."""
+    """Generates and caches text embeddings via Ollama (the local, single-space backend)."""
 
     def __init__(
         self,
@@ -69,8 +291,16 @@ class EmbeddingService:
             results.append(await self.embed(text))
         return results
 
+    # The same interface as VoyageEmbeddings (one space: the space argument is ignored).
+    async def embed_documents(self, texts: list[str], space: str = "text") -> list[list[float]]:
+        return await self.embed_batch(texts)
+
+    async def embed_query(self, text: str, space: str = "text") -> list[float]:
+        return await self.embed(text)
+
 
 _svc: EmbeddingService | None = None
+_voyage: VoyageEmbeddings | None = None
 
 
 def get_embedding_service() -> EmbeddingService:
@@ -80,6 +310,14 @@ def get_embedding_service() -> EmbeddingService:
     return _svc
 
 
+def get_voyage() -> VoyageEmbeddings:
+    global _voyage
+    if _voyage is None:
+        _voyage = VoyageEmbeddings()
+    return _voyage
+
+
 def reset_embedding_service() -> None:
-    global _svc
+    global _svc, _voyage
     _svc = None
+    _voyage = None

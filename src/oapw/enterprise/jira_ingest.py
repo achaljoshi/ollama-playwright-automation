@@ -63,8 +63,8 @@ class JiraIngestor:
         """Fetch and ingest a single Jira ticket. Returns True if successful."""
         try:
             ticket = await self._client.get_jira_issue(issue_key)
-            doc = self._ticket_to_doc(ticket)
-            await self._store.add(doc["id"], doc["text"], doc["metadata"])
+            from oapw.knowledge import tickets
+            await tickets.index(self._store, [tickets.jira_record(ticket)])
             logger.info("Ingested Jira ticket %s", issue_key)
             return True
         except Exception as exc:
@@ -93,15 +93,16 @@ class JiraIngestor:
             async for page in self._client._iter_jira_pages(jql, page_size=100):
                 if not page:
                     continue
-                docs = [self._ticket_to_doc(self._client._parse_jira_issue(issue)) for issue in page]
+                from oapw.knowledge import tickets
+                records = [tickets.jira_record(self._client._parse_jira_issue(issue)) for issue in page]
                 try:
-                    await self._store.add_batch(docs)
-                    result.added += len(docs)
+                    await tickets.index(self._store, records)
+                    result.added += len(records)
                 except Exception as batch_exc:
                     logger.warning("Batch ingest failed, falling back: %s", batch_exc)
-                    for doc in docs:
+                    for record in records:
                         try:
-                            await self._store.add(doc["id"], doc["text"], doc["metadata"])
+                            await tickets.index(self._store, [record])
                             result.added += 1
                         except Exception:
                             result.errors += 1

@@ -39,7 +39,8 @@ def test_long_functions_are_split_into_parts_not_cut_off():
     src = _long_component()
     chunks = cp.parse_file(src, "web", "", "src/Notes.tsx")
     parts = [c for c in chunks if c.name == "Notes"]
-    assert len(parts) > 3 and parts[0].id.endswith("#Notes") and parts[1].id.endswith("#Notes@2")
+    assert len(parts) > 3 and parts[0].id.endswith("#Notes()") and parts[1].id.endswith("#Notes()@2")
+    assert parts[0].chunk_type == "component"                   # found in the syntax tree
     assert "dangerouslySetInnerHTML" in parts[-1].text           # the end of the component is indexed too
     assert all(a.line_end < b.line_start for a, b in zip(parts, parts[1:], strict=False))
     rules = next(c for c in chunks if c.chunk_type == "rules")
