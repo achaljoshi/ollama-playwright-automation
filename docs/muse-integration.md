@@ -71,6 +71,37 @@ console; the console displays `status.json`.
 A partial failure still writes the status file and exits non-zero, so the
 console can show exactly which source is stale.
 
+## Hosting the web app on Muse
+
+The existing QA Agent Team web app (`qa-team serve`) runs on Muse's VM and is
+reached from your laptop through an outbound tunnel:
+
+- The app binds **127.0.0.1** on the VM (the default). Nothing listens on a
+  public interface; the tunnel dials out to its provider and forwards to the
+  local port.
+- Start it with the tunnel hostname allowlisted:
+
+  ```bash
+  OAPW_WEB_EXTRA_HOSTS=qa-tunnel.example.com qa-team serve --no-open
+  # or: qa-team serve --extra-host qa-tunnel.example.com --no-open
+  ```
+
+  `--host` / `OAPW_WEB_HOST` can change the bind address, and
+  `--extra-host` (repeatable) / `OAPW_WEB_EXTRA_HOSTS` (comma-separated)
+  list the exact `Host` header values the app's DNS-rebinding guard accepts
+  beyond `127.0.0.1:PORT` and `localhost:PORT`. Unknown hosts are still
+  refused with 403.
+- **The tunnel terminates TLS and access control.** The app's per-run token
+  (`x-oapw-token`) is CSRF protection for state-changing requests — it is
+  **not authentication** and is visible to anyone who can load the page. The
+  tunnel/access layer (e.g. the tunnel provider's identity-aware access, or
+  Muse's own authenticated surface) must authenticate you **before** the page
+  loads. Never expose the app through a tunnel without access control, and
+  never bind it to a public interface directly.
+- Configuration entered in the hosted app (Jira/Confluence/Bitbucket keys,
+  Voyage key, persona passwords) is stored through the secret backend into
+  Muse's secret store on the VM — it is not sent anywhere else.
+
 ## Testing a story
 
 1. `scripts/muse/preflight.py` gates the run: workspace writable, Voyage key
