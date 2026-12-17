@@ -215,6 +215,7 @@ async def test_rerank_reorders_and_sets_the_answer_threshold(monkeypatch):
             return NS(results=[NS(index=i, relevance_score=scores[d]) for i, d in enumerate(documents)], total_tokens=9)
 
     monkeypatch.setattr("oapw.knowledge.embeddings.get_voyage", lambda: NS(_sdk=lambda: SDK(), tokens=0))
+    monkeypatch.setattr("oapw.knowledge.embeddings.voyage_key", lambda: "test-key")
     rag_config.override(rerank=True)
     got = await rag.RAGRetriever(store).retrieve("q", top_k=3)
     assert [s.id for s in got] == ["jira:A-2", "jira:A-1"]           # noise below 0.3
@@ -228,8 +229,55 @@ async def test_reranker_failure_keeps_search_order(monkeypatch):
     def broken():
         raise RuntimeError("down")
     monkeypatch.setattr("oapw.knowledge.embeddings.get_voyage", broken)
+    monkeypatch.setattr("oapw.knowledge.embeddings.voyage_key", lambda: "test-key")
     rag_config.override(rerank=True)
     assert [s.id for s in await rag.RAGRetriever(store).retrieve("q", top_k=2)] == ["jira:A-1", "jira:A-2"]
+
+
+async def test_refusal_threshold_judges_the_weighted_score():
+    # Ask mode with reranker thresholds (0.5): a 2-year-old Confluence page whose raw
+    # 0.51 weights to ~0.35 must be refused, while a linked Jira ticket at raw 0.45
+    # (boosted to 0.54) must be kept. No returned snippet may sit below the threshold.
+    old_page = _r("confluence:9", "old policy", 0.51, source="confluence", last_modified="2023-01-01")
+    linked = _r("jira:A-1", "the linked ticket", 0.45, jira_id="A-1")
+    store = _Store([old_page, linked])
+    rag_config.override(rerank=False)
+    got = await rag.RAGRetriever(store).retrieve("q", top_k=5, min_score=0.5, linked_jira=["A-1"], answer=True)
+    assert [s.id for s in got] == ["jira:A-1"]
+    assert all(s.score >= 0.5 for s in got)
+    # Without the link boost the same ticket is below the line and refused too.
+    got = await rag.RAGRetriever(store).retrieve("q", top_k=5, min_score=0.5, answer=True)
+    assert got == []
+
+
+async def test_reranker_failure_keeps_dense_thresholds_and_logs(monkeypatch, caplog):
+    # A dense 0.4 hit in Ask mode: dense ask threshold is 0.2, reranker threshold 0.5.
+    # When reranking fails the dense threshold must apply, so the hit is returned —
+    # exactly as with rerank=False — and the fallback is logged, not silent.
+    store = _Store([_r("jira:A-1", "relevant text hit", 0.4)])
+
+    def broken():
+        raise RuntimeError("voyage down")
+    monkeypatch.setattr("oapw.knowledge.embeddings.get_voyage", broken)
+    monkeypatch.setattr("oapw.knowledge.embeddings.voyage_key", lambda: "test-key")
+    rag_config.override(rerank=True)
+    with caplog.at_level("WARNING", logger="oapw.knowledge.rag"):
+        got = await rag.RAGRetriever(store).retrieve("q", top_k=3, answer=True)
+    assert [s.id for s in got] == ["jira:A-1"]
+    assert any("rerank failed" in r.message for r in caplog.records)
+    rag_config.override(rerank=False)
+    assert [s.id for s in await rag.RAGRetriever(store).retrieve("q", top_k=3, answer=True)] == ["jira:A-1"]
+
+
+async def test_no_voyage_key_means_no_rerank_thresholds(monkeypatch, caplog):
+    # Pure-Ollama installs have no Voyage key: rerank must not swap thresholds in.
+    store = _Store([_r("jira:A-1", "relevant text hit", 0.4)])
+    monkeypatch.setattr("oapw.knowledge.embeddings.voyage_key", lambda: "")
+    rag_config.override(rerank=True)
+    with caplog.at_level("WARNING", logger="oapw.knowledge.rag"):
+        got = await rag.RAGRetriever(store).retrieve("q", top_k=3, answer=True)
+    assert [s.id for s in got] == ["jira:A-1"]
+    assert any("no Voyage key" in r.message for r in caplog.records)
 
 
 async def test_one_chunk_per_parent_and_neighbours():

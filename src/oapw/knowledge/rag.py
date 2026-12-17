@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 LEARNED_WEIGHT = 1.1          # owner-approved, observed on the real application
 STALE_AFTER_DAYS = (365, 730)  # wiki pages not edited for 1 / 2 years are trusted a little less each step
@@ -29,6 +32,22 @@ def staleness(metadata: dict[str, Any], today: dt.date | None = None) -> float:
     except ValueError:
         return 1.0
     return 0.8 if age > STALE_AFTER_DAYS[1] else 0.9 if age > STALE_AFTER_DAYS[0] else 1.0
+
+
+def weighted_score(result: Any, weights: dict[str, float], linked_jira: list[str] | None = None) -> float:
+    """A search result's final score: raw relevance with trust, staleness and boosts applied.
+
+    This is the score refusal thresholds judge and snippets carry, so a stale or
+    low-trust hit cannot pass on its raw score and then be answered from below the
+    stated threshold, and a boosted hit is not dropped before its boost counts.
+    """
+    score = float(result.score)
+    src = result.metadata.get("source", "")
+    if linked_jira and result.metadata.get("jira_id") in linked_jira:
+        score = min(1.0, score * 1.2)
+    if src == "learned":
+        return min(1.0, score * LEARNED_WEIGHT)
+    return min(1.0, score * weights.get(src, 1.0) * staleness(result.metadata))
 
 
 def trust_order(weights: dict[str, float]) -> str:
@@ -83,6 +102,7 @@ class RAGRetriever:
         """
         from oapw.knowledge import rag_config
         cfg = rag_config.get()
+        explicit_min_score = min_score is not None
         if min_score is None:
             min_score = cfg.ask_min_score if answer else cfg.min_score
         clauses = ([{"source": source}] if source else []) + [{k: v} for k, v in (where or {}).items()]
@@ -98,22 +118,23 @@ class RAGRetriever:
                     results[r.id] = r
         found = [r for r in results.values() if not (r.metadata.get("superseded_by") or r.metadata.get("retired"))]
         if cfg.rerank and found:
-            found = await rerank(query, found, cfg)
-            min_score = cfg.rerank_answer_min_score if answer else cfg.rerank_min_score
+            found, reranked = await rerank(query, found, cfg)
+            if reranked and not explicit_min_score:
+                # Reranker relevance and dense similarity live on different scales: only a
+                # rerank that actually ran may swap in the reranker thresholds. On any
+                # fallback the dense thresholds above stay in force.
+                min_score = cfg.rerank_answer_min_score if answer else cfg.rerank_min_score
         weights = source_weights()
 
         snippets: list[KnowledgeSnippet] = []
         for r in found:
-            if r.score < min_score:
+            # The refusal threshold judges the final weighted score — the score the
+            # snippet is returned and cited with — never the raw score. Trust,
+            # staleness and boosts may therefore move an item across the line in
+            # either direction, and no returned snippet sits below min_score.
+            score = weighted_score(r, weights, linked_jira)
+            if score < min_score:
                 continue
-            score = r.score
-            src = r.metadata.get("source", "")
-            if linked_jira and r.metadata.get("jira_id") in linked_jira:
-                score = min(1.0, score * 1.2)
-            if src == "learned":
-                score = min(1.0, score * LEARNED_WEIGHT)
-            else:
-                score = min(1.0, score * weights.get(src, 1.0) * staleness(r.metadata))
             snippets.append(KnowledgeSnippet(
                 id=r.id,
                 text=r.text,
@@ -207,23 +228,31 @@ def _chunk_no(entry_id: str) -> int:
     return int(tail[1]) if len(tail) == 2 and tail[1].isdigit() else 1
 
 
-async def rerank(query: str, results: list[Any], cfg: Any) -> list[Any]:
+async def rerank(query: str, results: list[Any], cfg: Any) -> tuple[list[Any], bool]:
     """Reorder candidates with Voyage's reranker; its relevance (0-1) becomes the score.
 
     The reranker reads the question and each candidate together, so its scores are comparable across
-    code and prose. If it cannot be reached, the candidates keep their search scores.
+    code and prose. Returns ``(results, True)`` only when the reranker actually ran; on any
+    failure (including no Voyage key, i.e. every pure-Ollama install) it returns
+    ``(results, False)`` with the search scores untouched, so callers keep the dense
+    thresholds instead of judging dense scores against reranker ones. The fallback is
+    logged, never silent.
     """
     try:
-        from oapw.knowledge.embeddings import get_voyage
+        from oapw.knowledge.embeddings import get_voyage, voyage_key
+        if not voyage_key():
+            logger.warning("rerank skipped: no Voyage key configured; dense scores and thresholds apply")
+            return results, False
         sdk = get_voyage()._sdk()
         got = await sdk.rerank(query, [r.text[:4000] or " " for r in results], model=cfg.rerank_model,
                                truncation=True)
         get_voyage().tokens += int(getattr(got, "total_tokens", 0) or 0)
-    except Exception:
-        return results
+    except Exception as exc:
+        logger.warning("rerank failed (%s: %s); dense scores and thresholds apply", type(exc).__name__, exc)
+        return results, False
     for item in got.results:
         results[item.index].score = float(item.relevance_score)
-    return sorted(results, key=lambda r: -r.score)
+    return sorted(results, key=lambda r: -r.score), True
 
 
 async def rewrite_query(query: str) -> list[str]:
