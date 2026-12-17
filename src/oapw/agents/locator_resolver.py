@@ -95,9 +95,15 @@ def _text_candidates(intent: str) -> list[str]:
 
 
 async def _try_locator(locator: Locator) -> Locator | None:
+    """Verify a locator is safe to act on (issue #4): exactly one match,
+    visible and enabled. A locator matching two visible elements fails
+    resolution instead of silently taking ``.first``."""
     try:
-        if await locator.count() > 0 and await locator.first.is_visible():
-            return locator.first
+        if await locator.count() != 1:
+            return None
+        el = locator.first
+        if await el.is_visible() and await el.is_enabled():
+            return el
     except Exception:
         pass
     return None
@@ -114,6 +120,9 @@ class LocatorResolver:
         self._model = model or get_config().ollama_default_model
         self._cache = get_cache()
         self._healer = healer  # injected lazily to avoid circular import
+        # Details of the most recent resolve() for step evidence (issue #4):
+        # {"healed": bool, "strategy": str, "confidence": float}
+        self.last_resolution: dict = {}
 
     def _get_healer(self) -> Healer:
         if self._healer is None:
@@ -133,21 +142,41 @@ class LocatorResolver:
         if cached:
             locator = self._locator_from_cached(cached, page)
             if locator and await _try_locator(locator):
+                self.last_resolution = {
+                    "healed": False,
+                    "strategy": cached.get("strategy", ""),
+                    "confidence": cached.get("confidence", 1.0),
+                }
                 return locator
 
             # 1b. Cache entry exists but element is gone/moved → heal
             fp = ElementFingerprint.from_dict(cached.get("fingerprint", {}))
             original_str = cached.get("locator_str", "")
-            healed = await self._get_healer().heal(intent, original_str, fp, page)
-            if healed:
-                heal_candidate = LocatorCandidate(
-                    strategy=LocatorStrategy.ROLE,
-                    role=fp.role or "button",
-                    name=fp.name or fp.text or fp.label or "",
-                    value=fp.name or fp.text or fp.label or "",
-                    confidence=0.9,
+            attempt = await self._get_healer().heal_with_details(
+                intent, original_str, fp, page
+            )
+            if attempt and attempt.locator:
+                healed = attempt.locator
+                self.last_resolution = {
+                    "healed": True,
+                    "strategy": attempt.strategy,
+                    "confidence": attempt.confidence,
+                }
+                # Issue #4 (P2): cache the locator that actually resolved,
+                # derived from a FRESH fingerprint of the healed element
+                # with the heal's real confidence — never a locator
+                # fabricated from the stale fingerprint.
+                fresh_fp = await self._extract_fp(healed)
+                heal_candidate = _candidate_from_fingerprint(
+                    fresh_fp, confidence=attempt.confidence
                 )
-                self._cache.set_locator(cache_key, self._build_cache_entry(heal_candidate, fp))
+                if heal_candidate is not None:
+                    verify_loc = self._candidate_to_locator(heal_candidate, page)
+                    if verify_loc is not None and await _try_locator(verify_loc):
+                        self._cache.set_locator(
+                            cache_key,
+                            self._build_cache_entry(heal_candidate, fresh_fp),
+                        )
                 return healed
 
         # 2. Deterministic strategies
@@ -156,6 +185,11 @@ class LocatorResolver:
             winner, winner_candidate = det_result
             fp = await self._extract_fp(winner)
             self._cache.set_locator(cache_key, self._build_cache_entry(winner_candidate, fp))
+            self.last_resolution = {
+                "healed": False,
+                "strategy": winner_candidate.strategy.value,
+                "confidence": winner_candidate.confidence,
+            }
             return winner
 
         # 3. LLM fallback
@@ -164,6 +198,11 @@ class LocatorResolver:
             winner, winner_candidate = llm_result
             fp = await self._extract_fp(winner)
             self._cache.set_locator(cache_key, self._build_cache_entry(winner_candidate, fp))
+            self.last_resolution = {
+                "healed": False,
+                "strategy": winner_candidate.strategy.value,
+                "confidence": winner_candidate.confidence,
+            }
             return winner
 
         raise LocatorNotFoundError(f"Could not resolve locator for: {intent!r}")
@@ -201,12 +240,9 @@ class LocatorResolver:
                 LocatorCandidate(strategy=LocatorStrategy.TEXT, value=text, confidence=0.9),
             ))
 
-        # role-only (no name) as final deterministic attempt
-        if role:
-            strategies.append((
-                page.get_by_role(role),  # type: ignore[arg-type]
-                LocatorCandidate(strategy=LocatorStrategy.ROLE, role=role, value="", confidence=0.5),
-            ))
+        # Issue #4: no role-only fallback. get_by_role(role) with no name
+        # returns the first element of that role — on a page with a single
+        # button it would happily click "Cancel" for a "Delete" intent.
 
         # partial-text as last deterministic attempt (can be noisy, use sparingly)
         for text in candidates[:1]:
@@ -337,10 +373,11 @@ class LocatorResolver:
             if candidate.strategy == LocatorStrategy.CSS:
                 return page.locator(candidate.value)
             elif candidate.strategy == LocatorStrategy.ROLE:
-                kwargs: dict = {}
-                if candidate.name:
-                    kwargs["name"] = candidate.name
-                return page.get_by_role(candidate.role or "button", **kwargs)  # type: ignore
+                # Issue #4: a ROLE candidate without a name is a role-only
+                # locator (first element of that role) — never resolve it.
+                if not candidate.name:
+                    return None
+                return page.get_by_role(candidate.role or "button", name=candidate.name)  # type: ignore
             elif candidate.strategy == LocatorStrategy.TEXT:
                 return page.get_by_text(candidate.value)
             elif candidate.strategy == LocatorStrategy.LABEL:
@@ -352,6 +389,38 @@ class LocatorResolver:
         except Exception:
             pass
         return None
+
+
+def _candidate_from_fingerprint(
+    fp: ElementFingerprint, confidence: float
+) -> LocatorCandidate | None:
+    """Build a cacheable locator candidate from a healed element's fresh
+    fingerprint (issue #4 P2). Returns None when the fingerprint carries
+    nothing specific enough to re-resolve the same element."""
+    if fp.testid:
+        return LocatorCandidate(
+            strategy=LocatorStrategy.TESTID, value=fp.testid, confidence=confidence
+        )
+    name = fp.name or fp.text or fp.label
+    if fp.role and name:
+        return LocatorCandidate(
+            strategy=LocatorStrategy.ROLE, role=fp.role, name=name,
+            value=name, confidence=confidence,
+        )
+    if fp.label:
+        return LocatorCandidate(
+            strategy=LocatorStrategy.LABEL, value=fp.label, confidence=confidence
+        )
+    if fp.placeholder:
+        return LocatorCandidate(
+            strategy=LocatorStrategy.PLACEHOLDER, value=fp.placeholder,
+            confidence=confidence,
+        )
+    if fp.text:
+        return LocatorCandidate(
+            strategy=LocatorStrategy.TEXT, value=fp.text, confidence=confidence
+        )
+    return None
 
 
 class LocatorNotFoundError(RuntimeError):

@@ -15,6 +15,7 @@ from oapw.healing.fingerprint import ElementFingerprint
 from oapw.healing.recorder import HealingEvent, HealingRecorder
 from oapw.healing.strategies import (
     FingerprintStrategy,
+    HealAttempt,
     LLMHealStrategy,
     RoleTextStrategy,
 )
@@ -48,6 +49,19 @@ class Healer:
 
         Returns a verified Locator if healing succeeds, else None.
         """
+        attempt = await self.heal_with_details(intent, original_locator, target_fp, page)
+        return attempt.locator if attempt else None
+
+    async def heal_with_details(
+        self,
+        intent: str,
+        original_locator: str,
+        target_fp: ElementFingerprint,
+        page: Page,
+    ) -> HealAttempt | None:
+        """Like heal(), but returns the winning attempt (strategy + real
+        confidence) so callers can cache what actually resolved and record
+        heal confidence in step evidence (issue #4)."""
         url = page.url
         winner: Locator | None = None
         winning_strategy = "none"
@@ -92,7 +106,14 @@ class Healer:
                 reasoning=winning_reasoning,
             )
         )
-        return winner
+        if winner is None:
+            return None
+        return HealAttempt(
+            strategy=winning_strategy,
+            locator=winner,
+            confidence=winning_confidence,
+            reasoning=winning_reasoning,
+        )
 
     def stats(self) -> dict:
         return self._recorder.stats()

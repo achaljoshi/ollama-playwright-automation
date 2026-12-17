@@ -62,6 +62,35 @@ def _normalise(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
+# Phrase/word synonyms canonicalised before comparison so a renamed control
+# ("Delete account" -> "Remove account") scores as the same intent, while a
+# decoy sharing only the destructive verb ("Delete item") does not.
+_PHRASE_SYNONYMS = {
+    "sign in": "login",
+    "log in": "login",
+    "sign up": "register",
+    "create account": "register",
+}
+_WORD_SYNONYMS = {
+    "remove": "delete",
+    "discard": "delete",
+    "signin": "login",
+    "signup": "register",
+    "send": "submit",
+    "confirm": "submit",
+    "save": "submit",
+    "dismiss": "cancel",
+    "close": "cancel",
+}
+
+
+def _canonical(s: str) -> str:
+    text = _normalise(s)
+    for phrase, canon in _PHRASE_SYNONYMS.items():
+        text = text.replace(phrase, canon)
+    return " ".join(_WORD_SYNONYMS.get(w, w) for w in text.split())
+
+
 def _text_match(a: str, b: str) -> float:
     """Returns 1.0 for exact match, 0.5 for contains, 0.0 for no match."""
     a, b = _normalise(a), _normalise(b)
@@ -71,11 +100,24 @@ def _text_match(a: str, b: str) -> float:
         return 1.0
     if a in b or b in a:
         return 0.5
-    # Word overlap
-    wa, wb = set(a.split()), set(b.split())
+    # Synonym-aware comparison: canonical forms match exactly, or share words.
+    ca, cb = _canonical(a), _canonical(b)
+    if ca == cb:
+        return 0.9
+    # Word overlap (on canonical forms so synonyms count as the same word)
+    wa, wb = set(ca.split()), set(cb.split())
     if wa & wb:
         return len(wa & wb) / max(len(wa), len(wb)) * 0.7
     return 0.0
+
+
+DESTRUCTIVE_WORDS = ("delete", "remove", "discard", "submit", "pay", "purchase", "confirm payment")
+
+
+def is_destructive_intent(text: str) -> bool:
+    """True when the intent/target names a destructive or committing action."""
+    lowered = _normalise(text)
+    return any(w in lowered for w in DESTRUCTIVE_WORDS)
 
 
 def _href_path(href: str) -> str:
@@ -157,22 +199,28 @@ def fingerprint_from_element(el: dict[str, Any]) -> ElementFingerprint:
 def find_best_match(
     target: ElementFingerprint,
     candidates: list[dict[str, Any]],
-    threshold: float = 0.45,
+    threshold: float = 0.7,
+    margin: float = 0.15,
 ) -> tuple[dict[str, Any], float] | None:
     """Find the candidate element that best matches the target fingerprint.
 
-    Returns (element_dict, score) or None if no candidate exceeds threshold.
-    """
-    best_el: dict | None = None
-    best_score = 0.0
+    Issue #4 (P1): a heal is accepted only when the best candidate clears
+    ``threshold`` AND beats the runner-up by ``margin``. An ambiguous page
+    (two similarly-scoring elements) fails the heal instead of silently
+    acting on whichever element happens to score marginally higher.
+    Destructive intents should pass ``threshold=0.85``.
 
+    Returns (element_dict, score) or None.
+    """
+    scored: list[tuple[float, dict[str, Any]]] = []
     for el in candidates:
         fp = fingerprint_from_element(el)
-        score = fingerprint_similarity(target, fp)
-        if score > best_score:
-            best_score = score
-            best_el = el
-
-    if best_el is not None and best_score >= threshold:
+        scored.append((fingerprint_similarity(target, fp), el))
+    if not scored:
+        return None
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    best_score, best_el = scored[0]
+    runner_up = scored[1][0] if len(scored) > 1 else 0.0
+    if best_score >= threshold and best_score - runner_up >= margin:
         return best_el, best_score
     return None

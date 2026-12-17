@@ -100,18 +100,28 @@ class Executor:
                 extracted_value=extracted,
                 duration_ms=(time.monotonic() - start) * 1000,
             )
+            # Issue #4: surface heal confidence/strategy in step evidence.
+            resolution = getattr(self._resolver, "last_resolution", {}) or {}
+            if resolution.get("healed"):
+                result = result.model_copy(update={
+                    "heal_confidence": resolution.get("confidence"),
+                    "heal_strategy": resolution.get("strategy"),
+                })
             # extracted_value is an AssertionResult for assert steps — carry screenshot
             if isinstance(extracted, AssertionResult) and hasattr(extracted, "screenshot"):
                 result = result.model_copy(update={"screenshot": extracted.screenshot})
             return result
         except Exception as e:
             screenshot = await self._take_screenshot(page, f"fail_{step.action.value}")
+            resolution = getattr(self._resolver, "last_resolution", {}) or {}
             return StepResult(
                 step=step,
                 success=False,
                 error=str(e),
                 duration_ms=(time.monotonic() - start) * 1000,
                 screenshot=screenshot,
+                heal_confidence=resolution.get("confidence") if resolution.get("healed") else None,
+                heal_strategy=resolution.get("strategy") if resolution.get("healed") else None,
             )
 
     async def _dispatch(self, step: Step, page: Page) -> Any:

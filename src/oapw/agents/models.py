@@ -76,6 +76,10 @@ class StepResult(BaseModel):
     error: str | None = None
     extracted_value: Any = None
     locator_used: str | None = None
+    # Issue #4: when the step's locator came from self-healing, record how
+    # confident the heal was so reviewers can discount dependent criteria.
+    heal_confidence: float | None = None
+    heal_strategy: str | None = None
     duration_ms: float = 0.0
     attempt: int = Field(default=1, description="Attempt number (1 = first try)")
     screenshot: Any = Field(default=None, exclude=True)  # Path | None, not serialised

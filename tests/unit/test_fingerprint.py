@@ -43,11 +43,18 @@ class TestFingerprintSimilarity:
 
     def test_same_role_different_text(self):
         fp1 = ElementFingerprint(role="button", name="Sign in")
-        fp2 = ElementFingerprint(role="button", name="Login")
+        fp2 = ElementFingerprint(role="button", name="Checkout")
         score = fingerprint_similarity(fp1, fp2)
         # role matches (weight 3.0) but name doesn't (weight 2.5) → ~3/5.5 ≈ 0.55
         # should be clearly lower than an exact match (1.0) but not near zero
         assert 0.4 < score < 0.7
+
+    def test_synonym_names_score_as_same_intent(self):
+        # Issue #4: "Sign in" renamed to "Login" is the same control, so
+        # synonym-aware matching scores it near-identical.
+        fp1 = ElementFingerprint(role="button", name="Sign in")
+        fp2 = ElementFingerprint(role="button", name="Login")
+        assert fingerprint_similarity(fp1, fp2) > 0.9
 
     def test_completely_different(self):
         fp1 = ElementFingerprint(role="button", name="Sign in")

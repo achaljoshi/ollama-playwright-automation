@@ -21,7 +21,10 @@ from oapw.core.ollama_client import OllamaClient, get_ollama_client
 from oapw.healing.fingerprint import (
     ElementFingerprint,
     find_best_match,
+    is_destructive_intent,
 )
+
+_EDITABLE_ROLES = {"textbox", "searchbox", "combobox", "spinbutton"}
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
@@ -35,13 +38,26 @@ class HealAttempt:
     reasoning: str = ""
 
 
-async def _try(locator: Locator) -> Locator | None:
+async def _try(locator: Locator, *, require_editable: bool = False) -> Locator | None:
+    """Verify a healed locator is safe to act on (issue #4).
+
+    Strict uniqueness: exactly one match — a locator matching two visible
+    elements fails instead of silently taking ``.first``. The element must
+    also be visible and enabled, and editable when the target is a field.
+    """
     try:
-        if await locator.count() > 0 and await locator.first.is_visible():
-            return locator.first
+        if await locator.count() != 1:
+            return None
+        el = locator.first
+        if not await el.is_visible():
+            return None
+        if not await el.is_enabled():
+            return None
+        if require_editable and not await el.is_editable():
+            return None
+        return el
     except Exception:
-        pass
-    return None
+        return None
 
 
 # ── 1. Fingerprint strategy ───────────────────────────────────────────────────
@@ -56,14 +72,21 @@ class FingerprintStrategy:
         page: Page,
     ) -> HealAttempt:
         elements = await extract_interactive_elements(page)
-        match = find_best_match(target_fp, elements, threshold=0.45)
+        destructive = is_destructive_intent(
+            f"{intent} {target_fp.name} {target_fp.text} {target_fp.label}"
+        )
+        match = find_best_match(
+            target_fp, elements, threshold=0.85 if destructive else 0.7, margin=0.15
+        )
         if not match:
             return HealAttempt(strategy=self.name, locator=None, confidence=0.0)
 
         el, score = match
         locator = _element_to_locator(el, page)
         if locator:
-            verified = await _try(locator)
+            verified = await _try(
+                locator, require_editable=(target_fp.role in _EDITABLE_ROLES)
+            )
             if verified:
                 return HealAttempt(
                     strategy=self.name,
@@ -125,23 +148,37 @@ class RoleTextStrategy:
         role = target_fp.role or None
         base_text = target_fp.name or target_fp.text or target_fp.label
 
-        candidates_text = _text_variants(base_text)
+        destructive = is_destructive_intent(f"{intent} {base_text}")
+        # Destructive intents: exact/base text only — synonym variants
+        # (delete->remove) are left to the fingerprint strategy, which
+        # applies the margin + 0.85 bar. Partial-text matching is skipped
+        # too; a destructive heal must be unambiguous.
+        candidates_text = (
+            list(dict.fromkeys([base_text, base_text.title(), base_text.lower()]))
+            if destructive
+            else _text_variants(base_text)
+        )
 
         for text in candidates_text:
+            if not text:
+                continue
             locs = []
             if role:
                 locs.append(page.get_by_role(role, name=text))  # type: ignore
                 locs.append(page.get_by_role(role, name=re.compile(re.escape(text), re.I)))  # type: ignore
             locs.append(page.get_by_text(text, exact=True))
-            locs.append(page.get_by_text(text, exact=False))
+            if not destructive:
+                locs.append(page.get_by_text(text, exact=False))
 
             for loc in locs:
-                verified = await _try(loc)
+                verified = await _try(
+                    loc, require_editable=(role in _EDITABLE_ROLES)
+                )
                 if verified:
                     return HealAttempt(
                         strategy=self.name,
                         locator=verified,
-                        confidence=0.75,
+                        confidence=0.85 if destructive else 0.75,
                         reasoning=f"Text variant match: '{text}'",
                     )
         return HealAttempt(strategy=self.name, locator=None, confidence=0.0)
@@ -203,10 +240,19 @@ class LLMHealStrategy:
             )
             self._cache.set_llm(cache_key, proposal.model_dump())
 
+        destructive = is_destructive_intent(
+            f"{intent} {target_fp.name} {target_fp.text} {target_fp.label}"
+        )
         for candidate in sorted(proposal.locators, key=lambda c: c.confidence, reverse=True):
+            # Issue #4: an LLM-proposed heal for a destructive intent needs
+            # high stated confidence; strict uniqueness is enforced in _try.
+            if destructive and candidate.confidence < 0.85:
+                continue
             loc = _candidate_to_locator(candidate, page)
             if loc:
-                verified = await _try(loc)
+                verified = await _try(
+                    loc, require_editable=(target_fp.role in _EDITABLE_ROLES)
+                )
                 if verified:
                     return HealAttempt(
                         strategy=self.name,
@@ -222,10 +268,11 @@ def _candidate_to_locator(candidate: LocatorCandidate, page: Page) -> Locator | 
         if candidate.strategy == LocatorStrategy.CSS:
             return page.locator(candidate.value)
         elif candidate.strategy == LocatorStrategy.ROLE:
-            kwargs: dict = {}
-            if candidate.name:
-                kwargs["name"] = candidate.name
-            return page.get_by_role(candidate.role or "button", **kwargs)  # type: ignore
+            # Issue #4: never resolve a role-only locator (first element of
+            # that role); a healed ROLE candidate must carry a name.
+            if not candidate.name:
+                return None
+            return page.get_by_role(candidate.role or "button", name=candidate.name)  # type: ignore
         elif candidate.strategy == LocatorStrategy.TEXT:
             return page.get_by_text(candidate.value)
         elif candidate.strategy == LocatorStrategy.LABEL:
