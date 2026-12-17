@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace as NS
 
+import oapw.team.envs  # noqa: F401  (loaded before any test replaces oapw.project.current)
 import pytest
 from oapw import mcp_server as m
 from oapw.team.design_sources import Source
@@ -31,7 +32,8 @@ async def test_protocol_handshake_list_and_errors():
     assert [r["id"] for r in got] == [1, 2, 3, 4, 5]                     # no reply to the notification
     assert got[0]["result"]["protocolVersion"] == "2025-06-18" and "tools" in got[0]["result"]["capabilities"]
     names = [t["name"] for t in got[1]["result"]["tools"]]
-    assert names[:5] == ["story_context", "kb_search", "kb_fetch", "ask_kb", "save_test_design"]
+    assert names[0] == "story_context" and {"kb_search", "kb_fetch", "sources_read", "more_output", "ask_kb",
+                                              "save_test_design"} <= set(names)
     assert {"run_start", "test_start", "browser_click", "test_finish", "review_save", "bug_draft"} <= set(names)
     assert all(t["inputSchema"]["type"] == "object" for t in got[1]["result"]["tools"])
     assert got[2]["result"]["isError"] is True
@@ -51,12 +53,46 @@ async def test_bad_json_and_bad_arguments():
     assert second["result"]["isError"] and "Bad arguments" in second["result"]["content"][0]["text"]
 
 
-async def test_long_output_is_cut(monkeypatch):
+async def test_long_output_comes_in_parts_and_nothing_is_lost(monkeypatch):
+    text = "".join(f"line {i:05d}\n" for i in range(3000))           # about 33 KB
+
     async def big(**_):
-        return "x" * (m.OUTPUT_LIMIT + 50)
+        return text
     monkeypatch.setitem(m.all_tools(), "ask_kb", (big, "", {}))
-    text, err = await m.call("ask_kb", {})
-    assert not err and len(text) < m.OUTPUT_LIMIT + 100 and text.endswith("did not fit]")
+    got, err = await m.call("ask_kb", {})
+    parts = []
+    while True:
+        assert not err and len(got) <= m.OUTPUT_LIMIT
+        found = __import__("re").search(r'more_output\(id="(R\w+)"\)', got)
+        parts.append(got.split("\n\n[")[0] if found else got.removesuffix("\n\n(end)"))
+        if not found:
+            break
+        got, err = await m.call("more_output", {"id": found.group(1)})
+    assert "".join(parts) == text and len(parts) >= 4
+    again, err = await m.call("more_output", {"id": found.group(1) if found else "R000000"})
+    assert err
+
+
+async def test_story_sources_are_listed_then_read_in_pages(monkeypatch, tmp_path):
+    monkeypatch.setattr(m, "_folder", lambda: tmp_path)
+    sources = [Source(tag=f"CODE-{i}", kind="code", title=f"web/file{i}.ts", id=f"code:web:file{i}.ts",
+                      text=f"rules of file {i} " * 200, why="code") for i in range(1, 9)]
+    m._designs.clear()
+    m._designs["ABC-1"] = m._Design("ABC-1", "Notes", "", sources)
+    seen, page = [], 1
+    while True:
+        out, err = await m.call("sources_read", {"story": "ABC-1", "page": page})
+        assert not err and len(out) <= m.OUTPUT_LIMIT
+        seen += __import__("re").findall(r"^\[(CODE-\d+)\]", out, __import__("re").M)
+        if "(last page)" in out:
+            break
+        page += 1
+    assert seen == [f"CODE-{i}" for i in range(1, 9)] and page > 1
+    out, err = await m.call("sources_read", {"story": "ABC-1", "tags": ["code-2", "[CODE-9]"]})
+    assert "[CODE-2]" in out and "Not sources of ABC-1: CODE-9" in out
+    out, err = await m.call("sources_read", {"story": "ABC-1", "page": 99})
+    assert err
+    assert m._index_line(sources[0]).startswith("- [CODE-1] web/file1.ts (code,")
 
 
 async def test_search_needs_the_story_first(monkeypatch, tmp_path):
@@ -114,3 +150,22 @@ def test_only_test_environments_are_offered(monkeypatch):
     assert m._environment().name == "qa" and m._environment("STAGING").name == "staging"
     with pytest.raises(m.ToolError, match="not a test environment"):
         m._environment("prod")
+
+
+async def test_sources_are_read_whole_from_the_saved_copy(monkeypatch, tmp_path):
+    from oapw.knowledge import tickets
+    monkeypatch.setattr(m, "_folder", lambda: tmp_path)
+    monkeypatch.setattr(tickets, "_db_path", lambda: tmp_path / "raw.sqlite3")
+    body = "## Description\n\nWorkers sign missing forms.\n\n## Acceptance Criteria\n\n- AC1 shows the forms\n- AC2 hides signed ones"
+    tickets.save([tickets.Record("jira:ABC-2", "jira", "ABC-2", "JIRA ABC-2: Forms", body, {"jira_key": "ABC-2"})])
+    short = Source(tag="JIRA-1", kind="jira", title="ABC-2", id="jira:ABC-2", text="JIRA ABC-2: Forms\n\n## Description",
+                   meta={"jira_key": "ABC-2"})
+    m._designs.clear()
+    d = m._Design("ABC-1", "Story", "", [short])
+    m._designs["ABC-1"] = d
+    out, err = await m.call("sources_read", {"story": "ABC-1", "tags": ["JIRA-1"]})
+    assert not err and "AC2 hides signed ones" in out
+    out, err = await m.call("sources_read", {"story": "ABC-1"})
+    assert "AC1 shows the forms" in out
+    assert "Shortened above: JIRA-1" in m._shortened_hint(d, ["JIRA-1"])
+    assert m._shortened_hint(d, []) == ""

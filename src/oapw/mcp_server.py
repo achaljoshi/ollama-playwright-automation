@@ -28,14 +28,19 @@ import asyncio
 import datetime as dt
 import json
 import sys
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 PROTOCOL = "2025-06-18"
 SERVER = {"name": "qa-team", "version": "1"}
-OUTPUT_LIMIT = 60_000          # characters a tool returns (Claude Code caps tool output at ~25k tokens)
-SOURCE_BUDGET = 40_000         # characters of tagged sources in story_context (the rest: story, roles, data)
+# Claude Code hands a long tool result to a subagent as a file it may not be able to open (about 50 KB was
+# cut to its first 2 KB), so every result stays under OUTPUT_LIMIT; the rest is kept and read with
+# more_output, and story_context lists its sources (read with sources_read) instead of including them.
+OUTPUT_LIMIT = 8_000           # characters a tool returns in one call
+SOURCE_BUDGET = 40_000         # characters of tagged sources gathered for a design (read in pages)
+PAGE = 7_000                   # characters of sources in one sources_read page
 SOURCES = ["any", "jira", "code", "confluence", "learned", "document"]
 
 
@@ -66,6 +71,48 @@ class _Design:
         from oapw.team.design_sources import Book
         self.key, self.title, self.ticket, self.sources = key, title, ticket, sources
         self.book = Book(_Context(), self.sources, title, ticket, _limits())
+        self.full: dict[str, str] = {}             # source id → its whole text (see _full)
+
+
+def _full(d: _Design, src: Any) -> str:
+    """A source's whole text: a ticket or page from the saved full copy, any other entry as stored.
+
+    Sources are gathered shortened (about 2,500 characters each) and tickets and pages are indexed in
+    chunks, so a design's source can stop mid-sentence; the subagents read the whole thing.
+    """
+    if src.id in d.full:
+        return d.full[src.id]
+    text = src.text
+    try:
+        from oapw.knowledge import tickets
+        meta = src.meta or {}
+        record = None
+        if src.kind == "jira" and meta.get("jira_key"):
+            record = tickets.get_record(f"jira:{meta['jira_key']}")
+        elif src.kind == "confluence" and meta.get("confluence_id"):
+            record = tickets.get_record(f"confluence:{meta['confluence_id']}")
+        if record is not None:
+            text = f"{record.header}\n\n{record.body}".strip()
+        elif src.id:
+            got = _Context().rag._get_store()._get_collection().get(ids=[src.id], include=["documents"])
+            docs = got.get("documents") or []
+            if docs and docs[0] and len(docs[0]) > len(text):
+                text = docs[0]
+    except Exception:
+        pass
+    d.full[src.id] = text
+    return text
+
+
+def _whole(d: _Design, sources: list[Any]) -> list[Any]:
+    from dataclasses import replace
+    return [replace(x, text=_full(d, x)) for x in sources]
+
+
+def _shortened_hint(d: _Design, tags: list[str]) -> str:
+    cut = [x.tag for x in d.sources if x.tag in tags and len(_full(d, x)) > len(x.text) + 20]
+    return (f"\n\nShortened above: {', '.join(cut)}. Read them whole with "
+            f"sources_read(story, tags={cut}).") if cut else ""
 
 
 _designs: dict[str, _Design] = {}
@@ -157,25 +204,73 @@ async def story_context(story: str, environment: str = "") -> str:
     lines += [f"- {k}: {desc or 'no description'}" for k, (_, desc) in sorted(known.items())] or ["- none saved yet"]
     lines += ["", "## Data rules for generated inputs (DataNeed.rule)"]
     lines += [f"- {k}: {v}" for k, v in case_data.RULES.items()]
-    lines += ["", "## Sources (cite these tags; search for more with kb_search / kb_fetch)",
-              design_sources.render(sources)]
+    whole = _whole(d, sources)
+    total = sum(len(x.text) for x in whole)
+    lines += ["", f"## Sources: {len(sources)} tagged, about {total // 1000 + 1} KB "
+              f"({_pages(whole)} pages of sources_read). Cite these tags; read them before designing:",
+              *[_index_line(x) for x in whole],
+              "", "Read them all with sources_read(story, page=1), page=2 …, or only some with "
+              "sources_read(story, tags=[…]). Search for more with kb_search / kb_fetch."]
     return "\n".join(lines)
+
+
+def _index_line(src: Any) -> str:
+    return f"- [{src.tag}] {src.title[:110]} ({src.why}, {len(src.text) // 100 / 10:.1f} KB)"
+
+
+def _page_split(sources: list[Any]) -> list[list[Any]]:
+    pages: list[list[Any]] = [[]]
+    size = 0
+    for src in sources:
+        n = len(src.text) + 200
+        if pages[-1] and size + n > PAGE:
+            pages.append([])
+            size = 0
+        pages[-1].append(src)
+        size += n
+    return pages
+
+
+def _pages(sources: list[Any]) -> int:
+    return len(_page_split(sources)) if sources else 0
+
+
+async def sources_read(story: str, page: int = 1, tags: list[str] | None = None) -> str:
+    """The story's tagged sources in full: one page at a time, or the tags asked for."""
+    from oapw.team.design_sources import render
+    d = _load_design(story)
+    if tags:
+        want = {t.strip("[] ").upper() for t in tags}
+        chosen = [x for x in d.sources if x.tag.upper() in want]
+        missing = sorted(want - {x.tag.upper() for x in chosen})
+        out = render(_whole(d, chosen)) if chosen else "None of those tags is a source of this story."
+        return out + (f"\n\nNot sources of {d.key}: {', '.join(missing)}" if missing else "")
+    pages = _page_split(_whole(d, d.sources))
+    if not d.sources:
+        return "This story has no knowledge-base sources yet: search with kb_search."
+    if not 1 <= page <= len(pages):
+        raise ToolError(f"page is 1 to {len(pages)}")
+    head = f"Sources page {page} of {len(pages)} ({', '.join(x.tag for x in pages[page - 1])})"
+    tail = f"\n\nNext: sources_read(story, page={page + 1})" if page < len(pages) else "\n\n(last page)"
+    return f"{head}\n\n{render(pages[page - 1])}{tail}"
 
 
 async def kb_search(story: str, query: str, source: str = "any", bugs_only: bool = False, top_k: int = 6) -> str:
     d = _load_design(story)
     if source not in SOURCES:
         raise ToolError(f"source is one of {', '.join(SOURCES)}")
+    before = {x.tag for x in d.sources}
     out = await d.book.search(query, source, bugs_only, top_k)
     _save_sources(d)
-    return out
+    return out + _shortened_hint(d, [x.tag for x in d.sources if x.tag not in before])
 
 
 async def kb_fetch(story: str, ref: str) -> str:
     d = _load_design(story)
+    before = {x.tag for x in d.sources}
     out = await d.book.fetch(ref)
     _save_sources(d)
-    return out
+    return out + _shortened_hint(d, [x.tag for x in d.sources if x.tag not in before])
 
 
 async def ask_kb(question: str, source: str = "any", top_k: int = 6) -> str:
@@ -186,7 +281,7 @@ async def ask_kb(question: str, source: str = "any", top_k: int = 6) -> str:
                                                top_k=max(1, min(top_k, 10)), answer=True)
     if not found:
         return "Nothing in the knowledge base matches this question. Answer: I don't know based on the available documents."
-    return "\n\n".join(f"[{i}] {s.title} ({s.source}{', ' + s.url if s.url else ''})\n{s.text[:3000]}"
+    return "\n\n".join(f"[{i}] {s.title} ({s.source}{', ' + s.url if s.url else ''})\n{s.text[:1200]}"
                        for i, s in enumerate(found, 1))
 
 
@@ -283,8 +378,9 @@ _ENV = {"type": "string", "description": "A test environment of the project (def
 TOOLS: dict[str, tuple[Any, str, dict[str, Any]]] = {
     "story_context": (story_context, (
         "Start here for a story. Returns the story, the project's test environments, roles and test users "
-        "(names only), known test data, the rules for generated test data, and the knowledge-base sources "
-        "the app gathers for designing its tests, each with a tag (STORY, JIRA-1, CODE-3, CONF-2 …)."),
+        "(names only), known test data, the rules for generated test data, and the list of knowledge-base "
+        "sources the app gathers for its tests, each with a tag (JIRA-1, CODE-3, CONF-2 …): read them with "
+        "sources_read."),
         {"type": "object", "properties": {"story": _STORY, "environment": _ENV}, "required": ["story"]}),
     "kb_search": (kb_search, (
         "Search the project's knowledge base (Jira, code, Confluence, documents, approved lessons) for what "
@@ -301,6 +397,14 @@ TOOLS: dict[str, tuple[Any, str, dict[str, Any]]] = {
         "base, including the file's rules chunk (validation, errors, permission checks). Tagged for citing."),
         {"type": "object", "properties": {"story": _STORY, "ref": {"type": "string"}},
          "required": ["story", "ref"]}),
+    "sources_read": (sources_read, (
+        "The story's tagged sources in full (story_context lists them): page by page, or only the tags given."),
+        {"type": "object", "properties": {"story": _STORY, "page": {"type": "integer", "minimum": 1, "default": 1},
+                                          "tags": {"type": "array", "items": {"type": "string"}}},
+         "required": ["story"]}),
+    "more_output": (lambda **a: more_output(**a), (          # defined below, with call()
+        "The next part of a tool result that was too long for one reply (its id is given at the cut)."),
+        {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
     "ask_kb": (ask_kb, (
         "Numbered sources from the knowledge base for a question, for answers that cite them like [1]. "
         "Returns nothing when the knowledge base does not cover the question."),
@@ -335,8 +439,34 @@ async def call(name: str, args: dict[str, Any]) -> tuple[Any, bool]:
     except Exception as exc:
         return f"{name} failed: {type(exc).__name__}: {exc}"[:1000], True
     if isinstance(out, str) and len(out) > OUTPUT_LIMIT:
-        out = out[:OUTPUT_LIMIT] + "\n\n[cut here: the rest did not fit]"
+        out = _keep_rest(out)
+    elif isinstance(out, list):
+        for block in out:
+            if block.get("type") == "text" and len(block["text"]) > OUTPUT_LIMIT:
+                block["text"] = _keep_rest(block["text"])
     return out, False
+
+
+_rest: dict[str, str] = {}
+
+
+def _keep_rest(text: str) -> str:
+    """The first part of a long result; the rest is kept for more_output (nothing is lost)."""
+    room = OUTPUT_LIMIT - 120                       # the part plus its marker stays under OUTPUT_LIMIT
+    cut = text.rfind("\n", 0, room)
+    cut = cut if cut > room // 2 else room
+    key = "R" + uuid.uuid4().hex[:6]
+    _rest[key] = text[cut:]
+    while len(_rest) > 50:
+        _rest.pop(next(iter(_rest)))
+    return text[:cut] + f"\n\n[{len(text) - cut} more characters: call more_output(id=\"{key}\") for the next part]"
+
+
+async def more_output(id: str) -> str:
+    rest = _rest.pop(id.strip(), None)
+    if rest is None:
+        raise ToolError("Nothing left for that id (each part is returned once).")
+    return _keep_rest(rest) if len(rest) + 130 > OUTPUT_LIMIT else rest + "\n\n(end)"
 
 
 # ── JSON-RPC over stdio ───────────────────────────────────────────────────────

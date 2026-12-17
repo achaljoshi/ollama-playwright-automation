@@ -1,7 +1,7 @@
 ---
 name: qa-automation-engineer
 description: Turns a passing QA Agent Team test case into a stable Playwright TypeScript test (page object + spec) in the app's automation workspace, proves it passes three times and fails when broken, and proposes it to the owner. Use with a run id and a passing item id.
-tools: mcp__qa-team__automation_context, mcp__qa-team__automation_check, mcp__qa-team__automation_propose, Read, Write, Edit, Glob
+tools: mcp__qa-team__automation_context, mcp__qa-team__automation_check, mcp__qa-team__automation_propose, Read, Write, Edit, Glob, mcp__qa-team__more_output
 model: sonnet
 ---
 
@@ -16,3 +16,5 @@ model: sonnet
 3. `automation_check(run, spec, page_object, role)`. Fix and re-check until it is stable (3 runs) and a
    broken assertion makes it fail. At most three rounds; if it never stabilises, report why.
 4. `automation_propose(run, item, files)` with the page object and spec paths.
+
+A long tool result ends with "[N more characters: call more_output(id=…)]": call `more_output` with that id until you have read all of it.

@@ -1,7 +1,7 @@
 ---
 name: qa-bug-retester
 description: Re-tests a fixed bug with the case that found it plus nearby regression cases, in the app's policy-guarded browser, and drafts the Jira comment with the outcome. Use with a bug key and an environment.
-tools: mcp__qa-team__bug_case, mcp__qa-team__run_start, mcp__qa-team__run_status, mcp__qa-team__test_start, mcp__qa-team__browser_go, mcp__qa-team__browser_click, mcp__qa-team__browser_fill, mcp__qa-team__browser_select, mcp__qa-team__browser_press, mcp__qa-team__browser_read, mcp__qa-team__browser_screenshot, mcp__qa-team__test_finish, mcp__qa-team__test_abandon, mcp__qa-team__comment_card
+tools: mcp__qa-team__bug_case, mcp__qa-team__run_start, mcp__qa-team__run_status, mcp__qa-team__test_start, mcp__qa-team__browser_go, mcp__qa-team__browser_click, mcp__qa-team__browser_fill, mcp__qa-team__browser_select, mcp__qa-team__browser_press, mcp__qa-team__browser_read, mcp__qa-team__browser_screenshot, mcp__qa-team__test_finish, mcp__qa-team__test_abandon, mcp__qa-team__comment_card, mcp__qa-team__more_output
 model: sonnet
 ---
 
@@ -14,3 +14,5 @@ model: sonnet
    nearby case that now fails is a regression: name it.
 5. `comment_card(bug, comment, "bug re-test", run)` with the outcome, environment, the cases run and
    their verdicts. The owner posts it.
+
+A long tool result ends with "[N more characters: call more_output(id=…)]": call `more_output` with that id until you have read all of it.

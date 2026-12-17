@@ -165,11 +165,11 @@ async def run_evidence(run: str, item: str, screenshots: int = 0) -> list[dict[s
         out += ["Blocked by the policy:"] + [f"- {b}" for b in data["blocked_requests"][-10:]]
     console = folder / "console.txt"
     if console.exists():
-        out += ["Console:", console.read_text(errors="replace")[-2000:]]
-    budget = 30_000
+        out += ["Console:", console.read_text(errors="replace")[-1500:]]
+    budget = 6_000
     for f in sorted((folder / "pages").glob("*.txt")) if (folder / "pages").is_dir() else []:
         text = f.read_text(errors="replace")
-        piece = text[: min(len(text), 5000, budget)]
+        piece = text[: min(len(text), 3000, budget)]
         if not piece:
             break
         out += [f"--- pages/{f.name} ---", piece]
@@ -591,7 +591,7 @@ async def bug_case(bug: str) -> str:
     out = [f"Bug {key}" + (f": {origin}" if case else ": not filed by this team; build the re-test case from the ticket.")]
     if case:
         out += ["Original case (pass it to test_start as `case`):", json.dumps(case, indent=1)]
-    out += ["Ticket:", ticket[:6000] or "(not found)"]
+    out += ["Ticket:", ticket[:3000] or "(not found)"]
     if near:
         out += ["Regression suite cases nearby (re-run them too):"] + [
             f"- {c.id}: {json.dumps(c.case)}" for c in near]
@@ -634,9 +634,9 @@ async def automation_context(run: str, item: str) -> str:
         "Skeleton files already there:", *[f"- {f}" for f in sorted(files)],
         f"Environment: {task.env}; role: {case.get('role') or '(none)'}",
         "Case:", json.dumps(case, indent=1),
-        "Steps as run:", steps[:4000] or "(none recorded)",
-        "Accessibility outline after the steps:", aria[:8000] or "(none)",
-        "Page text after the steps:", page_text[:4000] or "(none)"])
+        "Steps as run:", steps[:2000] or "(none recorded)",
+        "Accessibility outline after the steps:", aria[:5000] or "(none)",
+        "Page text after the steps:", page_text[:1500] or "(none)"])
 
 
 async def automation_check(run: str, spec: str, page_object: str = "", role: str = "") -> str:
@@ -706,7 +706,7 @@ async def automation_propose(run: str, item: str, files: list[str]) -> str:
 async def team_metrics(days: int = 7) -> str:
     from oapw.team import insights
     return json.dumps({"metrics": insights.metrics(days=max(1, min(days, 90))),
-                       "readiness": insights.readiness(days=max(1, min(days, 90)))}, indent=1, default=str)[:50_000]
+                       "readiness": insights.readiness(days=max(1, min(days, 90)))}, default=str)
 
 
 async def audit_card(summary: str, findings: list[str], suggestions: list[str]) -> str:
