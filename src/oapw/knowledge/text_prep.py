@@ -13,20 +13,56 @@ from html.parser import HTMLParser
 from typing import Any
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
+#
+# Redaction runs before anything is embedded, stored or sent to a model, on
+# every ingestion path (tickets, pages, code, documents, webpages, learned
+# notes) — see KnowledgeStore.add_batch, the single choke point. Patterns aim
+# at shapes people actually paste; ordinary prose ("the password is required")
+# must survive, so label-based rules require a secret-looking value.
+
+_SECRET_LABEL = (
+    r"(?:[a-z0-9]+[_-])*"                                    # aws_, db_, my- …
+    r"(?:password|passwd|passcode|pwd|api[_-]?key|access[_-]?key|secret|token|credential|private[_-]?key)"
+    r"(?:[_-][a-z0-9]+)*"                                    # …_access_key, …_token, …
+)
+_NOT_A_SECRET = (
+    r"(?!(?:required|needed|empty|missing|optional|not|set|unset|changed|expired|wrong|incorrect|"
+    r"invalid|valid|strong|weak|same|different|hidden|masked|encrypted|hashed|stored|shown|visible|"
+    r"case|sensitive|the|a|an|none|null|true|false|enabled|disabled)\b)"
+)
+_SECRET_VALUE = r"(?:[^\s.,;\"']{10,}|(?=[^\s.,;\"']*[\d\W_])[^\s.,;\"']{4,})"
 
 _SECRET_PATTERNS = [
+    # PEM private-key blocks (whole block, then a lone header from a truncated paste)
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S),
+     "[redacted-private-key]"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "[redacted-private-key]"),
+    # credentials inside URLs / connection strings: scheme://user:pass@host
+    (re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)[^/\s@]+(@)"), r"\1[redacted]\2"),
+    # Authorization headers with any scheme
+    (re.compile(r"(?i)(authorization\s*:\s*(?:basic|bearer|token)\s+)\S+"), r"\1[redacted]"),
+    (re.compile(r"(?i)\bbasic\s+(?=[A-Za-z0-9+/=]*\d)[A-Za-z0-9+/]{16,}={0,2}\b"), "Basic [redacted]"),
     # email/password pairs pasted as "user@example.com / secret" or "user@example.com:secret"
     (re.compile(r"([\w.+-]+@[\w-]+(?:\.[\w-]+)+)(?:\s*[/|]\s*|:)(\S{4,})"), r"\1 / [redacted]"),
-    # "password: x", "pwd = x"
-    (re.compile(r"(?i)\b(pass(?:word|wd|code)|pwd|api[_ -]?key|access[_ -]?key|client[_ -]?secret|secret)"
-                r"(\s*[:=]\s*)(\S{3,})"), r"\1\2[redacted]"),
-    # bearer tokens, JWTs, common key formats
+    # labelled secrets with quoted values: password = "correct horse battery"
+    (re.compile(rf"(?i)\b({_SECRET_LABEL})(\s*[:=]\s*)([\"'])(?:(?!\3).)+?\3"), r"\1\2[redacted]"),
+    # "Password is Hunter2!x" — prose form, value must look like a secret
+    (re.compile(rf"(?i)\b({_SECRET_LABEL})(\s+is\s+){_NOT_A_SECRET}{_SECRET_VALUE}"), r"\1\2[redacted]"),
+    # "password: x", "token: x", "aws_secret_access_key = x", JSON "password": "x"
+    (re.compile(rf"(?i)\b({_SECRET_LABEL})[\"']?(\s*[:=]\s*){_NOT_A_SECRET}(\S{{3,}})"), r"\1\2[redacted]"),
+    # bearer credentials, JWTs, common key formats
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*"), "Bearer [redacted]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[redacted-jwt]"),
-    (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "[redacted-key]"),
+    (re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b"), "[redacted-key]"),
     (re.compile(r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b"), "[redacted-key]"),
-    (re.compile(r"\b(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}\b"), "[redacted-key]"),
+    (re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}\b"), "[redacted-key]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b"), "[redacted-key]"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b"), "[redacted-key]"),
+    (re.compile(r"\bAIza[A-Za-z0-9_\-]{35}\b"), "[redacted-key]"),
+    (re.compile(r"\bAT(?:ATT|CTT)[A-Za-z0-9_\-]{10,}={0,2}\b"), "[redacted-key]"),
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"), "[redacted-key]"),
+    (re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+"), "[redacted-key]"),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"), "[redacted-key]"),
 ]
 
 

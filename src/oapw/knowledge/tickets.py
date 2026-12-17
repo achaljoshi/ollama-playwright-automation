@@ -80,24 +80,31 @@ def entries(record: Record, cfg: rag_config.RagConfig | None = None) -> list[dic
     clean = redact_secrets if cfg.redact_secrets else (lambda t: t)
     if record.source == "confluence" and not record.body.strip():
         return []                     # a folder page: a title and nothing else is noise, not knowledge
+    meta_clean = {k: (clean(v) if isinstance(v, str) else v) for k, v in record.metadata.items()}
     if not cfg.chunk_tickets:
         text = clean(f"{record.header}{record.legacy_body}")
-        return [{"id": record.id, "text": text, "metadata": dict(record.metadata)}]
+        return [{"id": record.id, "text": text, "metadata": meta_clean}]
     size = max(400, cfg.chunk_tokens * CHARS_PER_TOKEN - len(record.header) - 2)
     overlap = int(size * cfg.chunk_overlap)
     pieces = chunk_markdown(clean(record.body), size, overlap) if record.body.strip() else []
     pieces = pieces or [""]
     out = []
     for n, piece in enumerate(pieces, 1):
-        meta = {**record.metadata, "chunk": n, "chunks": len(pieces), "parent": record.id}
+        meta = {**meta_clean, "chunk": n, "chunks": len(pieces), "parent": record.id}
         out.append({"id": record.id if n == 1 else f"{record.id}#{n}",
                     "text": clean(record.header) + ("\n\n" + piece if piece else ""), "metadata": meta})
     return out
 
 
 def redacted(record: Record) -> Record:
+    """The record with secrets removed everywhere — body, header, legacy text and metadata.
+
+    Metadata carries titles and URLs, so a secret pasted into a ticket summary
+    would otherwise survive in metadata and in the saved raw copy.
+    """
+    metadata = {k: (redact_secrets(v) if isinstance(v, str) else v) for k, v in record.metadata.items()}
     return Record(record.id, record.source, record.key, redact_secrets(record.header), redact_secrets(record.body),
-                  record.metadata, redact_secrets(record.legacy_body))
+                  metadata, redact_secrets(record.legacy_body))
 
 
 # ── The local copy of every ticket and page ───────────────────────────────────
@@ -227,9 +234,25 @@ async def index(store: Any, records: list[Record], cfg: rag_config.RagConfig | N
     return len(docs)
 
 
+def scrub_raw_store(path: Path | None = None) -> int:
+    """Rewrite every saved copy with secrets removed. Returns records scrubbed.
+
+    For knowledge bases built before redaction covered metadata and every
+    path: run once (rechunk does it too) and the raw store no longer holds
+    unredacted secrets for later rechunks to resurrect.
+    """
+    records = [redacted(r) for r in load(path=path)]
+    if records:
+        save(records, path=path)
+    return len(records)
+
+
 async def rechunk(store: Any, cfg: rag_config.RagConfig | None = None, sources: tuple[str, ...] = ("jira", "confluence"),
                   log: Any = None, page: int = 200) -> int:
     """Index every saved ticket and page again with the current settings (no fetching)."""
+    cfg = cfg or rag_config.get()
+    if cfg.redact_secrets:
+        scrub_raw_store()
     total = 0
     for source in sources:
         batch: list[Record] = []

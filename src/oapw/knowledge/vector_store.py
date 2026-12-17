@@ -252,9 +252,23 @@ class KnowledgeStore:
         await self.add_batch([{"id": doc_id, "text": text, "metadata": metadata or {}}])
 
     async def add_batch(self, docs: list[dict[str, Any]]) -> None:
-        """Add multiple documents in one batch."""
+        """Add multiple documents in one batch.
+
+        This is the choke point every ingestion path passes through (tickets,
+        pages, code, documents, webpages, learned notes), so secret redaction
+        happens here — before embedding (nothing unredacted reaches Voyage),
+        before storage, and over string metadata too (a secret pasted into a
+        ticket title lives in metadata, not just in the body).
+        """
         if not docs:
             return
+        from oapw.knowledge import rag_config
+        if rag_config.get().redact_secrets:
+            from oapw.knowledge.text_prep import redact_secrets
+            docs = [{**d, "text": redact_secrets(d["text"]),
+                     "metadata": {k: (redact_secrets(v) if isinstance(v, str) else v)
+                                  for k, v in (d.get("metadata") or {}).items()}}
+                    for d in docs]
         if not self.split:
             embeddings = await self._get_embedding_service().embed_batch([d["text"] for d in docs])
             self._get_collection().upsert(
