@@ -65,6 +65,7 @@ class RepoConfig:
     name: str = ""                    # override auto-detected slug
     username: str = ""                # Bitbucket username for auth
     local_path: Path | None = None    # if already cloned, skip git clone
+    local_sha: str = ""                # commit the local_path mirror represents (non-git mirrors, e.g. Bitbucket REST sync)
     token_url: str = field(default="", repr=False)   # pre-authenticated clone URL (GitHub/GitLab/Bitbucket token)
 
     def __post_init__(self) -> None:
@@ -150,6 +151,8 @@ class CodeIngestor:
 
     def _ensure_local_repo(self, repo: RepoConfig) -> Path:
         """Clone the repo if not present; pull if it is. Returns local path."""
+        if repo.local_path is not None and repo.local_path.exists():
+            return repo.local_path          # a mirror maintained elsewhere (e.g. Bitbucket REST sync)
         local = self._repos_dir() / repo.name
         if local.exists():
             logger.info("Updating %s ...", repo.name)
@@ -177,7 +180,9 @@ class CodeIngestor:
             ])
         return local
 
-    def _current_sha(self, local: Path) -> str:
+    def _current_sha(self, local: Path, repo: RepoConfig | None = None) -> str:
+        if not (local / ".git").exists():
+            return repo.local_sha if repo else ""       # non-git mirror: the sync that built it knows the commit
         return self._run_git(["rev-parse", "HEAD"], cwd=local)
 
     def _changed_files(self, local: Path, since_sha: str) -> list[str]:
@@ -301,18 +306,18 @@ class CodeIngestor:
             result.error = message[:300]
             return result
 
-        current_sha = self._current_sha(local)
+        current_sha = self._current_sha(local, repo)
         last_sha = self._get_last_sha(repo.name)
         result.sha = current_sha
 
         if last_sha and last_sha != current_sha:
-            # Incremental: only changed files
+            # Incremental: only changed files (a non-git mirror cannot diff, so it re-indexes in full)
             changed = self._changed_files(local, last_sha)
             logger.info("%s: %d changed files since %s", repo.name, len(changed), last_sha[:8])
             files_to_index = [
                 local / f for f in changed
                 if self._should_index(f, local / f)
-            ]
+            ] or self._walk_repo(local)
         elif last_sha == current_sha:
             logger.info("%s: already up-to-date at %s", repo.name, current_sha[:8])
             return result
