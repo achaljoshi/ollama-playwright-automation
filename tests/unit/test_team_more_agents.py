@@ -126,9 +126,10 @@ def test_automation_agent_proposes_only_proven_tests(monkeypatch):
     case = suite.add_case({"title": "Create a job", "steps": ["Open /jobs", "Click New job"], "criteria": ["Job created is visible"]})
     monkeypatch.setattr(automation, "prepare", lambda d, files, log=print: d.mkdir(parents=True, exist_ok=True))
     monkeypatch.setattr(automation, "test_env", lambda env, role="": {"E2E_BASE_URL": "https://qa.acme.test"})
+    monkeypatch.setattr(automation, "approved_code", lambda digest: True)   # owner approved this code
     runs = []
 
-    async def run_spec(project_dir, spec_rel, env, repeat=1):
+    async def run_spec(project_dir, spec_rel, env, repeat=1, **kw):
         runs.append((spec_rel, repeat))
         return ("__mutation__" not in spec_rel), "1 passed" if "__mutation__" not in spec_rel else "1 failed"
     monkeypatch.setattr(automation, "run_spec", run_spec)
@@ -144,7 +145,7 @@ def test_automation_agent_proposes_only_proven_tests(monkeypatch):
     assert set(card.payload["files"]) == {"pages/jobspage.page.ts", "specs/create-a-job.spec.ts"}
 
     # A test that cannot fail is never proposed.
-    async def always_pass(project_dir, spec_rel, env, repeat=1):
+    async def always_pass(project_dir, spec_rel, env, repeat=1, **kw):
         return True, "passed"
     monkeypatch.setattr(automation, "run_spec", always_pass)
     ctx2 = _ctx("automation", {"suite_id": case.id})

@@ -118,11 +118,28 @@ class AutomationEngineer(QaAgent):
         env_vars = automation.test_env(ctx.env.name, case.get("role", ""))
         spec_rel = f"specs/{name}.spec.ts"
 
+        # Generated code runs only after the owner approves that exact code. When the approval
+        # comes back, the approved code (from the card) is run — never a fresh regeneration.
+        from oapw.core.sandbox import code_hash
+        approved_gen = next((c for c in ctx.answers if c.kind == "code_execution" and c.answer == 1
+                             and c.payload.get("case_id", sid) == sid), None)
+        declined = next((c for c in ctx.answers if c.kind == "code_execution" and c.answer == 2
+                         and c.payload.get("case_id", sid) == sid), None)
+        if declined is not None and approved_gen is None:
+            ctx.evidence.record("generated code approved to run", "failed", method="deterministic",
+                                explanation="the owner declined to run the generated code")
+            return AgentResult(verdict="failed", summary=f"{sid or title}: owner declined to run the generated code")
+
         feedback = ""
         gen = GeneratedTest()
         passed, out = False, ""
+        digest = ""
         for attempt in (1, 2):
-            gen = await self._generate(ctx, case, page_text, aria, steps, feedback)
+            if approved_gen is not None and attempt == 1:
+                gen = GeneratedTest(page_object_code=approved_gen.payload.get("page_object_code", ""),
+                                    spec_code=approved_gen.payload.get("spec_code", ""))
+            else:
+                gen = await self._generate(ctx, case, page_text, aria, steps, feedback)
             po_name = automation.slug(gen.page_object_name or po_class)
             gen.spec_code = gen.spec_code.replace("'../pages/<file>.page'", f"'../pages/{po_name}.page'")
             problems = automation.check_code(gen.spec_code, gen.page_object_code, ctx.env.hosts)
@@ -130,15 +147,32 @@ class AutomationEngineer(QaAgent):
                 feedback = "Fix these: " + "; ".join(problems)
                 ctx.evidence.note(f"attempt {attempt}: {feedback}")
                 continue
+            digest = code_hash(gen.spec_code, gen.page_object_code)
+            if not automation.approved_code(digest):
+                if automation.code_declined(digest):
+                    ctx.evidence.record("generated code approved to run", "failed", method="deterministic",
+                                        explanation="the owner declined to run this generated code")
+                    return AgentResult(verdict="failed",
+                                       summary=f"{sid or title}: owner declined to run the generated code")
+                qid = automation.request_code_approval(digest, gen.spec_code, gen.page_object_code,
+                                                       agent=self.name, task_id=ctx.task.id, item_id=ctx.item.id,
+                                                       title=title, case_id=sid)
+                code_ref = ctx.evidence.text("generated_code", f"// awaiting approval (card {qid})\n{gen.spec_code}")
+                ctx.evidence.record("generated code approved to run", "unverified", [code_ref], method="deterministic",
+                                    explanation=f"waiting for the owner to approve running this code (card {qid})")
+                return AgentResult(verdict="unverified", needs_answer=qid,
+                                   summary=f"{sid or title}: generated test code awaits owner approval to run ({qid})",
+                                   data={"card": qid, "hash": digest})
             (project_dir / "pages").mkdir(exist_ok=True)
             (project_dir / "specs").mkdir(exist_ok=True)
             (project_dir / "pages" / f"{po_name}.page.ts").write_text(gen.page_object_code, encoding="utf-8")
             (project_dir / spec_rel).write_text(gen.spec_code, encoding="utf-8")
-            passed, out = await automation.run_spec(project_dir, spec_rel, env_vars, repeat=3)
+            passed, out = await automation.run_spec(project_dir, spec_rel, env_vars, repeat=3, approval_hash=digest)
             ctx.evidence.text(f"run_attempt_{attempt}", out)
             if passed:
                 break
             feedback = "The test failed when run. Output:\n" + out[-2500:]
+            approved_gen = None       # a repair is new code: it needs its own approval
         code_ref = ctx.evidence.text("generated_code", f"// pages/{automation.slug(gen.page_object_name or po_class)}.page.ts\n"
                                      f"{gen.page_object_code}\n\n// {spec_rel}\n{gen.spec_code}")
         code_ok = passed or not feedback.startswith("Fix these")
@@ -155,7 +189,7 @@ class AutomationEngineer(QaAgent):
         if mutated:
             mut_rel = f"specs/__mutation__{name}.spec.ts"
             (project_dir / mut_rel).write_text(mutated, encoding="utf-8")
-            mut_ok, mut_out = await automation.run_spec(project_dir, mut_rel, env_vars)
+            mut_ok, mut_out = await automation.run_spec(project_dir, mut_rel, env_vars, approval_hash=digest)
             (project_dir / mut_rel).unlink(missing_ok=True)
             can_fail = not mut_ok
             ctx.evidence.text("mutation_run", mut_out)

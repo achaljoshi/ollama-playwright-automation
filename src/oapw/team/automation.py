@@ -137,9 +137,12 @@ const cognitoSignIn = /\\.(InitiateAuth|RespondToAuthChallenge|GetUser|GetTokens
 
 export const test = base.extend({
   page: async ({ page }, use) => {
-    await page.route('**/*', (route) => {
+    // Route at context level so popups and new tabs are covered too, not just the first page.
+    await page.context().route('**/*', (route) => {
       const req = route.request();
+      if (req.url().startsWith('file:')) return route.abort('blockedbyclient');
       const host = new URL(req.url()).hostname;
+      if (host === '169.254.169.254' || host === 'metadata.google.internal') return route.abort('blockedbyclient');
       if (blocked.some((b) => host === b || host.endsWith('.' + b))) return route.abort('blockedbyclient');
       const signIn = loginWrite.test(new URL(req.url()).pathname) || cognitoSignIn.test(req.headers()['x-amz-target'] || '');
       if (readOnly && req.method() !== 'GET' && req.method() !== 'HEAD' && !signIn) {
@@ -176,7 +179,8 @@ _SECRETY = re.compile(r"(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*['\"
 
 def check_code(spec: str, page_object: str, env_hosts: frozenset[str]) -> list[str]:
     """Problems that make generated code unacceptable before it is even run."""
-    problems = []
+    from oapw.core.sandbox import check_typescript
+    problems = check_typescript(spec) + check_typescript(page_object)
     code = spec + "\n" + page_object
     if "from '../fixtures'" not in spec and 'from "../fixtures"' not in spec:
         problems.append("the spec must import { test, expect } from '../fixtures'")
@@ -239,16 +243,57 @@ def prepare(project_dir: Path, files: dict[str, str], log=print) -> None:
         if not shutil.which("npm"):
             raise AutomationError("Node.js is not installed: get it from nodejs.org (needed to run TypeScript tests).")
         log("Installing @playwright/test (first time only) …")
-        code, out = _run(["npm", "install", "--no-audit", "--no-fund"], project_dir, timeout=900)
+        from oapw.core.sandbox import run_confined, scrubbed_env
+        sandbox_dir = project_dir / ".sandbox"
+        # --ignore-scripts: installing the pinned test runner must not execute package lifecycle code.
+        code, out = run_confined(["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts"], project_dir,
+                                 scrubbed_env({}, sandbox_dir), timeout=900, writable=[project_dir])
         if code:
             raise AutomationError(f"npm install failed: {out[-800:]}")
 
 
-async def run_spec(project_dir: Path, spec_rel: str, env: dict[str, str], repeat: int = 1) -> tuple[bool, str]:
+# ── Owner approval before generated code runs ─────────────────────────────────
+
+def approved_code(digest: str) -> bool:
+    """True when the owner approved running exactly this code (by content hash)."""
+    from oapw.team import approvals
+    return approvals.approved_card(f"code-exec:{digest}", 1) is not None
+
+
+def code_declined(digest: str) -> bool:
+    from oapw.team import approvals
+    return approvals.was_rejected(f"code-exec:{digest}", 2)
+
+
+def request_code_approval(digest: str, spec: str, page_object: str, *, agent: str, task_id: str = "",
+                          item_id: str = "", title: str = "", case_id: str = "") -> str:
+    """Ask the owner to approve running this exact generated code in the sandbox. Returns the card id."""
+    from oapw.team import approvals
+    body = (f"Generated test code for '{title or case_id or 'a test case'}' is ready to run against the test "
+            f"environment. It runs in a sandbox (scrubbed environment, no access to your files or secrets), "
+            f"but model-written code never runs without your approval.\nCode hash: {digest[:16]}\n\n"
+            f"--- spec ---\n{spec[:2200]}\n\n--- page object ---\n{page_object[:1200]}")
+    return approvals.ask("code_execution", agent, f"Run generated test code: {title or case_id}"[:200], body,
+                         ["Run it in the sandbox", "Do not run"], rec=1, task_id=task_id, item_id=item_id,
+                         dedupe_key=f"code-exec:{digest}",
+                         payload={"hash": digest, "spec_code": spec, "page_object_code": page_object,
+                                  "title": title, "case_id": case_id})
+
+
+async def run_spec(project_dir: Path, spec_rel: str, env: dict[str, str], repeat: int = 1,
+                   *, approval_hash: str = "") -> tuple[bool, str]:
+    """Run a generated spec in the sandbox. Refuses code the owner has not approved."""
+    from oapw.core.sandbox import code_hash, run_confined, scrubbed_env
+    spec_path = project_dir / spec_rel
+    digest = approval_hash or code_hash(spec_path.read_text(encoding="utf-8"))
+    if not approved_code(digest):
+        raise AutomationError("generated code has not been approved by the owner, so it was not run")
     cmd = ["npx", "playwright", "test", spec_rel, "--project=chromium", f"--repeat-each={repeat}", "--reporter=line",
            "--workers=1"]
-    code, out = await asyncio.to_thread(_run, cmd, project_dir, {**env, "CI": "1"}, 900)
-    return code == 0, out
+    sandbox_dir = project_dir / ".sandbox"
+    run_env = scrubbed_env({**env, "CI": "1"}, sandbox_dir)
+    code, out = await asyncio.to_thread(run_confined, cmd, project_dir, run_env, 900, 200_000, [project_dir])
+    return code == 0, out[-6000:]
 
 
 def test_env(env_name: str, role: str = "") -> dict[str, str]:
@@ -259,7 +304,8 @@ def test_env(env_name: str, role: str = "") -> dict[str, str]:
     env = load_env(env_name)
     project = current()
     out = {"E2E_BASE_URL": env.web_url, "E2E_READ_ONLY": "0" if env.mode == "full" else "1",
-           "E2E_BLOCK_HOSTS": ",".join(sorted(prod_hosts() | _production_suffixes()))}
+           "E2E_BLOCK_HOSTS": ",".join(sorted(prod_hosts() | _production_suffixes())),
+           "E2E_LOGIN_HOSTS": ",".join(sorted({h.lower() for h in env.login_hosts}))}
     persona = pick_persona(project, env.name, role) if project else None
     if persona is None and project:
         persona = pick_persona(project, env.name)

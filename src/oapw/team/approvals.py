@@ -26,7 +26,8 @@ from oapw.team import ledger
 from oapw.team.store import connect, dumps, loads, next_id, now
 
 KINDS = ("question", "kb_proposal", "bug_draft", "promote_script", "write_approval", "baseline", "role_map",
-         "heal_case", "recorded_flow", "digest", "automation_pr", "jira_comment", "tms_publish", "coverage_gaps")
+         "heal_case", "recorded_flow", "digest", "automation_pr", "jira_comment", "tms_publish", "coverage_gaps",
+         "code_execution")
 
 Applier = Callable[["Card"], str]
 _APPLIERS: dict[str, Applier] = {}
@@ -135,6 +136,19 @@ def was_rejected(dedupe_key: str, reject_option: int) -> bool:
             (dedupe_key, reject_option),
         ).fetchone()
         return row is not None
+    finally:
+        conn.close()
+
+
+def approved_card(dedupe_key: str, approve_option: int = 1) -> Card | None:
+    """The card the owner answered with the approve option for this key, or None."""
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM cards WHERE dedupe_key=? AND status!='open' AND answer=? ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)",
+            (dedupe_key, approve_option),
+        ).fetchone()
+        return _row_to_card(row) if row else None
     finally:
         conn.close()
 

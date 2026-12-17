@@ -680,12 +680,22 @@ async def automation_check(run: str, spec: str, page_object: str = "", role: str
         if p is not None and project_dir.resolve() not in p.parents:
             raise ToolError("Files must be inside the automation workspace.")
     spec_code = spec_path.read_text()
-    problems = automation.check_code(spec_code, po_path.read_text() if po_path else "", load_env(task.env).hosts)
+    po_code = po_path.read_text() if po_path else ""
+    problems = automation.check_code(spec_code, po_code, load_env(task.env).hosts)
     if problems:
         return "Fix these before running: " + "; ".join(problems)
+    from oapw.core.sandbox import code_hash
+    digest = code_hash(spec_code, po_code)
+    if not automation.approved_code(digest):
+        if automation.code_declined(digest):
+            return "The owner declined to run this generated code. Revise it or ask the owner."
+        qid = automation.request_code_approval(digest, spec_code, po_code, agent="claude_automation",
+                                               task_id=task.id, title=spec_path.stem)
+        return (f"Generated code runs only after the owner approves it. Card {qid} is waiting: "
+                "call automation_check again once the owner has answered.")
     env_vars = automation.test_env(task.env, role)
     rel = str(spec_path.relative_to(project_dir.resolve()))
-    passed, out = await automation.run_spec(project_dir, rel, env_vars, repeat=3)
+    passed, out = await automation.run_spec(project_dir, rel, env_vars, repeat=3, approval_hash=digest)
     lines = [f"Stable (3 runs): {'yes' if passed else 'NO'}", out[-2500:]]
     if passed:
         mutated = automation.mutate(spec_code)
@@ -693,7 +703,8 @@ async def automation_check(run: str, spec: str, page_object: str = "", role: str
         if mutated:
             mut = project_dir / "specs" / f"__mutation__{spec_path.stem}.ts"
             mut.write_text(mutated)
-            ok, _ = await automation.run_spec(project_dir, str(mut.relative_to(project_dir)), env_vars)
+            ok, _ = await automation.run_spec(project_dir, str(mut.relative_to(project_dir)), env_vars,
+                                              approval_hash=digest)
             mut.unlink(missing_ok=True)
             can_fail = not ok
         lines.insert(1, f"Fails when an assertion is broken: {'yes' if can_fail else 'NO — strengthen the assertions'}")

@@ -774,6 +774,7 @@ def run_goal(
     report: bool = typer.Option(False, "--report", help="Generate an HTML + JSON report in .oapw/reports/"),
     junit: bool = typer.Option(False, "--junit", help="Also write a JUnit XML file alongside the HTML report"),
     save_as: Path | None = typer.Option(None, "--save-as", help="Save the generated script to this path (script mode only)"),
+    approve_script: bool = typer.Option(False, "--approve-script", help="Run the generated script without asking first (script mode only; it still runs sandboxed)"),
 ) -> None:
     """Run an AI agent to achieve a natural-language GOAL in a live browser.
 
@@ -818,6 +819,7 @@ def run_goal(
             report=report,
             junit=junit,
             save_as=save_as,
+            approve_script=approve_script,
         )
     )
 
@@ -835,6 +837,7 @@ async def _run_goal(
     report: bool,
     junit: bool,
     save_as: Path | None,
+    approve_script: bool = False,
 ) -> None:
 
     console.print(f"[bold]Goal:[/] {goal}")
@@ -844,7 +847,7 @@ async def _run_goal(
     wall_start = _time.monotonic()
 
     if mode == "script":
-        await _run_goal_script(goal, url, env, model, headless, report, junit, save_as, wall_start)
+        await _run_goal_script(goal, url, env, model, headless, report, junit, save_as, wall_start, approve_script)
     else:
         await _run_goal_step(goal, url, env, model, max_steps, max_retries,
                              interactive, headless, report, junit, wall_start)
@@ -938,6 +941,7 @@ async def _run_goal_script(
     junit: bool,
     save_as: Path | None,
     wall_start: float,
+    approve_script: bool = False,
 ) -> None:
     import time as _time
 
@@ -962,8 +966,19 @@ async def _run_goal_script(
             await page.goto(url)
             script = await planner.plan(goal, page)
 
-    console.print(f"[dim]Script generated ({len(script.splitlines())} lines). Running…[/]")
-    result = await executor.execute(script, goal=goal, save_as=save_as)
+    console.print(f"[dim]Script generated ({len(script.splitlines())} lines).[/]")
+
+    def approver(digest: str, code: str) -> bool:
+        if approve_script:
+            return True
+        console.print(f"\n[bold]Generated script[/] ({len(code.splitlines())} lines, hash {digest[:12]}):")
+        console.print("\n".join(code.splitlines()[:40]))
+        return typer.confirm("Run this generated script in the sandbox?", default=False)
+
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname
+    result = await executor.execute(script, goal=goal, save_as=save_as, approver=approver,
+                                    allowed_hosts={host} if host else None)
 
     status_color = "green" if result.passed else "red"
     console.print(
