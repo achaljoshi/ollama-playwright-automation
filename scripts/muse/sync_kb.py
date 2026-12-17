@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Sync the QA Agent Team knowledge base from Jira, Confluence and Bitbucket.
+
+Run on the Muse host (scheduled, or on demand from the Muse web console):
+
+    python scripts/muse/sync_kb.py [--project SLUG] [--source jira|confluence|bitbucket|all]
+
+Writes ``$OAPW_HOME/muse/status.json`` with per-source last-sync time, counts
+and error summaries; the Muse web console reads that file. Exits non-zero
+when any source fails or reports errors, but always writes the status file.
+Secrets come from the secret backend (see oapw.project.secrets) — nothing
+secret is printed or written to the status file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+
+from oapw.project import profile  # noqa: E402
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _status_path() -> Path:
+    return profile.home() / "muse" / "status.json"
+
+
+def _load_status() -> dict:
+    try:
+        data = json.loads(_status_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def _write_status(status: dict) -> None:
+    path = _status_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+async def _sync_jira(project: profile.Project) -> dict:
+    from oapw.enterprise.jira_ingest import JiraIngestor
+
+    ingestor = JiraIngestor()
+    total = added = failed = 0
+    errors: list[str] = []
+    for conn in project.connectors_of("jira", enabled_only=True):
+        queries = conn.settings.get("queries") or []
+        if isinstance(queries, str):
+            queries = [queries]
+        if not queries:
+            errors.append(f"connector {conn.id}: no JQL queries configured")
+            failed += 1
+        for jql in queries:
+            result = await ingestor.ingest_query(str(jql))
+            total += result.total
+            added += result.added
+            failed += result.errors
+    return {"total": total, "added": added, "failed": failed, "errors": errors}
+
+
+async def _sync_confluence(project: profile.Project) -> dict:
+    from oapw.enterprise.confluence_ingest import ConfluenceIngestor
+
+    ingestor = ConfluenceIngestor()
+    total = added = failed = 0
+    errors: list[str] = []
+    for conn in project.connectors_of("confluence", enabled_only=True):
+        queries = [str(q) for q in (conn.settings.get("queries") or [])]
+        spaces = [str(s) for s in (conn.settings.get("spaces") or [])]
+        queries += [f'space = "{s}" ORDER BY lastmodified DESC' for s in spaces]
+        if not queries:
+            errors.append(f"connector {conn.id}: no CQL queries or spaces configured")
+            failed += 1
+        max_results = int(conn.settings.get("max_results") or 500)
+        for cql in queries:
+            result = await ingestor.ingest_query(cql, max_results=max_results)
+            total += result.total
+            added += result.added
+            failed += result.errors
+    return {"total": total, "added": added, "failed": failed, "errors": errors}
+
+
+async def _sync_bitbucket(project: profile.Project) -> dict:
+    from oapw.enterprise.bitbucket_sync import sync_bitbucket
+
+    results = await sync_bitbucket(project)
+    errors = [f"{r.repo}: {r.error}" for r in results if r.error]
+    return {
+        "total": len(results),
+        "added": sum(r.chunks_added for r in results),
+        "failed": sum(r.errors for r in results),
+        "errors": errors,
+        "repos": [
+            {"repo": r.repo, "sha": r.sha, "skipped_unchanged": r.skipped_unchanged,
+             "files_written": r.files_written, "files_indexed": r.files_indexed,
+             "chunks_added": r.chunks_added, "errors": r.errors}
+            for r in results
+        ],
+    }
+
+
+def _kb_chunks() -> int | None:
+    try:
+        from oapw.knowledge.vector_store import get_knowledge_store
+
+        return int(get_knowledge_store().count())
+    except Exception:
+        return None
+
+
+async def run(project_slug: str, source: str) -> int:
+    project = profile.activate(project_slug)
+    status = _load_status()
+    status.update({"project": project.slug, "project_name": project.name})
+    sources: dict = status.setdefault("sources", {})
+    runners = {"jira": _sync_jira, "confluence": _sync_confluence, "bitbucket": _sync_bitbucket}
+    wanted = list(runners) if source == "all" else [source]
+    ok = True
+    for name in wanted:
+        started = _now()
+        try:
+            outcome = await runners[name](project)
+            failed = int(outcome.get("failed") or 0)
+            sources[name] = {"last_sync": started, "ok": failed == 0, **outcome}
+            ok = ok and failed == 0
+        except Exception as exc:                       # one source must not sink the others
+            sources[name] = {"last_sync": started, "ok": False, "total": 0, "added": 0,
+                             "failed": 1, "errors": [str(exc)[:300]]}
+            ok = False
+        _write_status(status)                          # progress is visible even mid-run
+    status["kb_chunks"] = _kb_chunks()
+    status["updated_at"] = _now()
+    status["ok"] = ok
+    _write_status(status)
+    print(json.dumps({"ok": ok, "kb_chunks": status["kb_chunks"],
+                      "sources": {k: {"added": v.get("added"), "failed": v.get("failed")}
+                                  for k, v in sources.items()}}, indent=2))
+    return 0 if ok else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", default="", help="project slug (default: the active project)")
+    parser.add_argument("--source", choices=("jira", "confluence", "bitbucket", "all"), default="all")
+    args = parser.parse_args()
+    slug = args.project or profile.active_slug()
+    if not slug:
+        print("no project: pass --project or activate one first", file=sys.stderr)
+        return 2
+    return asyncio.run(run(slug, args.source))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -27,6 +27,16 @@ if TYPE_CHECKING:
     from oapw.knowledge.rag import RAGRetriever
 
 
+def _assert_cache_disabled() -> bool:
+    """Pilot safeguard for issue #3 (A1): LLM assert/extract verdicts are cached by
+    assertion + URL without page content, so a regressed page can pass from cache for
+    up to 30 days. With ``OAPW_DISABLE_LLM_ASSERT_CACHE=1`` the cache is neither read
+    nor written for assertions/extractions, so every verdict is evaluated against the
+    live page. Temporary mitigation until #3 lands a content-aware cache key."""
+    import os
+    return os.environ.get("OAPW_DISABLE_LLM_ASSERT_CACHE", "").strip() in ("1", "true", "yes")
+
+
 class Executor:
     def __init__(
         self,
@@ -160,7 +170,8 @@ class Executor:
         cache_key = self._ollama.prompt_hash(
             f"assert:{assertion}:{page.url}:{kb_hash}", self._model, 0.0
         )
-        cached = self._cache.get_llm(cache_key)
+        # Pilot safeguard (issue #3): the URL-keyed cache can false-green a regressed page.
+        cached = None if _assert_cache_disabled() else self._cache.get_llm(cache_key)
         if cached:
             return AssertionResult.model_validate(cached)
 
@@ -185,14 +196,15 @@ class Executor:
             screenshot = await self._take_screenshot(page, f"assert_{_slugify(assertion)}")
             result = result.model_copy(update={"screenshot": screenshot})
 
-        self._cache.set_llm(cache_key, result.model_dump())
+        if not _assert_cache_disabled():
+            self._cache.set_llm(cache_key, result.model_dump())
         return result
 
     async def _llm_extract(self, query: str, page: Page) -> ExtractionResult:
         cache_key = self._ollama.prompt_hash(
             f"extract:{query}:{page.url}", self._model, 0.0
         )
-        cached = self._cache.get_llm(cache_key)
+        cached = None if _assert_cache_disabled() else self._cache.get_llm(cache_key)
         if cached:
             return ExtractionResult.model_validate(cached)
 
@@ -208,7 +220,8 @@ class Executor:
             model=self._model,
             temperature=0.0,
         )
-        self._cache.set_llm(cache_key, result.model_dump())
+        if not _assert_cache_disabled():
+            self._cache.set_llm(cache_key, result.model_dump())
         return result
 
 
