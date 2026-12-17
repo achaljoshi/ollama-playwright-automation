@@ -23,7 +23,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import httpx  # noqa: E402
-
 from oapw.project import profile  # noqa: E402
 
 

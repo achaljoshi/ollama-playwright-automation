@@ -6,9 +6,12 @@ import json
 
 import httpx
 import pytest
-
 from oapw.enterprise import bitbucket_sync
-from oapw.enterprise.bitbucket_sync import BitbucketClient, BitbucketSyncError, config_from_connector
+from oapw.enterprise.bitbucket_sync import (
+    BitbucketClient,
+    BitbucketSyncError,
+    config_from_connector,
+)
 from oapw.enterprise.code_ingest import SyncResult
 from oapw.project import profile
 

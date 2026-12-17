@@ -55,6 +55,7 @@ knowledge-base update and bug filing waits for your approval; production is neve
 | **[Getting started from scratch](docs/getting-started.md)** | putting any application on the team, step by step |
 | **[Architecture and data flow](docs/architecture-overview.md)** | how it is built, where data lives, the trust boundaries |
 | **[QA team guide](docs/qa-team.md)** | the agents, approvals, roles, commands |
+| **[Running on Muse](docs/muse-integration.md)** | Muse agents + workspace knowledge base + Voyage, KB sync from Jira/Confluence/Bitbucket, story tests from chat or web console |
 | **[Executive overview](docs/index.html)** | an interactive tour for stakeholders (publish `docs/` with GitHub Pages) |
 
 ---

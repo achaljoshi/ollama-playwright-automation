@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from oapw.agents import executor as executor_mod
 from oapw.agents.executor import Executor
 from oapw.agents.models import AssertionResult, ExtractionResult

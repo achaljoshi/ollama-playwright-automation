@@ -8,7 +8,6 @@ import sys
 import types
 
 import pytest
-
 from oapw.project import profile, secrets
 
 
