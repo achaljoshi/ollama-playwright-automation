@@ -416,17 +416,27 @@ async def test_finish(session: str, criteria: list[dict[str, Any]], summary: str
     s = _session(session)
     if not criteria:
         raise ToolError("Give a verdict for every criterion: [{criterion, verdict, explanation, evidence}].")
-    final_shot = await s.evidence.screenshot(s.page, "final")
-    final_text = s.evidence.text("after_steps", await s.page.inner_text("body") if s.page else "")
+    # Final state is saved for the reviewer's context; it is evidence only when cited.
+    await s.evidence.screenshot(s.page, "final")
+    s.evidence.text("after_steps", await s.page.inner_text("body") if s.page else "")
     with contextlib.suppress(Exception):
         s.evidence.text("aria_after_steps", await s.page.locator("body").aria_snapshot())
-    steps_ref = s.evidence.text("steps", "\n".join(f"{i}. {x}" for i, x in enumerate(s.steps, 1)))
+    s.evidence.text("steps", "\n".join(f"{i}. {x}" for i, x in enumerate(s.steps, 1)))
     for c in criteria:
         verdict = str(c.get("verdict", "unverified")).lower()
         verdict = verdict if verdict in ("passed", "failed", "unverified") else "unverified"
-        refs = [r for r in (c.get("evidence") or []) if (s.evidence.dir / r).exists()] or [final_shot, final_text, steps_ref]
-        s.evidence.record(str(c.get("criterion", ""))[:500], verdict, refs, str(c.get("explanation", ""))[:1500],
-                          kb_refs=s.kb_refs, method="llm")
+        # Only evidence the tester actually cited counts. Auto-attaching the final
+        # screenshot/text would manufacture support the tester never claimed, so a
+        # passed/failed criterion with no cited evidence is recorded unverified.
+        refs = [r for r in (c.get("evidence") or []) if (s.evidence.dir / r).exists()]
+        explanation = str(c.get("explanation", ""))[:1500]
+        if verdict in ("passed", "failed") and not refs:
+            verdict = "unverified"
+            explanation = (explanation + " [no evidence cited: recorded unverified]").strip()
+        expected, actual = str(c.get("expected") or ""), str(c.get("actual") or "")
+        method = "deterministic" if c.get("method") == "deterministic" and expected and actual else "llm"
+        s.evidence.record(str(c.get("criterion", ""))[:500], verdict, refs, explanation,
+                          kb_refs=s.kb_refs, method=method, expected=expected, actual=actual)
     s.evidence.note(f"run by Claude Code; {len(s.steps)} steps")
     s.evidence.blocked_requests = list(s.policy.blocked)
     s.evidence.save()
@@ -473,6 +483,11 @@ async def review_save(run: str, item: str, criteria: list[dict[str, Any]], summa
     target = _item(item)
     if target.task_id != task.id or not target.evidence_dir:
         raise ToolError(f"{target.id} is not a tested item of {task.id}.")
+    from oapw.team import gates
+    tester_gate = gates.check(Path(target.evidence_dir), task.env)
+    if not tester_gate.ok:
+        raise ToolError(f"The tester evidence for {target.id} no longer passes the evidence gate "
+                        f"({tester_gate.reason}); it cannot be finalised by review.")
     tester = {c["criterion"]: c for c in EvidenceBundle.load(Path(target.evidence_dir)).get("criteria", [])}
     reviewed = []
     for c in criteria:
@@ -496,8 +511,22 @@ async def review_save(run: str, item: str, criteria: list[dict[str, Any]], summa
     bundle = EvidenceBundle(rev.id, attempt, task.env, "reviewer")
     ref = bundle.json("review", {"target": target.id, "criteria": reviewed})
     for r in reviewed:
-        bundle.record(r["criterion"], r["verdict"], [ref], r["explanation"] or "kept", kb_refs=r["kb_refs"], method=r["method"])
+        # The reviewer's bundle cites the tester's actual evidence (copied in),
+        # not only the review file itself, so the gate can verify every verdict.
+        refs = [ref]
+        for tester_ref in r["evidence"]:
+            src = Path(target.evidence_dir) / tester_ref
+            if src.exists():
+                refs.append(bundle.add_file(src, subdir="tester_evidence"))
+        expected, actual = str(tester[r["criterion"]].get("expected") or ""), str(tester[r["criterion"]].get("actual") or "")
+        method = r["method"] if expected and actual else "llm"
+        bundle.record(r["criterion"], r["verdict"], refs, r["explanation"] or "kept",
+                      kb_refs=r["kb_refs"], method=method, expected=expected, actual=actual)
     bundle.save()
+    review_gate = gates.check(Path(bundle.dir), task.env)
+    if not review_gate.ok:
+        raise ToolError(f"The review evidence does not pass the evidence gate ({review_gate.reason}); "
+                        f"{target.id} stays in review.")
     counts = {v: sum(1 for r in reviewed if r["verdict"] == v) for v in ("passed", "failed", "unverified")}
     text = summary or f"{counts['passed']} passed, {counts['failed']} failed, {counts['unverified']} unverified"
     bugs = [r["criterion"] for r in reviewed if r["classification"] == "real_bug"]

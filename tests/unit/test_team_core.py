@@ -371,3 +371,74 @@ async def test_judge_model_items_run_after_default_model_items():
     board.add_item(task.id, "fake_small", "s")
     await dispatcher.dispatch_once()
     assert order == ["small", "judge"]
+
+
+# ── Verdict reconciliation (issue #11) ────────────────────────────────────────
+
+async def test_claimed_pass_with_only_unverified_criteria_is_not_done():
+    async def behaviour(ctx):
+        ctx.evidence.record("c1", "unverified", explanation="could not check")
+        return AgentResult(verdict="passed", summary="claims pass anyway")
+
+    _fake("fake_lax", behaviour=behaviour)
+    task = board.create_task("t", "qa")
+    item = board.add_item(task.id, "fake_lax", "work")
+    await dispatcher.dispatch_once()
+    final = board.get_item(item.id)
+    assert final.stage in ("queued", "blocked") and final.verdict != "passed"
+    assert "verdict mismatch" in final.reason
+
+
+async def test_claimed_pass_over_a_failed_criterion_is_overridden():
+    async def behaviour(ctx):
+        ref = ctx.evidence.http("GET", ctx.env.web_url, 200, None, "ok")
+        ctx.evidence.record("c1", "passed", [ref])
+        ctx.evidence.record("c2", "failed", [ref], "error banner shown")
+        return AgentResult(verdict="passed", summary="claims pass anyway")
+
+    _fake("fake_lax2", behaviour=behaviour)
+    task = board.create_task("t", "qa")
+    item = board.add_item(task.id, "fake_lax2", "work")
+    await dispatcher.dispatch_once()
+    final = board.get_item(item.id)
+    assert final.stage == "done" and final.verdict == "failed"
+
+
+def test_gate_catches_deterministic_contradictions():
+    ev = EvidenceBundle("W20", 1, "qa", "fake")
+    ref = ev.http("GET", QA_API + "/api/notes", 500, None, "boom")
+    ev.record("notes return 200", "passed", [ref], "got 500", method="deterministic",
+              expected="200", actual="500")
+    ev.save()
+    result = gates.check(ev.dir, "qa")
+    assert not result.ok and "deterministic" in result.reason
+
+    ev2 = EvidenceBundle("W21", 1, "qa", "fake")
+    ref2 = ev2.http("GET", QA_API + "/api/notes", 500, None, "boom")
+    # Values agree with each other but not with the cited HTTP evidence.
+    ev2.record("notes return 200", "passed", [ref2], "got 200", method="deterministic",
+               expected="200", actual="200")
+    ev2.save()
+    result2 = gates.check(ev2.dir, "qa")
+    assert not result2.ok and "HTTP evidence" in result2.reason
+
+    ev3 = EvidenceBundle("W22", 1, "qa", "fake")
+    ref3 = ev3.http("GET", QA_API + "/api/notes", 200, None, "ok")
+    ev3.record("notes return 200", "passed", [ref3], "got 200", method="deterministic",
+               expected="[200, 201]", actual="200")
+    ev3.save()
+    assert gates.check(ev3.dir, "qa").ok
+
+
+def test_gate_flags_unsupported_deterministic_claims_and_recomputes_overall():
+    ev = EvidenceBundle("W23", 1, "qa", "fake")
+    ref = ev.http("GET", QA_WEB + "/", 200, None, "ok")
+    ev.record("looks right", "passed", [ref], "looks fine", method="deterministic")
+    ev.record("checked properly", "passed", [ref], "got 200", method="deterministic",
+              expected="200", actual="200")
+    ev.record("not checkable", "unverified", explanation="needs a worker account")
+    ev.save()
+    result = gates.check(ev.dir, "qa")
+    assert result.ok and result.overall == "unverified"
+    assert any("looks right" in w and "no compared values" in w for w in result.warnings)
+    assert not any("checked properly" in w for w in result.warnings)

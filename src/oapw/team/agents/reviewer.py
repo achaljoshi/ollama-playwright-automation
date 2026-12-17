@@ -3,8 +3,11 @@
 The Reviewer judges the work against the acceptance criteria, not against the
 builder's account of it; and a pass is not trusted until it is shown that it could have failed.
 
-  * deterministic criteria (code compared values, e.g. a status code) keep their verdict; failures
-    are classified (real bug / test defect / env / data);
+  * deterministic criteria keep their verdict only when their compared values
+    spot-recompute cleanly (expected vs actual, and against the cited HTTP
+    evidence); a contradiction downgrades the criterion to unverified;
+  * a deterministic label with no compared values recorded earns nothing: the
+    criterion is re-judged from the raw evidence like a model-judged one;
   * model-judged criteria are re-judged from the raw evidence files on the judge model;
   * can-fail check: a model "pass" is re-asked with the opposite claim; if the evidence also
     "passes" the opposite, the pass is not trustworthy and becomes unverified.
@@ -76,15 +79,24 @@ class Reviewer(QaAgent):
             criterion, refs = c["criterion"], c.get("evidence", [])
             evidence = raw_evidence(directory, refs)
             entry = {"criterion": criterion, "tester_verdict": c["verdict"], "method": c.get("method", "llm"),
-                     "evidence": refs, "kb_refs": c.get("kb_refs", [])}
+                     "evidence": refs, "kb_refs": c.get("kb_refs", []),
+                     "expected": c.get("expected", ""), "actual": c.get("actual", "")}
 
-            if c.get("method") == "deterministic":
-                entry["verdict"] = c["verdict"]
-                entry["classification"] = "none"
-                if c["verdict"] == "failed":
-                    j = await self._ask(ctx, criterion, evidence, "")
-                    entry["classification"] = j.classification if j.classification != "none" else "unclear"
-                    entry["explanation"] = j.explanation
+            if c.get("method") == "deterministic" and c.get("expected") and c.get("actual"):
+                from oapw.team import gates
+                problem = gates.deterministic_problem(c, directory)
+                if problem:
+                    entry.update(verdict="unverified", classification="unclear",
+                                 explanation=f"deterministic claim does not recompute: {problem}")
+                else:
+                    entry["verdict"] = c["verdict"]
+                    entry["classification"] = "none"
+                    entry["explanation"] = (f"spot-recomputed: expected '{c['expected']}', "
+                                            f"actual '{c['actual']}'")
+                    if c["verdict"] == "failed":
+                        j = await self._ask(ctx, criterion, evidence, "")
+                        entry["classification"] = j.classification if j.classification != "none" else "unclear"
+                        entry["explanation"] = j.explanation
             elif not evidence:
                 entry.update(verdict="unverified", classification="unclear",
                              explanation=c.get("explanation", "") or "no readable evidence")
@@ -92,6 +104,12 @@ class Reviewer(QaAgent):
                 kb = await ctx.kb(criterion, top_k=3)
                 j = await self._ask(ctx, criterion, evidence, kb)
                 entry.update(verdict=j.verdict, classification=j.classification, explanation=j.explanation)
+                if c.get("method") == "deterministic":
+                    # No compared values were recorded, so the label earned nothing:
+                    # this verdict was judged from evidence, and is recorded as such.
+                    entry["method"] = "llm"
+                    entry["explanation"] = ("deterministic claim carried no compared values; re-judged from "
+                                            f"evidence. {j.explanation}")
                 if j.verdict == "passed":
                     neg = await self._ask(ctx, f"The opposite is true: it is NOT the case that {criterion}", evidence, kb)
                     if neg.verdict == "passed":
@@ -103,7 +121,8 @@ class Reviewer(QaAgent):
         review_ref = ctx.evidence.json("review", {"target": target.id if target else "", "criteria": reviewed})
         for e in reviewed:
             ctx.evidence.record(e["criterion"], e["verdict"], [review_ref], e.get("explanation", "") or "kept",
-                                kb_refs=e["kb_refs"], method=e["method"])
+                                kb_refs=e["kb_refs"], method=e["method"],
+                                expected=e.get("expected", ""), actual=e.get("actual", ""))
         verdict = ctx.evidence.overall
         counts = {v: sum(1 for e in reviewed if e["verdict"] == v) for v in ("passed", "failed", "unverified")}
         bugs = [e["criterion"] for e in reviewed if e.get("classification") == "real_bug"]

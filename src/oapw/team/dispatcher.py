@@ -382,24 +382,49 @@ def _finish(item: WorkItem, reviewable: bool, result: AgentResult, payload: dict
         board.move(item.id, "queued" if item.attempts < cfg.max_attempts else "blocked", ACTOR,
                    f"evidence gate: {gate.reason}", result=payload, evidence_dir=evidence_dir)
         return
+    for warning in gate.warnings:
+        ledger.log(ACTOR, "evidence-gate", f"{item.id}: {warning}", item.task_id)
+
+    # Verdict reconciliation: the claimed verdict must be earned by the criteria.
+    # A claimed pass with no passed criterion is a gate failure; any other
+    # mismatch is overridden with the recomputed verdict and logged, so no
+    # agent (reviewable or not) can declare a result its evidence contradicts.
+    verdict = result.verdict
+    if verdict == "passed" and gate.overall != "passed":
+        data = EvidenceBundle.load(Path(evidence_dir))
+        if not any(c.get("verdict") == "passed" for c in data.get("criteria") or []):
+            cfg = agent_config(item.agent_type)
+            board.move(item.id, "queued" if item.attempts < cfg.max_attempts else "blocked", ACTOR,
+                       f"verdict mismatch: claimed passed but the evidence shows {gate.overall} "
+                       "with no passed criterion", result=payload, evidence_dir=evidence_dir)
+            return
+        ledger.log(ACTOR, "verdict-mismatch",
+                   f"{item.id}: claimed passed, evidence shows {gate.overall}; using the evidence verdict",
+                   item.task_id)
+        verdict = gate.overall
+    elif verdict == "failed" and gate.overall == "passed":
+        ledger.log(ACTOR, "verdict-mismatch",
+                   f"{item.id}: claimed failed, evidence shows passed; using the evidence verdict",
+                   item.task_id)
+        verdict = "passed"
 
     if item.agent_type == REVIEWER:
         target = item.spec.get("target", "")
-        board.move(item.id, "done", ACTOR, result.summary, verdict=result.verdict,
+        board.move(item.id, "done", ACTOR, result.summary, verdict=verdict,
                    result=payload, evidence_dir=evidence_dir)
         if target:
-            board.move(target, "done", ACTOR, f"reviewed by {item.id}: {result.summary}", verdict=result.verdict)
+            board.move(target, "done", ACTOR, f"reviewed by {item.id}: {result.summary}", verdict=verdict)
             _on_final(target)
         return
 
     if reviewable and registry.get(REVIEWER) is not None:
-        board.move(item.id, "review", ACTOR, "evidence gate passed", verdict=result.verdict,
+        board.move(item.id, "review", ACTOR, "evidence gate passed", verdict=verdict,
                    result=payload, evidence_dir=evidence_dir)
         board.add_item(item.task_id, REVIEWER, f"Review {item.id}: {item.title}",
-                       {"target": item.id, "evidence_dir": evidence_dir, "claimed_verdict": result.verdict})
+                       {"target": item.id, "evidence_dir": evidence_dir, "claimed_verdict": verdict})
         return
 
-    board.move(item.id, "done", ACTOR, result.summary, verdict=result.verdict,
+    board.move(item.id, "done", ACTOR, result.summary, verdict=verdict,
                result=payload, evidence_dir=evidence_dir)
     _on_final(item.id)
 

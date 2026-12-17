@@ -99,7 +99,8 @@ class BugRetester(QaAgent):
                                 "near": [f"@{i}" for i in range(1, len(follow))]},
                                depends_on=[f"@{i}" for i in range(len(follow))]))
         ctx.evidence.record(f"{key} re-test planned", "passed", [ref],
-                            f"re-run + {len(near)} nearby regression case(s)", method="deterministic")
+                            f"re-run + {len(near)} nearby regression case(s)", method="deterministic",
+                            expected="planned", actual="planned")
         return AgentResult(verdict="passed", summary=f"{key}: re-run planned with {len(near)} nearby case(s)",
                            follow_ups=follow)
 
@@ -121,7 +122,9 @@ class BugRetester(QaAgent):
         text = "\n".join(lines)
         ref = ctx.evidence.text("retest_report", text)
         verdict = "passed" if outcome == "Fixed" and not broken else "failed" if outcome == "Still failing" or broken else "unverified"
-        ctx.evidence.record(f"{key} is fixed on {ctx.env.name}", verdict, [ref], outcome, method="deterministic")
+        ctx.evidence.record(f"{key} is fixed on {ctx.env.name}", verdict, [ref], outcome, method="deterministic",
+                            expected="Fixed",
+                            actual=outcome if not broken else f"{outcome}; {len(broken)} nearby case(s) failing")
         qid = approvals.ask("jira_comment", self.name, f"Re-test {key}: {outcome}", text,
                             ["Post this as a comment in Jira", "Don't post"], rec=1, task_id=ctx.task.id,
                             item_id=ctx.item.id, dedupe_key=f"retest:{key}:{ctx.task.id}",

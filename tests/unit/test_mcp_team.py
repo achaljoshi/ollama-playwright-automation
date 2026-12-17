@@ -141,3 +141,24 @@ def test_targets_map_to_playwright_locators():
     assert names[:4] == ["get_by_role", "get_by_label", "locator", "locator"]
     assert page.calls[0][2] == {"name": "Save"} and page.calls[2][1] == (".x > a",)
     assert "or_" in names[4:]
+
+
+async def test_review_save_refuses_a_review_that_contradicts_deterministic_evidence():
+    task = board.create_task("ABC-2", "qa", source="jira", source_ref="ABC-2")
+    it = board.add_item(task.id, "api", "TC1 status", {"case": {"title": "status"}, "external": t.EXTERNAL})
+    board.claim(it.id, t.ACTOR)
+    it = board.get_item(it.id)
+    bundle = EvidenceBundle(it.id, it.attempts, task.env, "api")
+    ref = bundle.http("GET", "https://api.qa.acme-portal.test/notes", 500, None, "boom")
+    bundle.record("notes return 200", "failed", [ref], "got 500", method="deterministic",
+                  expected="200", actual="500")
+    bundle.save()
+    board.move(it.id, "review", t.ACTOR, "waiting", verdict="failed", evidence_dir=str(bundle.dir))
+    with pytest.raises(ToolError, match="evidence gate"):
+        await t.review_save(task.id, it.id, [{"criterion": "notes return 200", "verdict": "passed",
+                                              "classification": "none", "explanation": "looks fine to me"}])
+    assert board.get_item(it.id).stage == "review"      # not finalised
+    out = await t.review_save(task.id, it.id, [{"criterion": "notes return 200", "verdict": "failed",
+                                                "classification": "real_bug", "explanation": "500 confirmed"}])
+    assert "final verdict failed" in out
+    assert board.get_item(it.id).stage == "done" and board.get_item(it.id).verdict == "failed"

@@ -78,7 +78,7 @@ class Smoke(QaAgent):
             is_api = key.endswith("api") or key == ctx.env.api_key
             ok, refs, why = await (_probe_api(ctx, url) if is_api else _probe_web(ctx, key, url))
             ctx.evidence.record(f"{key} is up ({url})", "passed" if ok else "failed", refs, why,
-                                method="deterministic")
+                                method="deterministic", expected="up", actual="up" if ok else "down")
             if not ok:
                 down.append(key)
                 if key in decisive:
@@ -100,11 +100,13 @@ class Smoke(QaAgent):
                 try:
                     await sign_in(ctx.page, ctx.env, persona, password, project.login)
                     refs, _ = await snapshot(ctx, f"signed_in_{persona.name}")
-                    ctx.evidence.record(label, "passed", refs, f"landed on {ctx.page.url}", method="deterministic")
+                    ctx.evidence.record(label, "passed", refs, f"landed on {ctx.page.url}", method="deterministic",
+                                        expected="signed in", actual="signed in")
                     signed_in += 1
                 except LoginError as exc:
                     shot = await ctx.evidence.screenshot(ctx.page, f"login_failed_{persona.name}")
-                    ctx.evidence.record(label, "failed", [shot], str(exc), method="deterministic")
+                    ctx.evidence.record(label, "failed", [shot], str(exc), method="deterministic",
+                                        expected="signed in", actual="sign-in failed")
             if signed_in == 0 and any(secret_for(project, p) for p in personas):
                 decisive_down.append("login")          # nobody can sign in: signed-in testing is pointless
             await fresh_session(ctx)
@@ -116,6 +118,12 @@ class Smoke(QaAgent):
         if decisive_down:
             return AgentResult(verdict="failed", summary=f"environment not usable: {', '.join(decisive_down)} down",
                                data={"down": down})
-        note = f"; also down: {', '.join(down)}" if down else ""
-        return AgentResult(verdict="passed", summary=f"{len(wanted) - len(down)}/{len(wanted)} services up{note}",
+        if down:
+            # Non-decisive services are down: testing may proceed, but the verdict
+            # must match the evidence (a failed criterion), so this is unverified,
+            # not a declared pass over a failed check.
+            return AgentResult(verdict="unverified",
+                               summary=f"{len(wanted) - len(down)}/{len(wanted)} services up; also down: {', '.join(down)}",
+                               data={"down": down})
+        return AgentResult(verdict="passed", summary=f"{len(wanted)}/{len(wanted)} services up",
                            data={"down": down})

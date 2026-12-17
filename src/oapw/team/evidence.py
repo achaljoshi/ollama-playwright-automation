@@ -37,6 +37,20 @@ class CriterionResult:
     explanation: str = ""
     kb_refs: list[str] = field(default_factory=list)   # titles/ids of the KB docs the expectation came from
     method: str = "llm"                                # "deterministic" (code compared values) or "llm"
+    expected: str = ""                                 # deterministic checks: the value code expected
+    actual: str = ""                                   # deterministic checks: the value code observed
+
+
+def overall_verdict(verdicts: Any) -> str:
+    """The rollup of per-criterion verdicts: failed beats unverified beats passed."""
+    seen = set(verdicts)
+    if not seen:
+        return "unverified"
+    if "failed" in seen:
+        return "failed"
+    if seen == {"passed"}:
+        return "passed"
+    return "unverified"
 
 
 def _mask_pii(text: str) -> str:
@@ -133,11 +147,13 @@ class EvidenceBundle:
         explanation: str = "",
         kb_refs: list[str] | None = None,
         method: str = "llm",
+        expected: str = "",
+        actual: str = "",
     ) -> CriterionResult:
         if verdict not in CRITERION_VERDICTS:
             raise ValueError(f"verdict must be one of {CRITERION_VERDICTS}")
         result = CriterionResult(criterion, verdict, list(evidence or []), explanation[:2000],
-                                 list(kb_refs or []), method)
+                                 list(kb_refs or []), method, str(expected)[:500], str(actual)[:500])
         self.criteria.append(result)
         return result
 
@@ -165,11 +181,4 @@ class EvidenceBundle:
 
     @property
     def overall(self) -> str:
-        verdicts = {c.verdict for c in self.criteria}
-        if not verdicts:
-            return "unverified"
-        if "failed" in verdicts:
-            return "failed"
-        if verdicts == {"passed"}:
-            return "passed"
-        return "unverified"
+        return overall_verdict(c.verdict for c in self.criteria)

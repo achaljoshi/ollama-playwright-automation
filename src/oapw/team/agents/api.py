@@ -130,16 +130,19 @@ class ApiTester(QaAgent):
 
         ok = status in check.expected_status
         ctx.evidence.record(f"{check.method} {check.path} returns {check.expected_status}", "passed" if ok else "failed",
-                            [ref], f"got {status}", method="deterministic")
+                            [ref], f"got {status}", method="deterministic",
+                            expected=str(check.expected_status), actual=str(status))
         for field in check.expect_fields:
             present = data is not None and _has_path(data, field)
             ctx.evidence.record(f"response has '{field}'", "passed" if present else "failed", [ref],
                                 "present" if present else ("body is not JSON" if data is None else "missing"),
-                                method="deterministic")
+                                method="deterministic", expected="present",
+                                actual="present" if present else "missing")
         if check.max_ms:
             fast = ms <= check.max_ms
             ctx.evidence.record(f"responds within {check.max_ms} ms", "passed" if fast else "failed", [ref],
-                                f"{ms:.0f} ms", method="deterministic")
+                                f"{ms:.0f} ms", method="deterministic",
+                                expected=f"<= {check.max_ms}", actual=f"{ms:.0f}")
         for criterion in case.criteria:
             before = len(ctx.kb_used)
             kb = await ctx.kb(criterion, top_k=3)
