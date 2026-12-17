@@ -200,7 +200,7 @@ async def ingest_document(source: str, name: str, data: bytes, metadata: dict[st
     col = store._get_collection()
     old = col.get(where={"doc_key": key})
     if old.get("ids"):
-        col.delete(ids=old["ids"])
+        store.delete_ids(old["ids"])
     if not chunks:
         return 0
     title = (metadata or {}).get("title") or name
@@ -214,3 +214,25 @@ async def ingest_document(source: str, name: str, data: bytes, metadata: dict[st
     for start in range(0, len(docs), 20):
         await store.add_batch(docs[start:start + 20])
     return len(docs)
+
+
+def reconcile_documents(source: str, live_names: set[str], *, connector_id: str) -> int:
+    """Remove chunks of documents this connector synced before but no longer lists.
+
+    Call only after a complete, error-free listing of the connector's documents:
+    an empty listing deletes nothing (it is far more likely a fetch accident
+    than a source that lost every document). Returns chunks removed.
+    """
+    if not live_names:
+        return 0
+    from oapw.knowledge.vector_store import get_knowledge_store
+    store = get_knowledge_store()
+    got = store._get_collection().get(where={"source": source}, include=["metadatas"])
+    stale: list[str] = []
+    for doc_id, meta in zip(got.get("ids") or [], got.get("metadatas") or [], strict=False):
+        meta = meta or {}
+        if str(meta.get("connector") or "") != connector_id:
+            continue
+        if str(meta.get("file_name") or "") not in live_names:
+            stale.append(doc_id)
+    return store.delete_ids(stale)

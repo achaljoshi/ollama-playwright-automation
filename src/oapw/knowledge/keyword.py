@@ -95,6 +95,16 @@ class KeywordIndex:
             c.executemany(f'DELETE FROM "{t}" WHERE id = ?', [(i,) for i in ids])
             c.executemany(f'INSERT INTO "{t}" (id, body) VALUES (?, ?)', list(zip(ids, texts, strict=True)))
 
+    def delete(self, collection: str, ids: list[str]) -> int:
+        """Remove rows for deleted chunks, so ghost text leaves the FTS index too."""
+        if not ids:
+            return 0
+        self.ensure(collection)
+        t = _table(collection)
+        with _lock, self._conn() as c:
+            cur = c.executemany(f'DELETE FROM "{t}" WHERE id = ?', [(i,) for i in ids])
+            return int(cur.rowcount or 0)
+
     def build(self, collection: str, chroma_collection: Any, page: int = 2000, log: Any = None) -> int:
         """Index every entry of a Chroma collection again (replaces what the table held)."""
         self.ensure(collection)

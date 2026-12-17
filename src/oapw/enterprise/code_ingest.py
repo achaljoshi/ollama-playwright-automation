@@ -82,6 +82,9 @@ class SyncResult:
     errors: int = 0
     sha: str = ""
     error: str = ""                  # why the repository could not be updated (secrets removed)
+    files_deleted: int = 0           # files whose chunks were removed (deleted/renamed away)
+    chunks_deleted: int = 0          # stale chunks removed (vanished symbols, deleted files)
+    full_sync: bool = False          # every file was re-indexed (first sync, or the diff was unusable)
 
 
 class CodeIngestor:
@@ -185,29 +188,100 @@ class CodeIngestor:
             return repo.local_sha if repo else ""       # non-git mirror: the sync that built it knows the commit
         return self._run_git(["rev-parse", "HEAD"], cwd=local)
 
-    def _changed_files(self, local: Path, since_sha: str) -> list[str]:
-        """Return relative paths of files changed between since_sha and HEAD."""
+    def _diff_files(self, local: Path, since_sha: str) -> tuple[list[str], list[str], bool]:
+        """(changed, deleted, ok) between ``since_sha`` and HEAD, from ``git diff --name-status``.
+
+        Renames count as delete-old + change-new. ``ok`` is False when the diff
+        cannot be computed (rewritten history, shallow clone missing the old
+        SHA): the caller must then do a full sync — treating a failed diff as
+        "nothing changed" would silently freeze the index.
+        """
         try:
             output = self._run_git(
-                ["diff", "--name-only", since_sha, "HEAD"], cwd=local
+                ["diff", "--name-status", "-M", since_sha, "HEAD"], cwd=local
             )
-            return [f for f in output.splitlines() if f]
+        except Exception as exc:
+            logger.warning("git diff since %s failed (%s); falling back to a full sync", since_sha[:8], exc)
+            return [], [], False
+        changed: list[str] = []
+        deleted: list[str] = []
+        for line in output.splitlines():
+            parts = line.split("\t")
+            if not parts or not parts[0]:
+                continue
+            status = parts[0][0]
+            if status in ("R", "C") and len(parts) >= 3:
+                if status == "R":
+                    deleted.append(parts[1])
+                changed.append(parts[2])
+            elif status == "D" and len(parts) >= 2:
+                deleted.append(parts[1])
+            elif len(parts) >= 2:
+                changed.append(parts[1])
+        return changed, deleted, True
+
+    def _changed_files(self, local: Path, since_sha: str) -> list[str]:
+        changed, _deleted, _ok = self._diff_files(local, since_sha)
+        return changed
+
+    def _state_key(self, repo: RepoConfig) -> str:
+        # Parser version and Voyage layout are part of the key: a repo indexed by an
+        # older parser/layout is re-indexed in full. URL + branch keep two repos that
+        # share a slug (or one repo on two branches) from sharing sync state.
+        from oapw.enterprise.code_parser import PARSER_VERSION
+        from oapw.knowledge.embeddings import backend
+        return (f"{repo.url}@{repo.branch}"
+                + (f":p{PARSER_VERSION}" if PARSER_VERSION > 1 else "")
+                + (":voyage" if backend() == "voyage" else ""))
+
+    def _state_path(self) -> Path:
+        from oapw.core.config import get_config
+        return Path(get_config().data_dir) / "code_sync_state.json"
+
+    def _load_state(self) -> dict:
+        import json
+        try:
+            data = json.loads(self._state_path().read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
         except Exception:
-            return []  # fall back to full re-index
+            return {}
 
     def _last_sha_key(self, repo_name: str) -> str:
-        # The parser version is part of the key: a repo indexed by an older parser is re-indexed in full.
-        # So is the Voyage layout: a repo indexed into the old single collection is indexed again there.
         from oapw.enterprise.code_parser import PARSER_VERSION
         from oapw.knowledge.embeddings import backend
         return (f"code:last_sha:{repo_name}" + (f":p{PARSER_VERSION}" if PARSER_VERSION > 1 else "")
                 + (":voyage" if backend() == "voyage" else ""))
 
-    def _get_last_sha(self, repo_name: str) -> str | None:
-        return self._get_cache().get_llm(self._last_sha_key(repo_name))
+    def _get_last_sha(self, repo: RepoConfig) -> str | None:
+        """The last fully-indexed SHA, from durable state (never a TTL'd cache).
 
-    def _set_last_sha(self, repo_name: str, sha: str) -> None:
-        self._get_cache().set_llm(self._last_sha_key(repo_name), sha)
+        Sync state in the 30-day LLM cache meant an idle month silently turned
+        the next sync into a full one; the JSON state file has no expiry.
+        Falls back once to the legacy cache entry and migrates it.
+        """
+        state = self._load_state()
+        entry = state.get(self._state_key(repo)) or {}
+        sha = str(entry.get("sha") or "")
+        if sha:
+            return sha
+        try:
+            legacy = self._get_cache().get_llm(self._last_sha_key(repo.name))
+        except Exception:
+            legacy = None
+        if legacy:
+            self._set_last_sha(repo, str(legacy))
+            return str(legacy)
+        return None
+
+    def _set_last_sha(self, repo: RepoConfig, sha: str) -> None:
+        import json
+        state = self._load_state()
+        state[self._state_key(repo)] = {"sha": sha, "repo": repo.name, "branch": repo.branch}
+        path = self._state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
 
     # ── File walking ──────────────────────────────────────────────────────────
 
@@ -246,16 +320,36 @@ class CodeIngestor:
 
     # ── Core sync logic ───────────────────────────────────────────────────────
 
+    def _file_chunk_ids(self, repo: RepoConfig, rel_path: str) -> list[str]:
+        try:
+            got = self._store._get_collection().get(
+                where={"$and": [{"repo_name": repo.name}, {"file_path": rel_path}]}, include=[])
+            return list(got.get("ids") or [])
+        except Exception:
+            return []
+
+    def _delete_file_chunks(self, repo: RepoConfig, rel_path: str) -> int:
+        """Remove every chunk of a file that is gone (deleted, renamed away, unindexable)."""
+        ids = self._file_chunk_ids(repo, rel_path)
+        return self._store.delete_ids(ids) if ids else 0
+
     async def _ingest_file(
         self, abs_path: Path, repo: RepoConfig, local: Path
-    ) -> tuple[int, int]:
-        """Parse and upsert one file. Returns (chunks_added, errors)."""
+    ) -> tuple[int, int, int]:
+        """Parse and upsert one file. Returns (chunks_added, errors, stale_chunks_removed).
+
+        Chunk ids embed symbol names, so re-ingesting must delete chunks of
+        symbols that no longer exist — otherwise renamed/removed code stays
+        searchable forever. Stale chunks are removed only after the new ones
+        landed cleanly; a failed embedding keeps the old chunks and counts as
+        an error so the sync retries the file next time.
+        """
         rel_path = str(abs_path.relative_to(local))
         try:
             source = abs_path.read_text(encoding="utf-8", errors="replace")
         except Exception as exc:
             logger.debug("Cannot read %s: %s", rel_path, exc)
-            return 0, 1
+            return 0, 1, 0
 
         try:
             # Run parse_file in a thread with a 10-second timeout to guard
@@ -269,14 +363,15 @@ class CodeIngestor:
             )
         except TimeoutError:
             logger.warning("Parse timeout (>10s), skipping: %s", rel_path)
-            return 0, 1
+            return 0, 1, 0
         except Exception as exc:
             logger.warning("Parse error %s: %s", rel_path, exc)
-            return 0, 1
+            return 0, 1, 0
 
         docs = [c.to_kb_doc() for c in chunks]
         # Upsert in batches to avoid overwhelming the embedding service
         added = 0
+        errors = 0
         for i in range(0, len(docs), _BATCH_SIZE):
             batch = docs[i:i + _BATCH_SIZE]
             try:
@@ -284,15 +379,22 @@ class CodeIngestor:
                 added += len(batch)
             except Exception as exc:
                 logger.warning("Batch upsert failed for %s: %s", rel_path, exc)
-                # Fall back to individual adds
+                # Fall back to individual adds; failures are errors, not silence —
+                # the file must be retried, and its old chunks must survive until then.
                 for doc in batch:
                     try:
                         await self._store.add(doc["id"], doc["text"], doc["metadata"])
                         added += 1
                     except Exception:
-                        pass
+                        errors += 1
 
-        return added, 0
+        removed = 0
+        if not errors:
+            new_ids = {d["id"] for d in docs}
+            stale = [i for i in self._file_chunk_ids(repo, rel_path) if i not in new_ids]
+            if stale:
+                removed = self._store.delete_ids(stale)
+        return added, errors, removed
 
     async def sync_repo(self, repo: RepoConfig) -> SyncResult:
         """Clone / pull one repo and re-index changed files."""
@@ -307,37 +409,80 @@ class CodeIngestor:
             return result
 
         current_sha = self._current_sha(local, repo)
-        last_sha = self._get_last_sha(repo.name)
+        last_sha = self._get_last_sha(repo)
         result.sha = current_sha
 
-        if last_sha and last_sha != current_sha:
-            # Incremental: only changed files (a non-git mirror cannot diff, so it re-indexes in full)
-            changed = self._changed_files(local, last_sha)
-            logger.info("%s: %d changed files since %s", repo.name, len(changed), last_sha[:8])
-            files_to_index = [
-                local / f for f in changed
-                if self._should_index(f, local / f)
-            ] or self._walk_repo(local)
-        elif last_sha == current_sha:
+        if last_sha and current_sha and last_sha == current_sha:
             logger.info("%s: already up-to-date at %s", repo.name, current_sha[:8])
             return result
-        else:
-            # First sync: index everything
-            logger.info("%s: first sync, indexing all files ...", repo.name)
+
+        full = True
+        deleted_paths: list[str] = []
+        files_to_index: list[Path] = []
+        if last_sha and last_sha != current_sha and (local / ".git").exists():
+            changed, deleted_paths, ok = self._diff_files(local, last_sha)
+            if ok:
+                full = False
+                logger.info("%s: %d changed, %d deleted files since %s",
+                            repo.name, len(changed), len(deleted_paths), last_sha[:8])
+                for f in changed:
+                    if self._should_index(f, local / f):
+                        files_to_index.append(local / f)
+                    elif (local / f).exists():
+                        deleted_paths.append(f)   # grew past the limits / moved under a skipped dir
+            else:
+                logger.warning("%s: diff unusable; re-indexing every file", repo.name)
+        if full:
+            logger.info("%s: full sync, indexing all files ...", repo.name)
             files_to_index = self._walk_repo(local)
+        result.full_sync = full
 
         for abs_path in files_to_index:
-            added, errs = await self._ingest_file(abs_path, repo, local)
+            added, errs, removed = await self._ingest_file(abs_path, repo, local)
             if added > 0:
                 result.files_indexed += 1
                 result.chunks_added += added
+            result.chunks_deleted += removed
             if errs:
                 result.errors += errs
 
-        self._set_last_sha(repo.name, current_sha)
+        if result.errors:
+            # The stored SHA must not advance past work that failed: the next sync
+            # re-diffs from the old SHA and retries the failed files.
+            logger.warning("%s: %d errors; keeping last indexed SHA at %s for retry",
+                           repo.name, result.errors, (last_sha or "none")[:8])
+            return result
+
+        if full:
+            # Reconcile: chunks of files that no longer exist (deleted, renamed,
+            # or left behind by an older index) are removed.
+            live = {str(p.relative_to(local)) for p in files_to_index}
+            try:
+                got = self._store._get_collection().get(
+                    where={"repo_name": repo.name}, include=["metadatas"])
+                stale = [doc_id for doc_id, meta in zip(got.get("ids") or [], got.get("metadatas") or [], strict=False)
+                         if str((meta or {}).get("file_path") or "") not in live]
+                if stale:
+                    result.chunks_deleted += self._store.delete_ids(stale)
+                    result.files_deleted += len({str((m or {}).get("file_path") or "")
+                                                 for m in (got.get("metadatas") or [])
+                                                 if str((m or {}).get("file_path") or "") not in live})
+            except Exception as exc:
+                logger.warning("%s: deletion reconciliation failed: %s", repo.name, exc)
+                result.errors += 1
+                return result
+        else:
+            for rel_path in deleted_paths:
+                removed = self._delete_file_chunks(repo, rel_path)
+                if removed:
+                    result.files_deleted += 1
+                    result.chunks_deleted += removed
+
+        if current_sha:
+            self._set_last_sha(repo, current_sha)
         logger.info(
-            "%s: indexed %d files, %d chunks, %d errors",
-            repo.name, result.files_indexed, result.chunks_added, result.errors,
+            "%s: indexed %d files, %d chunks, removed %d stale chunks, %d errors",
+            repo.name, result.files_indexed, result.chunks_added, result.chunks_deleted, result.errors,
         )
         return result
 
@@ -357,7 +502,7 @@ class CodeIngestor:
             col = self._store._get_collection()
             results = col.get(where={"repo_name": repo_name})
             if results and results["ids"]:
-                col.delete(ids=results["ids"])
+                self._store.delete_ids(results["ids"])
                 logger.info("Deleted %d chunks for repo %s", len(results["ids"]), repo_name)
         except Exception as exc:
             logger.warning("Could not clear repo %s: %s", repo_name, exc)

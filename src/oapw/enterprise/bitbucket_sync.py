@@ -255,10 +255,13 @@ async def sync_bitbucket(project: Project, client: BitbucketClient | None = None
                 result.errors += synced.errors
                 if synced.error:
                     result.error = synced.error
-                state[key] = {"sha": head, "branch": cfg.branch,
-                              "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                              "files": result.files_written}
-                _save_state(state)
+                if not synced.errors:
+                    # Only a clean sync may mark the commit done; a failed file must
+                    # be retried by the next sync instead of skipped as "unchanged".
+                    state[key] = {"sha": head, "branch": cfg.branch,
+                                  "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                                  "files": result.files_written}
+                    _save_state(state)
             except Exception as exc:
                 result.errors += 1
                 result.error = str(exc)[:300]

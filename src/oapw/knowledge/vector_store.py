@@ -405,10 +405,31 @@ class KnowledgeStore:
             return False
 
     def delete(self, doc_id: str) -> None:
+        self.delete_ids([doc_id])
+
+    def delete_ids(self, ids: list[str]) -> int:
+        """Remove documents everywhere they live: the vector collection(s) and the keyword index.
+
+        Deleting only from Chroma leaves the FTS rows behind, so removed content
+        would keep matching keyword search (and its text would stay on disk).
+        Returns how many ids were handed to the collection delete.
+        """
+        ids = [i for i in dict.fromkeys(ids) if i]
+        if not ids:
+            return 0
         try:
-            self._get_collection().delete(ids=[doc_id])
+            self._get_collection().delete(ids=ids)
         except Exception:
             pass
+        try:
+            from oapw.knowledge import keyword
+            index = keyword.get_index()
+            names = [collection_name(s) for s in VOYAGE_COLLECTIONS] if self.split else [_COLLECTION]
+            for name in names:
+                index.delete(name, ids)
+        except Exception:
+            pass
+        return len(ids)
 
     def count(self) -> int:
         try:

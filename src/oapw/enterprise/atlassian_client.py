@@ -194,13 +194,22 @@ class AtlassianClient:
                 return tickets[:max_results]
         return tickets
 
-    async def _iter_jira_pages(self, jql: str, page_size: int = 100):
+    async def list_jira_keys(self, jql: str) -> set[str]:
+        """Every issue key matching ``jql`` (lightweight fields), for deletion reconciliation."""
+        keys: set[str] = set()
+        async for page in self._iter_jira_pages(jql, page_size=100, fields="summary"):
+            for issue in page:
+                if issue.get("key"):
+                    keys.add(str(issue["key"]))
+        return keys
+
+    async def _iter_jira_pages(self, jql: str, page_size: int = 100, fields: str | None = None):
         """Async generator that yields one page (list of raw issue dicts) at a time.
 
         Uses cursor-based pagination via nextPageToken (Jira Cloud 2024+).
         Falls back to offset-based pagination if the new endpoint is unavailable.
         """
-        fields_list = _JIRA_FIELDS.split(",")
+        fields_list = (fields or _JIRA_FIELDS).split(",")
 
         # Detect which search endpoint works on first call
         _use_new_api: bool | None = None
@@ -255,7 +264,7 @@ class AtlassianClient:
                                 "jql": jql,
                                 "maxResults": page_size,
                                 "startAt": start_at,
-                                "fields": _JIRA_FIELDS,
+                                "fields": ",".join(fields_list),
                             },
                         )
                     break

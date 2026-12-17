@@ -303,11 +303,13 @@ async def _kb_sync(
                     _last_print[0] = total
 
             result = await JiraIngestor().ingest_query(
-                jira_jql, max_results=max_results, progress_cb=_progress
+                jira_jql, max_results=max_results, progress_cb=_progress,
+                reconcile=True, include_unstamped=True,
             )
             console.print(
                 f"  [green]✓[/] {result.added}/{result.total} tickets ingested"
                 + (f" ({result.errors} errors)" if result.errors else "")
+                + (f"; removed {result.deleted} entries for deleted tickets" if result.deleted else "")
             )
         except Exception as exc:
             console.print(f"[red]Jira ingest failed:[/] {exc}")
@@ -317,11 +319,13 @@ async def _kb_sync(
             from oapw.enterprise.confluence_ingest import ConfluenceIngestor
             console.print(f"[bold]Ingesting Confluence:[/] {conf_cql}")
             conf_result = await ConfluenceIngestor().ingest_query(
-                conf_cql, max_results=max_results, component=component
+                conf_cql, max_results=max_results, component=component,
+                reconcile=True, include_unstamped=True,
             )
             console.print(
                 f"  [green]✓[/] {conf_result.added}/{conf_result.total} pages ingested"
                 + (f" ({conf_result.errors} errors)" if conf_result.errors else "")
+                + (f"; removed {conf_result.deleted} entries for deleted pages" if conf_result.deleted else "")
             )
         except Exception as exc:
             console.print(f"[red]Confluence ingest failed:[/] {exc}")

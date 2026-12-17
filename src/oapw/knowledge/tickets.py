@@ -142,6 +142,49 @@ def get_record(record_id: str, path: Path | None = None) -> Record | None:
     return Record(i, s, k, h, b, json.loads(m or "{}"), lg)
 
 
+def delete_records(record_ids: list[str], path: Path | None = None) -> int:
+    """Drop saved copies of records deleted at the source (they must not resurface on rechunk)."""
+    if not record_ids:
+        return 0
+    with _connect(path) as conn:
+        cur = conn.executemany("DELETE FROM records WHERE id = ?", [(i,) for i in record_ids])
+        return int(cur.rowcount or 0)
+
+
+def reconcile(store: Any, source: str, live_keys: set[str], *, connector_id: str = "",
+              include_unstamped: bool = False, path: Path | None = None) -> int:
+    """Remove entries whose ticket/page no longer exists at the source. Returns entries removed.
+
+    Call only with a *complete* live-key set from a finished, error-free listing:
+    an empty set is treated as a listing accident and deletes nothing. Entries
+    stamped with ``connector_id`` are in scope; unstamped legacy entries join the
+    scope only when ``include_unstamped`` (the caller knows this connector is the
+    sole owner of the source). Deletion covers the vector store, the keyword
+    index and the saved raw copies, so a later rechunk cannot resurrect them.
+    """
+    if not live_keys:
+        return 0
+    col = store._get_collection()
+    got = col.get(where={"source": source}, include=["metadatas"])
+    key_field = KEY_FIELD[source]
+    stale_ids: list[str] = []
+    stale_keys: set[str] = set()
+    for doc_id, meta in zip(got.get("ids") or [], got.get("metadatas") or [], strict=False):
+        meta = meta or {}
+        owner = str(meta.get("connector") or "")
+        if connector_id and owner != connector_id and not (include_unstamped and not owner):
+            continue
+        key = str(meta.get(key_field) or "")
+        if key and key not in live_keys:
+            stale_ids.append(doc_id)
+            stale_keys.add(key)
+    if stale_ids:
+        store.delete_ids(stale_ids)
+    if stale_keys:
+        delete_records([f"{source}:{k}" for k in sorted(stale_keys)], path=path)
+    return len(stale_ids)
+
+
 def count(path: Path | None = None) -> dict[str, int]:
     with _connect(path) as conn:
         return dict(conn.execute("SELECT source, COUNT(*) FROM records GROUP BY source").fetchall())
@@ -179,7 +222,7 @@ async def index(store: Any, records: list[Record], cfg: rag_config.RagConfig | N
         old = col.get(where={KEY_FIELD[source]: {"$in": keys}}, include=[])["ids"]
         stale = [i for i in old if i not in new_ids]
         if stale:
-            col.delete(ids=stale)
+            store.delete_ids(stale)
     await store.add_batch(docs)
     return len(docs)
 
@@ -199,4 +242,10 @@ async def rechunk(store: Any, cfg: rag_config.RagConfig | None = None, sources: 
                     log(f"  {source}: {total} entries")
         if batch:
             total += await index(store, batch, cfg, keep_copy=False)
+        # Entries whose saved copy is gone are ghosts of deleted tickets/pages: remove them
+        # instead of letting them outlive every rechunk.
+        live = {r.key for r in load(source)}
+        removed = reconcile(store, source, live, include_unstamped=True)
+        if removed and log:
+            log(f"  {source}: removed {removed} entries with no saved copy")
     return total

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from oapw.enterprise.atlassian_client import AtlassianClient, JiraTicket, get_atlassian_client
 from oapw.knowledge.vector_store import KnowledgeStore, get_knowledge_store
@@ -17,6 +17,9 @@ class IngestResult:
     added: int = 0
     skipped: int = 0
     errors: int = 0
+    keys: set[str] = field(default_factory=set)  # keys fetched this run
+    complete: bool = False  # the fetch saw the whole result set (no error, no cap hit)
+    deleted: int = 0        # stale entries removed by reconciliation
 
 
 class JiraIngestor:
@@ -76,11 +79,21 @@ class JiraIngestor:
         jql: str,
         max_results: int = 0,
         progress_cb=None,
+        connector_id: str = "",
+        reconcile: bool = False,
+        reconcile_jql: str | None = None,
+        include_unstamped: bool = False,
     ) -> IngestResult:
         """Fetch all tickets matching a JQL query and ingest them.
 
         Streams results page-by-page so large result sets (thousands of tickets)
         are processed incrementally without holding everything in memory.
+
+        With ``reconcile`` and a complete fetch, tickets that no longer match
+        ``reconcile_jql`` (default: ``jql`` itself — pass the non-incremental
+        query when ``jql`` carries an ``updated >=`` filter) are removed from
+        the knowledge base, so deletions at the source propagate. A fetch error
+        or a hit cap makes the run incomplete and deletes nothing.
 
         Args:
             jql:         JQL query string.
@@ -89,12 +102,19 @@ class JiraIngestor:
                          reporting (called after each page is upserted).
         """
         result = IngestResult()
+        fetch_ok = True
         try:
             async for page in self._client._iter_jira_pages(jql, page_size=100):
                 if not page:
                     continue
                 from oapw.knowledge import tickets
-                records = [tickets.jira_record(self._client._parse_jira_issue(issue)) for issue in page]
+                records = []
+                for issue in page:
+                    record = tickets.jira_record(self._client._parse_jira_issue(issue))
+                    if connector_id:
+                        record.metadata["connector"] = connector_id
+                    records.append(record)
+                    result.keys.add(record.key)
                 try:
                     await tickets.index(self._store, records)
                     result.added += len(records)
@@ -114,4 +134,21 @@ class JiraIngestor:
         except Exception as exc:
             logger.error("JQL search failed: %s", exc)
             result.errors += 1
+            fetch_ok = False
+        capped = max_results > 0 and result.total >= max_results
+        result.complete = fetch_ok and not capped
+        if reconcile and result.complete:
+            from oapw.knowledge import tickets
+            live = result.keys
+            if reconcile_jql is not None:
+                try:
+                    live = await self._client.list_jira_keys(reconcile_jql)
+                except Exception as exc:
+                    logger.warning("Deletion check skipped: key listing failed: %s", exc)
+                    live = set()
+            result.deleted = tickets.reconcile(
+                self._store, "jira", live, connector_id=connector_id,
+                include_unstamped=include_unstamped)
+            if result.deleted:
+                logger.info("Removed %d entries for deleted Jira tickets", result.deleted)
         return result

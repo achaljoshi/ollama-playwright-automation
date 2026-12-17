@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from oapw.enterprise.atlassian_client import (
     AtlassianClient,
@@ -22,6 +22,9 @@ class IngestResult:
     added: int = 0
     skipped: int = 0
     errors: int = 0
+    keys: set[str] = field(default_factory=set)  # page ids fetched this run
+    complete: bool = False  # the fetch saw the whole result set (no error, no cap hit)
+    deleted: int = 0        # stale entries removed by reconciliation
 
 
 class ConfluenceIngestor:
@@ -71,15 +74,30 @@ class ConfluenceIngestor:
         cql: str,
         max_results: int = 20,
         component: str | None = None,
+        connector_id: str = "",
+        reconcile: bool = False,
+        include_unstamped: bool = False,
     ) -> IngestResult:
-        """Fetch pages matching CQL, weight them, and ingest into the knowledge store."""
+        """Fetch pages matching CQL, weight them, and ingest into the knowledge store.
+
+        With ``reconcile`` and a complete fetch, pages that no longer match the
+        CQL are removed from the knowledge base, so deletions at the source
+        propagate. A fetch error or a hit cap deletes nothing.
+        """
         result = IngestResult()
+        fetch_ok = True
         try:
             pages = await self._client.search_confluence(cql, max_results=max_results)
             result.total = len(pages)
+            result.keys = {str(p.id) for p in pages}
             weighted = weight_pages(pages, component=component)
             from oapw.knowledge import tickets
-            records = [tickets.confluence_record(w.page, weight=w.score) for w in weighted]
+            records = []
+            for w in weighted:
+                record = tickets.confluence_record(w.page, weight=w.score)
+                if connector_id:
+                    record.metadata["connector"] = connector_id
+                records.append(record)
             for start in range(0, len(records), 100):
                 part = records[start:start + 100]
                 try:
@@ -96,4 +114,14 @@ class ConfluenceIngestor:
         except Exception as exc:
             logger.error("CQL search failed: %s", exc)
             result.errors += 1
+            fetch_ok = False
+        capped = max_results > 0 and result.total >= max_results
+        result.complete = fetch_ok and not capped
+        if reconcile and result.complete:
+            from oapw.knowledge import tickets
+            result.deleted = tickets.reconcile(
+                self._store, "confluence", result.keys, connector_id=connector_id,
+                include_unstamped=include_unstamped)
+            if result.deleted:
+                logger.info("Removed %d entries for deleted Confluence pages", result.deleted)
         return result

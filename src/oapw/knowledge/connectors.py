@@ -338,8 +338,12 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
 
     if conn.type == "jira":
         from oapw.enterprise.jira_ingest import JiraIngestor
+        from oapw.knowledge import tickets
+        from oapw.knowledge.vector_store import get_knowledge_store
+        client = atlassian_client(project, conn)
         since = jira_since(conn, full)
         log(f"Jira: only tickets updated since {since}" if since else "Jira: every ticket (full sync)")
+        complete = True
         for base_jql in _list(conn, "queries"):
             jql = incremental_jql(base_jql, since)
             log(f"Jira: {jql}")
@@ -350,19 +354,50 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
                     log(f"  … {added}/{total} tickets")
                     _last[0] = total
 
-            r = await JiraIngestor(client=atlassian_client(project, conn)).ingest_query(jql, max_results=0, progress_cb=progress)
+            r = await JiraIngestor(client=client).ingest_query(
+                jql, max_results=0, progress_cb=progress, connector_id=conn.id)
             log(f"  ✓ {r.added}/{r.total} tickets" + (f" ({r.errors} errors)" if r.errors else ""))
             summary["added"] += r.added
             summary["errors"] += r.errors
+            complete = complete and r.complete
+        if complete:
+            # Deletions propagate: list every live key for the base queries (the
+            # incremental fetch above cannot see tickets deleted at the source).
+            try:
+                live: set[str] = set()
+                for base_jql in _list(conn, "queries"):
+                    live |= await client.list_jira_keys(base_jql)
+                sole = len(project.connectors_of("jira", enabled_only=True)) == 1
+                removed = tickets.reconcile(get_knowledge_store(), "jira", live,
+                                            connector_id=conn.id, include_unstamped=sole)
+                if removed:
+                    log(f"  ✓ removed {removed} entries for tickets deleted in Jira")
+                summary["deleted"] = summary.get("deleted", 0) + removed
+            except Exception as exc:
+                log(f"  ⚠ deletion check skipped: {type(exc).__name__}: {exc}")
 
     elif conn.type == "confluence":
         from oapw.enterprise.confluence_ingest import ConfluenceIngestor
+        from oapw.knowledge import tickets
+        from oapw.knowledge.vector_store import get_knowledge_store
+        complete = True
+        live_pages: set[str] = set()
         for cql in _list(conn, "queries"):
             log(f"Confluence: {cql}")
-            cr = await ConfluenceIngestor(client=atlassian_client(project, conn)).ingest_query(cql, max_results=0)
+            cr = await ConfluenceIngestor(client=atlassian_client(project, conn)).ingest_query(
+                cql, max_results=0, connector_id=conn.id)
             log(f"  ✓ {cr.added}/{cr.total} pages" + (f" ({cr.errors} errors)" if cr.errors else ""))
             summary["added"] += cr.added
             summary["errors"] += cr.errors
+            complete = complete and cr.complete
+            live_pages |= cr.keys
+        if complete:
+            sole = len(project.connectors_of("confluence", enabled_only=True)) == 1
+            removed = tickets.reconcile(get_knowledge_store(), "confluence", live_pages,
+                                        connector_id=conn.id, include_unstamped=sole)
+            if removed:
+                log(f"  ✓ removed {removed} entries for pages deleted in Confluence")
+            summary["deleted"] = summary.get("deleted", 0) + removed
 
     elif conn.type in ("github", "gitlab", "bitbucket"):
         from oapw.enterprise.code_ingest import CodeIngestor
@@ -375,22 +410,27 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
         for rs in await ingestor.sync_all():
             mark = "✓" if not rs.errors else ("✗" if not rs.files_indexed else "⚠")
             log(f"  {mark} {rs.repo_name}: {rs.files_indexed} files, {rs.chunks_added} chunks"
+                + (f", {rs.chunks_deleted} chunks removed" if rs.chunks_deleted else "")
+                + (" (full sync)" if rs.full_sync else "")
                 + (f" ({rs.errors} errors)" if rs.errors else "") + (f" — {rs.error}" if rs.error else ""))
             summary["added"] += rs.chunks_added
             summary["errors"] += rs.errors
+            summary["deleted"] = summary.get("deleted", 0) + rs.chunks_deleted
 
     elif conn.type == "sharepoint":
         import httpx
 
-        from oapw.knowledge.documents import DocumentError, ingest_document
+        from oapw.knowledge.documents import DocumentError, ingest_document, reconcile_documents
         token = await _graph_token(conn, secrets["client_secret"])
         limit = int(_setting(conn, "max_files") or 300)
         async with httpx.AsyncClient(timeout=60, headers={"Authorization": f"Bearer {token}"}, follow_redirects=True) as c:
             site = await _graph_site(c, conn)
             files = await _sharepoint_files(c, site["id"], _setting(conn, "folder"), limit)
             log(f"SharePoint: {len(files)} supported file(s) in '{_setting(conn, 'folder') or 'the library'}'")
+            listed: set[str] = set()
             for item in files:
                 path = (item.get("parentReference", {}).get("path", "").split("root:")[-1] + "/" + item["name"]).lstrip("/")
+                listed.add(path)
                 dl = await c.get(f"https://graph.microsoft.com/v1.0/sites/{site['id']}/drive/items/{item['id']}/content")
                 if dl.status_code != 200:
                     log(f"  ✗ {path}: download failed ({dl.status_code})")
@@ -405,9 +445,14 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
                 except DocumentError as exc:
                     log(f"  ✗ {exc}")
                     summary["errors"] += 1
+            if not summary["errors"] and len(files) < limit:
+                removed = reconcile_documents("sharepoint", listed, connector_id=conn.id)
+                if removed:
+                    log(f"  ✓ removed {removed} chunks for files deleted in SharePoint")
+                summary["deleted"] = summary.get("deleted", 0) + removed
 
     elif conn.type == "upload":
-        from oapw.knowledge.documents import DocumentError, ingest_document
+        from oapw.knowledge.documents import DocumentError, ingest_document, reconcile_documents
         uploaded = sorted(p for p in uploads_dir().iterdir() if p.is_file())
         log(f"Uploads: re-indexing {len(uploaded)} file(s)")
         for path in uploaded:
@@ -418,13 +463,25 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
             except DocumentError as exc:
                 log(f"  ✗ {exc}")
                 summary["errors"] += 1
+        if not summary["errors"]:
+            removed = reconcile_documents("document", {p.name for p in uploaded}, connector_id=conn.id)
+            if removed:
+                log(f"  ✓ removed {removed} chunks for uploads no longer present")
+            summary["deleted"] = summary.get("deleted", 0) + removed
 
     elif conn.type == "webpage":
         import httpx
 
-        from oapw.knowledge.documents import SUPPORTED, DocumentError, file_ext, ingest_document
+        from oapw.knowledge.documents import (
+            SUPPORTED,
+            DocumentError,
+            file_ext,
+            ingest_document,
+            reconcile_documents,
+        )
+        urls = _list(conn, "urls")
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
-            for url in _list(conn, "urls"):
+            for url in urls:
                 try:
                     page = await c.get(url)
                 except httpx.HTTPError as exc:
@@ -448,6 +505,13 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
                     continue
                 log(f"  ✓ {url}: {n} chunks")
                 summary["added"] += n
+        if not summary["errors"]:
+            # A URL dropped from the configuration loses its chunks; a URL that
+            # merely failed to fetch (errors above) keeps its old copy.
+            removed = reconcile_documents("webpage", set(urls), connector_id=conn.id)
+            if removed:
+                log(f"  ✓ removed {removed} chunks for pages no longer configured")
+            summary["deleted"] = summary.get("deleted", 0) + removed
     else:
         raise ConnectorError(f"unknown connector type '{conn.type}'")
 
