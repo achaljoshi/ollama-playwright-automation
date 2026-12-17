@@ -31,23 +31,44 @@ def _client():
 
 
 async def jira_search(jql: str, fields: list[str] | None = None, limit: int = 50) -> tuple[list[dict[str, Any]], str]:
-    """Raw Jira search: (issues, site URL). Used by Stories, the duplicate check and release reports."""
+    """Raw Jira search: (issues, site URL), up to ``limit`` issues across Jira's pages (100 per request).
+
+    Used by Stories, the duplicate check and release reports.
+    """
     client = _client()
     http = client._get_http()
-    body = {"jql": jql, "fields": fields or FIELDS, "maxResults": limit}
+    issues: list[dict[str, Any]] = []
+    path = "/rest/api/3/search/jql"            # Jira Cloud: pages with nextPageToken
+    token = ""
     try:
-        r = await http.post("/rest/api/3/search/jql", json=body)
-        if r.status_code == 404:
-            r = await http.post("/rest/api/3/search", json=body)
-        if r.status_code != 200:
-            raise StoriesError(f"Jira answered {r.status_code}: {r.text[:300]}")
-        issues = r.json().get("issues", [])
+        while len(issues) < limit:
+            body: dict[str, Any] = {"jql": jql, "fields": fields or FIELDS, "maxResults": min(100, limit - len(issues))}
+            if path.endswith("/jql"):
+                if token:
+                    body["nextPageToken"] = token
+            else:
+                body["startAt"] = len(issues)  # older Jira: pages with startAt
+            r = await http.post(path, json=body)
+            if r.status_code == 404 and path.endswith("/jql") and not issues:
+                path = "/rest/api/3/search"
+                continue
+            if r.status_code != 200:
+                raise StoriesError(f"Jira answered {r.status_code}: {r.text[:300]}")
+            data = r.json()
+            batch = data.get("issues", [])
+            issues += batch
+            if path.endswith("/jql"):
+                token = data.get("nextPageToken") or ""
+                if not batch or not token or data.get("isLast"):
+                    break
+            elif not batch or len(issues) >= int(data.get("total") or 0):
+                break
     finally:
         await client.close()
-    return issues, (client._base_url or "").rstrip("/")
+    return issues[:limit], (client._base_url or "").rstrip("/")
 
 
-async def search(jql: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+async def search(jql: str | None = None, limit: int = 300) -> list[dict[str, Any]]:
     project = current()
     assert project is not None
     issues, site = await jira_search(jql or project.stories.jql, FIELDS, limit)

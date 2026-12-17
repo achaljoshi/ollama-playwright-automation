@@ -36,6 +36,7 @@ class EnvProfile:
     api_key: str = "api"
     login_paths: tuple[str, ...] = ()
     extra_write_hosts: tuple[str, ...] = ()
+    login_hosts: tuple[str, ...] = ()                          # identity providers outside the environment
     project: str = ""
     login_url: str = ""
     aliases: tuple[tuple[str, str], ...] = ()                 # the project's short names for services
@@ -109,7 +110,8 @@ def _from_project(project: Project, name: str) -> EnvProfile:
         name=env.name, services=dict(env.services), mode=env.mode,
         allow_write_paths=tuple(env.allow_write_paths), web_key=project.web_service,
         api_key=project.api_service, login_paths=tuple(project.login_paths),
-        extra_write_hosts=tuple(project.extra_write_hosts), project=project.slug, login_url=env.login_url,
+        extra_write_hosts=tuple(project.extra_write_hosts), login_hosts=tuple(project.login_hosts),
+        project=project.slug, login_url=env.login_url,
         aliases=tuple((k.lower(), v) for k, v in project.service_aliases.items()),
     )
 

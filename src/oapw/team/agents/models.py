@@ -42,6 +42,72 @@ class EmailCheck(BaseModel):
         return [v] if isinstance(v, str) and v else (v or [])
 
 
+class CaseSource(BaseModel):
+    """Where a case comes from: the story, a Jira ticket, a code file, a wiki page or an approved lesson."""
+    tag: str = ""                           # STORY, JIRA-2, CODE-3, CONF-1, LEARNED-1, DOC-1
+    kind: str = ""                          # story | jira | code | confluence | learned | document
+    title: str = ""
+    url: str = ""
+    ref: str = ""                           # ABC-123, repo/path:L40-75 …
+
+
+class DataNeed(BaseModel):
+    """One piece of test data a case needs.
+
+    ``input``: a value the test types or sends (generated from ``rule``, or written by the designer).
+    ``existing``: a record that must already exist (from the run's setup or the Known test data list).
+    """
+    name: str
+    about: str = ""
+    kind: Literal["input", "existing"] = "input"
+    rule: str = ""                          # for inputs: email, length:51, xss, number:1..10 … (see case_data.RULES)
+    value: str = ""
+    source: str = ""                        # generated | designer | setup | saved | missing
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _kind(cls, v):
+        v = str(v or "input").lower()
+        return "existing" if v in ("existing", "record", "lookup", "pool", "precondition") else "input"
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name(cls, v):
+        import re
+        return re.sub(r"[^a-z0-9]+", "_", str(v or "").strip().lower()).strip("_") or "value"
+
+    @field_validator("value", "rule", "about", mode="before")
+    @classmethod
+    def _text(cls, v):
+        return "" if v is None else str(v)
+
+
+class TestCondition(BaseModel):
+    """A behaviour or rule worth testing, with the sources that state it."""
+    __test__ = False
+    id: str = ""
+    category: str = "happy path"
+    text: str = ""
+    priority: Literal["high", "medium", "low"] = "medium"
+    sources: list[str] = Field(default_factory=list)
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _prio(cls, v):
+        v = str(v or "medium").lower()
+        return v if v in ("high", "medium", "low") else "medium"
+
+    @field_validator("sources", mode="before")
+    @classmethod
+    def _tags(cls, v):
+        return [v] if isinstance(v, str) else [str(x) for x in (v or [])]
+
+
+class ConditionList(BaseModel):
+    conditions: list[TestCondition] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+
+
 class TestCase(BaseModel):
     __test__ = False                        # not a pytest class
     id: str = ""
@@ -55,6 +121,27 @@ class TestCase(BaseModel):
     api: ApiCheck | None = None
     email: EmailCheck | None = None
     kb_refs: list[str] = Field(default_factory=list)
+    conditions: list[str] = Field(default_factory=list)   # ids of the TestConditions it covers
+    sources: list[CaseSource] = Field(default_factory=list)
+    data: list[DataNeed] = Field(default_factory=list)
+
+    @field_validator("conditions", mode="before")
+    @classmethod
+    def _conds(cls, v):
+        return [v] if isinstance(v, str) else [str(x) for x in (v or [])]
+
+    @field_validator("sources", mode="before")
+    @classmethod
+    def _sources(cls, v):
+        items = [v] if isinstance(v, str | dict) else list(v or [])
+        return [{"tag": x} if isinstance(x, str) else x for x in items]
+
+    @field_validator("data", mode="before")
+    @classmethod
+    def _data(cls, v):
+        if isinstance(v, dict):                 # {"project_id": "123"} → [{"name": "project_id", "value": "123"}]
+            v = [{"name": k, "value": "" if isinstance(x, dict | list) else x} for k, x in v.items()]
+        return [{"name": x} if isinstance(x, str) else x for x in (v or [])]
 
     @field_validator("priority", mode="before")
     @classmethod
@@ -74,6 +161,7 @@ class TestDesign(BaseModel):
     summary: str = ""
     cases: list[TestCase] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
+    conditions: list[TestCondition] = Field(default_factory=list)   # filled in by the designer, not the model
 
 
 class Readiness(BaseModel):

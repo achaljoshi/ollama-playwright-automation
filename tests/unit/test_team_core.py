@@ -103,6 +103,37 @@ def test_policy_stg_is_read_mostly_and_rc_uses_allowlist():
     assert not rc.check("POST", "https://app.rc.acme-portal.test/api/workers").allowed
 
 
+def test_policy_allows_sign_in_through_an_identity_provider_only():
+    cognito = "https://cognito-idp.us-west-2.amazonaws.com/"
+    target = lambda op: {"X-Amz-Target": f"AWSCognitoIdentityProviderService.{op}"}  # noqa: E731
+    for env in ("qa", "stg"):                                   # even read-mostly stg, even a non-writer
+        p = Policy(env=load_env(env), agent="sign-in-check", may_write=False)
+        assert p.check("POST", cognito, target("InitiateAuth")).allowed
+        assert p.check("POST", cognito, target("RespondToAuthChallenge")).allowed
+        assert p.check("POST", cognito, {"x-amz-target": "AWSCognitoIdentityProviderService.GetTokensFromRefreshToken"}).allowed
+        for op in ("SignUp", "ChangePassword", "UpdateUserAttributes", "DeleteUser", "ForgotPassword"):
+            assert not p.check("POST", cognito, target(op)).allowed, op
+        assert not p.check("POST", cognito).allowed             # no operation named: blocked
+    writer = Policy(env=_qa(), agent="functional", may_write=True)
+    assert writer.check("POST", "https://acme.us.auth0.com/oauth/token").allowed
+    assert writer.check("POST", "https://login.microsoftonline.com/tenant/oauth2/v2.0/token").allowed
+    assert writer.check("POST", "https://acme.okta.com/api/v1/authn").allowed
+    assert not writer.check("POST", "https://acme.us.auth0.com/dbconnections/signup").allowed
+    assert not writer.check("POST", "https://acme.okta.com/api/v1/users").allowed
+    assert not writer.check("POST", "https://cognito-idp.evil.example.com/").allowed   # look-alike host
+    assert not writer.check("GET", "https://app.acme-portal.com/oauth2/token").allowed  # production still wins
+
+
+def test_policy_project_sign_in_hosts():
+    from dataclasses import replace
+    qa = replace(_qa(), login_hosts=("auth.acme-portal.test",))
+    p = Policy(env=qa, agent="sign-in-check")
+    assert p.check("POST", "https://auth.acme-portal.test/realms/acme/protocol/openid-connect/token").allowed
+    assert not p.check("POST", "https://auth.acme-portal.test/admin/realms/acme/users").allowed
+    assert not Policy(env=_qa(), agent="sign-in-check").check(
+        "POST", "https://auth.acme-portal.test/realms/acme/protocol/openid-connect/token").allowed
+
+
 def test_policy_stop_blocks_every_write_and_ledgers_it():
     stop_file().write_text("test")
     p = Policy(env=_qa(), agent="functional", may_write=True)

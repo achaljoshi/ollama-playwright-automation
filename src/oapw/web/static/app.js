@@ -112,11 +112,15 @@ async function loadState() {
   badge.hidden = !st.open_cards; badge.textContent = st.open_cards || "";
   const o = st.ollama || {};
   const dot = (ok, warn) => h("span", { class: "dot " + (ok ? "ok" : warn ? "warn" : "") });
-  fill($("#health"), 
-    o.up ? h("div", {}, dot(true), "Ollama running") : h("a", { href: "#/system", style: "color:inherit" }, dot(false), "Ollama not running: start it"),
-    o.up ? h("div", {}, dot(o.default_ok), o.default_model) : null,
-    o.up ? h("div", {}, dot(o.judge_ok, true), o.judge_model, o.judge_ok ? "" : " (fallback)") : null,
-    o.up ? h("div", {}, dot(o.embed_ok), o.embed_model) : null,
+  const cloud = o.provider && o.provider !== "ollama";
+  fill($("#health"),
+    cloud ? h("a", { href: "#/system", style: "color:inherit" }, dot(o.provider_ok), o.provider_label, o.provider_ok ? "" : ": set it up") : null,
+    cloud ? h("div", {}, dot(o.provider_ok), o.judge_model) : null,
+    o.needed === false ? h("div", {}, dot(true), "Knowledge search: Voyage AI") : null,
+    o.needed === false ? null : o.up ? h("div", {}, dot(true), "Ollama running") : h("a", { href: "#/system", style: "color:inherit" }, dot(false), "Ollama not running: start it"),
+    o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.default_ok), o.default_model) : null,
+    o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.judge_ok, true), o.judge_model, o.judge_ok ? "" : " (fallback)") : null,
+    o.needed !== false && o.up ? h("div", {}, dot(o.embed_ok), o.embed_model) : null,
     st.jobs.length ? h("div", {}, dot(true, true), `${st.jobs.length} job(s) running`) : null,
   );
   const banner = $("#stop-banner");
@@ -223,7 +227,9 @@ async function home(view) {
     [envsOk, "Add your test environments and their URLs", "#/setup"],
     [project.connectors.length > 0, "Connect your knowledge sources (Jira, Confluence, repos, SharePoint, documents)", "#/connections"],
     [kb.total > 0, "Build the knowledge base: sync your sources", "#/connections"],
-    [o.up && o.default_ok && o.embed_ok, `Start Ollama and download ${o.default_model || "the default model"} and ${o.embed_model || "the embedding model"} (System page)`, "#/system"],
+    o.provider && o.provider !== "ollama"
+      ? [o.provider_ok && (o.needed === false || (o.up && o.embed_ok)), `Set up ${o.provider_label || "the model provider"}${o.needed === false ? "" : " and start Ollama for knowledge search (or rebuild it with Voyage AI)"} (System page)`, "#/system"]
+      : [o.up && o.default_ok && o.embed_ok, `Choose a model provider, or start Ollama and download ${o.default_model || "the default model"} and ${o.embed_model || "the embedding model"} (System page)`, "#/system"],
     [personasOk, "Add your roles and a test user per role (Users & roles), then verify they can sign in", "#/users"],
     [tasks.length > 0, "Run your first test: pick a story on the Stories page, or type one below", "#/stories"],
   ];
@@ -278,11 +284,36 @@ async function runs(view) {
   S.refresh = async () => show(await api("GET", "/api/tasks"));
 }
 
-const LANES = [["Plan", ["orchestrator", "test_designer", "story_reviewer"]], ["Environment gate", ["smoke", "test_data"]],
-  ["Tests", ["functional", "api", "exploratory", "cross_browser", "contract", "email_check", "bug_retester"]],
-  ["Quality", ["accessibility", "performance", "visual", "security", "access", "data_access", "responsive", "localization", "load"]],
-  ["Review", ["reviewer", "server_logs"]],
-  ["Follow-up", ["curator", "bug_reporter", "auditor", "automation", "coverage", "tms_sync"]]];
+const LANES = [["1 · Plan", "read the story, design the test cases", ["orchestrator", "test_designer", "story_reviewer"]],
+  ["2 · Is it up?", "check the environment before testing", ["smoke", "test_data"]],
+  ["3 · Run the tests", "one card per test case", ["functional", "api", "exploratory", "cross_browser", "contract", "email_check", "bug_retester"]],
+  ["4 · Quality checks", "accessibility, speed, security…", ["accessibility", "performance", "visual", "security", "access", "data_access", "responsive", "localization", "load"]],
+  ["5 · Double-check", "a second agent checks each result", ["reviewer", "server_logs"]],
+  ["6 · Follow-up", "bug drafts, learning, automation", ["curator", "bug_reporter", "auditor", "automation", "coverage", "tms_sync"]]];
+
+// What a work item did, in plain words (its id and agent are shown small underneath).
+function plainTitle(i, items) {
+  const target = i.target ? items.find((x) => x.id === i.target) : null;
+  const caseName = (x) => (x && x.case && x.case.id) ? `${x.case.id} ${x.case.title || ""}`.trim() : (x ? x.title : "");
+  const words = {
+    orchestrator: () => "Read the story and planned the run",
+    test_designer: () => "Designed the test cases",
+    story_reviewer: () => "Reviewed the story",
+    smoke: () => "Checked the environment is up",
+    test_data: () => i.spec_phase === "teardown" ? "Removed the test data" : "Created the test data",
+    functional: () => `Ran ${caseName(i)} in the browser`,
+    api: () => `Called the API for ${caseName(i)}`,
+    cross_browser: () => `Ran ${caseName(i)} in Firefox and WebKit`,
+    exploratory: () => "Explored the app looking for problems",
+    reviewer: () => `Double-checked ${target ? caseName(target) || target.id : "a result"}`,
+    server_logs: () => `Read the server logs for ${target ? caseName(target) : "a failure"}`,
+    curator: () => "Looked for things to learn or keep",
+    bug_reporter: () => `Drafted a bug for ${target ? caseName(target) : "a failure"}`,
+    auditor: () => "Audited the verdicts",
+    automation: () => `Wrote an automated test for ${caseName(i)}`,
+  };
+  return (words[i.agent] || (() => i.title))();
+}
 
 async function runDetail(view, id) {
   const s = await api("GET", `/api/tasks/${id}`);
@@ -301,22 +332,24 @@ async function runDetail(view, id) {
       h("div", { class: "row" },
         h("a", { href: `/api/tasks/${t.id}/report.html` }, h("button", { text: "Download report" })),
         h("a", { href: `/api/tasks/${t.id}/junit.xml` }, h("button", { text: "JUnit XML" })),
+        h("a", { href: `/api/tasks/${t.id}/test-record.md` }, h("button", { text: "Test record" })),
         h("button", { text: "Run pending work", onclick: () => act(() => api("POST", "/api/dispatcher/run", { show_browser: S.showBrowser }), "Dispatcher started") }))),
     h("div", { class: "grid g4" },
       panel(h("div", { class: "stat-label", text: "Passed" }), h("div", { class: "stat", style: "color:var(--pass)", text: c.passed })),
       panel(h("div", { class: "stat-label", text: "Failed" }), h("div", { class: "stat", style: "color:var(--fail)", text: c.failed })),
       panel(h("div", { class: "stat-label", text: "Unverified" }), h("div", { class: "stat", style: "color:var(--warn)", text: c.unverified })),
       panel(h("div", { class: "stat-label", text: "In progress / blocked" }), h("div", { class: "stat", text: `${c.open} / ${c.blocked}` }))),
-    openCards.length ? panel(h("h2", { text: "Waiting for your answer" }), ...openCards.map((card) => cardView(card, () => runDetail(view, id)))) : null,
+    openCards.length ? panel(h("h2", { text: "Waiting for your answer" }), ...openCards.map((card) => {
+      const from = items.filter((i) => i.agent === card.agent && i.target === card.item_id);
+      const stale = from.length && from.every((i) => i.outdated);
+      return h("div", {}, stale ? h("p", { class: "warn-note", text: `⚠ Based on an earlier attempt: ${card.item_id} was run again after this was drafted. Probably out of date: reject it unless the latest result below also failed.` }) : null,
+        cardView(card, () => runDetail(view, id)));
+    })) : null,
     t.plan && t.plan.focus ? panel(h("h3", { text: "Plan" }), h("p", { text: t.plan.focus }),
       h("div", { class: "row" }, ...(t.plan.types || []).map((x) => h("span", { class: "chip", text: x })),
         ...(t.plan.kb_sources || []).slice(0, 6).map((x) => h("span", { class: "chip kb", text: "KB: " + x })))) : null,
-    panel(h("h2", { text: "Pipeline" }),
-      h("div", { class: "pipeline" }, ...LANES.map(([label, agents]) => h("div", { class: "stage" }, h("h4", { text: label }),
-        ...items.filter((i) => agents.includes(i.agent)).map((i) => h("div", { class: "item" + (i.id === S.selItem ? " sel" : ""),
-          onclick: () => { S.selItem = i.id; runDetail(view, id); } },
-          h("div", { class: "row spread" }, h("b", { text: i.id }), verdict(i.verdict || i.stage, i.verdict || i.stage)),
-          h("div", { text: i.title }))))))),
+    testCasesPanel(s.record, (itemId) => { S.selItem = itemId; runDetail(view, id); }, () => runDetail(view, id)),
+    pipelinePanel(items, () => runDetail(view, id)),
     itemDetail(items.find((i) => i.id === S.selItem), items),
     panel(h("details", {}, h("summary", { text: `History (${s.events.length} events)` }),
       h("table", {}, ...s.events.map((e) => h("tr", {}, h("td", { class: "mono muted", text: time(e.ts) }), h("td", { class: "mono", text: e.item_id }),
@@ -325,8 +358,146 @@ async function runDetail(view, id) {
   S.refresh = async () => { if (location.hash === `#/runs/${id}` && ["open", "needs_answer"].includes(t.status)) await runDetail(view, id); };
 }
 
+// What the agents did: one card per work item, in the order of the run's stages.
+function pipelinePanel(items, redraw) {
+  const old = items.filter((i) => i.outdated);
+  const shown = S.showOutdated ? items : items.filter((i) => !i.outdated);
+  const card = (i) => h("div", { class: "item" + (i.id === S.selItem ? " sel" : "") + (i.outdated ? " outdated" : ""),
+    title: i.outdated ? `Outdated: ${i.outdated}` : "", onclick: () => { S.selItem = i.id; redraw(); } },
+    h("div", { class: "row spread" }, h("b", { text: plainTitle(i, items) }),
+      i.outdated ? h("span", { class: "chip", text: "outdated" }) : verdict(i.verdict || i.stage, i.verdict || i.stage)),
+    h("div", { class: "muted mono", style: "font-size:11px;margin-top:4px", text: `${i.id} · ${i.agent}` }));
+  return panel(
+    h("div", { class: "row spread" }, h("h2", { text: "What the agents did" }),
+      old.length ? h("button", { class: "small", text: S.showOutdated ? `Hide ${old.length} outdated` : `Show ${old.length} outdated (earlier attempts)`,
+        onclick: () => { S.showOutdated = !S.showOutdated; redraw(); } }) : null),
+    h("p", { class: "muted", style: "margin-top:0", text: "Each card is one job an agent did for this story (W… is the job's number). Click a card for its details and evidence." }),
+    h("div", { class: "pipeline" }, ...LANES.map(([label, hint, agents]) => h("div", { class: "stage" },
+      h("h4", { text: label }), h("div", { class: "muted", style: "font-size:11px;margin:-4px 0 6px", text: hint }),
+      ...shown.filter((i) => agents.includes(i.agent)).map(card)))));
+}
+
+// The story's test record: every designed case, what it checks, where it came from, its test data and results.
+const SRC_LABEL = { story: "Story", jira: "Jira", code: "Code", confluence: "Confluence", learned: "Learned", document: "Document" };
+const DATA_FROM = { generated: "generated", designer: "written by the designer", setup: "created by this run", saved: "known test data", missing: "missing" };
+
+function sourceChip(src) {
+  const kind = src.kind || "document";
+  const short = kind === "code" ? (src.ref || src.title).split("/").pop().replace(/:L\d+-\d+$/, "")
+    : kind === "jira" || kind === "story" ? (src.ref || src.title) : src.title;
+  const text = `${SRC_LABEL[kind] || kind} · ${String(short).slice(0, 40)}`;
+  const tip = `${src.tag ? `[${src.tag}] ` : ""}${src.title}${src.ref && src.ref !== src.title ? `\n${src.ref}` : ""}${src.why ? `\n(${src.why})` : ""}`;
+  return src.url ? h("a", { class: `chip src src-${kind}`, href: src.url, target: "_blank", rel: "noopener", title: tip, text })
+    : h("span", { class: `chip src src-${kind}`, title: tip, text });
+}
+
+function dataLines(data) {
+  return (data || []).map((d) => d.source === "missing"
+    ? h("div", { class: "data-line missing", title: d.about || "" }, `${d.name}: missing`)
+    : h("div", { class: "data-line", title: d.about || "" }, h("span", { class: "mono" }, `${d.name} = ${d.value === "" ? '""' : d.value.length > 60 ? d.value.slice(0, 57) + "…" : d.value}`),
+      " ", h("span", { class: "src-tag", text: DATA_FROM[d.source] || d.source })));
+}
+
+function testDataNeeded(rec, redraw) {
+  if (!rec.missing_data || !rec.missing_data.length) return null;
+  const inputs = {};
+  const rows = rec.missing_data.map((m) => {
+    inputs[m.name] = h("input", { placeholder: `value on ${rec.env}`, "aria-label": `${m.name} on ${rec.env}`, style: "min-width:220px" });
+    return h("div", { class: "row", style: "margin:6px 0" },
+      h("div", { style: "min-width:260px" }, h("b", { class: "mono", text: m.name }),
+        h("div", { class: "muted", style: "font-size:12px", text: `${m.about || "no description"} · needed by ${m.cases.join(", ")}` })),
+      inputs[m.name]);
+  });
+  const save = () => {
+    const values = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value.trim()]).filter(([, v]) => v));
+    if (!Object.keys(values).length) { toast("Type at least one value", true); return; }
+    act(() => api("POST", `/api/tasks/${rec.task}/test-data`, { values })).then((r) => {
+      toast(r.requeued.length ? `Saved for ${r.env}; running ${r.requeued.join(", ")} again` : `Saved for ${r.env}`);
+      redraw();
+    }).catch(() => {});
+  };
+  return h("div", { class: "need-box" },
+    h("b", { text: `Test data needed on ${rec.env}: ${rec.missing_data.length}` }),
+    h("p", { class: "muted", style: "margin:4px 0", text: "These cases need a record that already exists in the environment (the team never guesses ids). Type the value once: it is saved under Known test data for this environment and reused by later runs." }),
+    ...rows,
+    h("button", { class: "primary small", text: "Save and run those cases again", onclick: save }));
+}
+
+function testCasesPanel(rec, select, redraw) {
+  if (!rec) return null;
+  if (!rec.cases.length) {
+    return rec.design_note ? panel(h("h2", { text: "Test cases" }), h("p", { class: "muted", text: rec.design_note })) : null;
+  }
+  const rows = rec.cases.map((c) => {
+    const checks = c.runs.flatMap((r) => r.checks);
+    const files = checks.reduce((n, ch) => n + ch.evidence.length, 0);
+    const srcs = c.sources || [];
+    return h("tr", {},
+      h("td", {}, h("b", { text: c.id }), " ", c.title,
+        h("div", { class: "row", style: "margin-top:4px" }, h("span", { class: "chip", text: c.type }),
+          c.role ? h("span", { class: "chip", text: "as " + c.role }) : null),
+        h("div", { class: "row", style: "margin-top:4px;gap:4px" },
+          ...(srcs.length ? srcs.map(sourceChip) : [h("span", { class: "chip src src-none", text: "no source cited", title: "The designer did not say which source this case is based on: check it before trusting it." })]),
+          (c.conditions || []).length ? h("span", { class: "muted", style: "font-size:11px", text: `covers ${c.conditions.join(", ")}` }) : null)),
+      h("td", {},
+        c.expected.length ? h("ul", { style: "margin:0;padding-left:18px" }, ...c.expected.map((x) => h("li", { text: x }))) : null,
+        c.api ? h("div", { class: "mono muted", text: `${c.api.method} ${c.api.path} → ${(c.api.expected_status || []).join(", ")}` }) : null,
+        c.steps.length ? h("details", {}, h("summary", { class: "muted", text: `${c.steps.length} steps` }),
+          h("ol", { style: "margin:4px 0 0;padding-left:18px" }, ...c.steps.map((x) => h("li", { text: x })))) : null),
+      h("td", { style: "max-width:260px" }, ...(c.data && c.data.length ? dataLines(c.data) : [h("span", { class: "muted", text: "none" })])),
+      h("td", { style: "max-width:300px" }, verdict(c.result === "not run" ? "none" : c.result, c.result),
+        c.why ? h("div", { class: "muted", style: "margin-top:4px;font-size:12px", text: "Why: " + c.why }) : null,
+        ...c.runs.map((r) => h("div", { style: "margin-top:4px;font-size:12px" },
+          h("a", { href: "#", text: `details (${r.item})`, onclick: (e) => { e.preventDefault(); select(r.item); } })))),
+      h("td", { class: "muted", text: checks.length ? `${checks.filter((x) => x.verdict === "passed").length}/${checks.length} checks passed · ${files} evidence file(s)` : "—" }));
+  });
+  const n = (r) => rec.cases.filter((c) => c.result === r).length;
+  const tally = [["passed", n("passed")], ["failed", n("failed")], ["unverified", n("unverified")],
+    ["running", n("running")], ["not run", n("not run")]].filter(([, k]) => k).map(([r, k]) => `${k} ${r}`).join(" · ");
+  const counts = rec.knowledge_counts || {};
+  const kinds = Object.keys(counts).filter((k) => k !== "story");
+  const cost = rec.cost ? h("div", { class: "muted", style: "font-size:12px;margin:4px 0",
+    text: `Model use for this run: ${rec.cost.calls} calls · ${(rec.cost.input + rec.cost.cache_read + rec.cost.cache_write).toLocaleString()} tokens in, ${rec.cost.output.toLocaleString()} out · $${Number(rec.cost.usd).toFixed(2)}` }) : null;
+  const knowledge = (rec.knowledge || []).length ? h("details", { style: "margin:6px 0" },
+    h("summary", {}, h("span", { class: "muted", text: "Knowledge used: " }),
+      h("span", { class: "chip src src-story", text: "Story" }), " ",
+      ...kinds.map((k) => h("span", { class: `chip src src-${k}`, style: "margin-right:4px", text: `${counts[k]} ${SRC_LABEL[k] || k}` })),
+      kinds.length ? null : h("span", { class: "muted", text: " (nothing relevant in the knowledge base)" }),
+      (rec.searches || []).length ? h("span", { class: "muted", text: ` · the designer searched ${rec.searches.length} more time(s)` }) : null),
+    (rec.searches || []).length ? h("div", { class: "muted", style: "font-size:12px;margin:4px 0" },
+      "Designer searches: ", ...rec.searches.map((q, i) => h("span", { class: "mono", text: (i ? " · " : "") +
+        (q.tool === "kb_fetch" ? `read ${q.input.ref}` : `"${q.input.query}"${q.input.source && q.input.source !== "any" ? ` in ${q.input.source}` : ""}${q.input.bugs_only ? " (bugs)" : ""}`) + ` → ${q.found}` }))) : null,
+    h("table", { style: "margin-top:6px" }, ...(rec.knowledge || []).map((k) => h("tr", {},
+      h("td", { class: "mono", text: k.tag }), h("td", {}, sourceChip(k)),
+      h("td", {}, k.url ? h("a", { href: k.url, target: "_blank", rel: "noopener", text: k.title }) : k.title,
+        k.kind === "code" && k.ref ? h("div", { class: "mono muted", text: k.ref }) : null),
+      h("td", { class: "muted", text: k.why || "" }))))) : null;
+  const conds = rec.conditions || [];
+  const conditions = conds.length ? h("details", { style: "margin:6px 0" },
+    h("summary", { class: "muted", text: `${conds.length} test conditions found in the story and the knowledge base · ${conds.length - (rec.uncovered || []).length} covered by a case`
+      + ((rec.uncovered || []).length ? ` · ${(rec.uncovered || []).length} not covered (raise "Test cases per story" on the System page to cover more)` : "") }),
+    h("table", { style: "margin-top:6px" }, ...conds.map((c) => h("tr", {},
+      h("td", { class: "mono", text: c.id }), h("td", {}, h("span", { class: "chip", text: c.category || "—" })),
+      h("td", { text: c.text }),
+      h("td", {}, ...(c.sources || []).map(sourceChip)),
+      h("td", { class: (c.covered_by || []).length ? "muted" : "", style: (c.covered_by || []).length ? "" : "color:var(--warn)",
+        text: (c.covered_by || []).length ? c.covered_by.join(", ") : "not covered" }))))) : null;
+  return panel(
+    h("div", { class: "row spread" }, h("h2", { text: `Test cases generated for this story: ${rec.cases.length}` }),
+      h("span", { class: "muted", text: "Saved with the run's evidence as test-record.md / .json" })),
+    h("p", { class: "muted", style: "margin-top:0", text: `${tally}. Unverified means the team could not prove pass or fail: the reason is under each result.` }),
+    knowledge, cost, conditions, testDataNeeded(rec, redraw),
+    h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Case (and where it came from)" }), h("th", { text: "What it checks" }),
+      h("th", { text: "Test data" }), h("th", { text: "Result" }), h("th", { text: "Evidence" }))), h("tbody", {}, ...rows)),
+    rec.other_checks.length ? h("p", { class: "muted", style: "margin-top:8px" },
+      "Other checks: ", ...rec.other_checks.map((o, n) => h("span", {}, n ? ", " : "",
+        h("a", { href: "#", text: `${o.item} ${o.agent}`, onclick: (e) => { e.preventDefault(); select(o.item); } }),
+        ` (${o.verdict || o.stage})`))) : null);
+}
+
 function itemDetail(it, items) {
   if (!it) return null;
+  const staleNote = it.outdated ? h("p", { class: "warn-note", text: `Outdated: ${it.outdated}. This describes an earlier attempt; the newer result is what counts.` }) : null;
   const review = it.review ? items.find((x) => x.id === it.review) : null;
   const caseInfo = it.case ? h("div", {},
     it.case.preconditions ? h("p", {}, h("b", { text: "Preconditions: " }), it.case.preconditions) : null,
@@ -352,8 +523,10 @@ function itemDetail(it, items) {
     it.verdict === "failed" && TESTING.includes(it.agent) ? h("button", { class: "small", text: "Likely cause", onclick: () => showCauses(it.id, causeBox) }) : null,
     it.heal_card ? h("a", { href: "#/approvals", class: "chip", text: `self-healing proposal ${it.heal_card}` }) : null);
   return panel(
-    h("div", { class: "row spread" }, h("h2", { text: `${it.id} · ${it.agent} · ${it.title}` }),
+    h("div", { class: "row spread" }, h("div", {}, h("h2", { text: plainTitle(it, items) }),
+        h("div", { class: "muted mono", style: "font-size:12px", text: `${it.id} · ${it.agent} · ${it.title}` })),
       h("div", { class: "row" }, actions, verdict(it.verdict || it.stage, it.verdict || it.stage), it.attempts > 1 ? h("span", { class: "muted", text: `attempt ${it.attempts}` }) : null)),
+    staleNote,
     h("p", { class: "muted", text: it.summary || it.reason }),
     review ? h("p", { class: "muted" }, "Reviewed by ", h("b", { text: review.id }), ": ", review.summary || review.stage) : null,
     extras, media, causeBox,
@@ -521,7 +694,8 @@ async function setup(view) {
   const inp = (v, ph) => h("input", { value: v || "", placeholder: ph || "" });
   const gen = { name: inp(p.name), description: inp(p.description, "What this application does"), web_service: inp(p.web_service, "web"),
     api_service: inp(p.api_service, "api"), production_hosts: inp((p.production_hosts || []).join(", "), "example.com, live.example.net"),
-    login_paths: inp((p.login_paths || []).join(", "), "^/sso/callback"), extra_write_hosts: inp((p.extra_write_hosts || []).join(", ")) };
+    login_paths: inp((p.login_paths || []).join(", "), "^/sso/callback"), extra_write_hosts: inp((p.extra_write_hosts || []).join(", ")),
+    login_hosts: inp((p.login_hosts || []).join(", "), "auth.example.com") };
   const envBox = h("div", {}, ...Object.entries(p.environments).map(([n, e]) => envEditor(n, e)));
   const lg = p.login || {};
   const login = { login_path: inp(lg.login_path, "/login  (empty: the app redirects to its sign-in page)"),
@@ -539,7 +713,7 @@ async function setup(view) {
     for (const box of envBox.children) { const { name, env } = box.read(); if (name) environments[name] = env; }
     const body = { name: gen.name.value, description: gen.description.value, web_service: gen.web_service.value || "web",
       api_service: gen.api_service.value || "api", production_hosts: csv(gen.production_hosts.value), login_paths: csv(gen.login_paths.value),
-      extra_write_hosts: csv(gen.extra_write_hosts.value), environments, key_pages: pages.read(),
+      extra_write_hosts: csv(gen.extra_write_hosts.value), login_hosts: csv(gen.login_hosts.value), environments, key_pages: pages.read(),
       login: { login_path: login.login_path.value.trim(), success_text: login.success_text.value.trim(),
         success_url_contains: login.success_url_contains.value.trim(), username_selector: login.username_selector.value.trim(),
         password_selector: login.password_selector.value.trim(), submit_selector: login.submit_selector.value.trim(),
@@ -565,6 +739,7 @@ async function setup(view) {
       h("p", { class: "muted", text: "Common login forms (including email-then-password) work without any of this. Fill it in when sign-in needs help, then use Verify sign-in on the Users & roles page." }),
       h("div", { class: "row" }, field("Sign-in path on the web app", login.login_path), field("Visible once signed in (text)", login.success_text),
         field("URL once signed in contains", login.success_url_contains)),
+      h("div", { class: "row", style: "margin-top:8px" }, field("Sign-in hosts outside the environment (your own identity server; Cognito, Auth0, Microsoft, Okta are known)", gen.login_hosts)),
       h("details", { style: "margin-top:8px" }, h("summary", { text: "Unusual form: CSS selectors" }),
         h("div", { class: "row" }, field("Username field", login.username_selector), field("Password field", login.password_selector), field("Sign-in button", login.submit_selector))),
       h("div", { class: "row", style: "margin-top:8px" }, field("Texts that mean 'access denied' (for role checks)", login.denied_texts))),

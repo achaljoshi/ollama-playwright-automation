@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "qa-team": {
+      "command": "poetry",
+      "args": ["run", "qa-team", "mcp"],
+      "env": {"ANONYMIZED_TELEMETRY": "False"}
+    }
+  }
+}

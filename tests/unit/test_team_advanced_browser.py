@@ -94,7 +94,7 @@ def acme(tmp_path, monkeypatch, app_url):
     monkeypatch.setattr(common, "persona_secret", lambda slug, persona: "pw")
     monkeypatch.setattr(dispatcher, "_rag", lambda: None)
 
-    async def structured(self, prompt, schema, temperature=0.0):
+    async def structured(self, prompt, schema, temperature=0.0, intent=""):
         if schema is ReviewJudgment:
             return ReviewJudgment(verdict="failed", confidence=0.9, classification="real_bug", explanation="as recorded")
         if schema is CriterionJudgment:

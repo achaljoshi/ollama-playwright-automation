@@ -23,8 +23,17 @@ class CrossBrowser(QaAgent):
     description = "Re-runs functional cases on Firefox and WebKit"
 
     async def run(self, ctx: AgentContext) -> AgentResult:
-        case = TestCase.model_validate(ctx.item.spec["case"])
+        from oapw.team import case_data
+        case, need = case_data.prepare(ctx, TestCase.model_validate(ctx.item.spec["case"]))
         criteria = case.criteria or [f"{case.title} can be completed"]
+        if need:
+            why = case_data.needs_note(need, ctx.env.name)
+            for c in criteria:
+                ctx.evidence.record(c, "unverified", explanation=why, method="deterministic")
+            return AgentResult(verdict="unverified", summary=f"{case.id}: {why}")
+        note = case_data.describe(case)
+        if note:
+            case.preconditions = (case.preconditions + "\n" if case.preconditions else "") + note
         engines = ctx.item.spec.get("engines") or list(ENGINES)
         from oapw.agents.runner import AgentRunner
         from oapw.core.config import get_config

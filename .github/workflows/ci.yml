@@ -37,7 +37,7 @@ jobs:
             venv-${{ runner.os }}-${{ matrix.python-version }}-
 
       - name: Install dependencies
-        run: poetry install --no-interaction
+        run: poetry install --no-interaction --extras cloud
 
       - name: Install Playwright browsers
         run: poetry run playwright install chromium --with-deps
@@ -47,6 +47,9 @@ jobs:
 
       - name: Type check (mypy)
         run: poetry run mypy src/oapw --ignore-missing-imports
+
+      - name: RAG quality gate (retrieval metrics on a fixed corpus; fails below the minimums)
+        run: poetry run pytest tests/unit/test_rag_quality_gate.py -v --tb=short
 
       - name: Run unit tests
         run: poetry run pytest tests/unit/ -v --tb=short --cov=src/oapw --cov-report=term-missing

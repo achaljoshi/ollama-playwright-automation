@@ -126,6 +126,39 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         except Exception as exc:
             return {"ok": False, "message": connectors.redact(str(exc))[:400]}
 
+    @app.get("/api/kb/rebuild")
+    async def kb_rebuild_state() -> dict:
+        from oapw.knowledge import rebuild
+        return rebuild.status()
+
+    @app.post("/api/kb/rebuild")
+    async def kb_rebuild() -> dict:
+        """Re-embed the knowledge base with Voyage AI and index the code again (a job with progress)."""
+        p = h.need_project()
+        h.no_jobs("kb-sync")
+        from oapw.knowledge import connectors, rebuild
+        from oapw.knowledge import service as kb
+        from oapw.knowledge.embeddings import voyage_key
+        if not voyage_key():
+            raise HTTPException(400, "Save the Voyage AI key on the System page first.")
+        code_ids = [c.id for c in p.connectors_of(enabled_only=True)
+                    if connectors.TYPES.get(c.type) is not None and connectors.TYPES[c.type].source == "code"]
+
+        async def work(log, cancel):
+            return await rebuild.rebuild(log, cancel.is_set, code_ids,
+                                         lambda ids, lg: kb.sync_connectors(ids, lg))
+
+        return h.jobs.start("kb-sync", "Rebuild the knowledge base with Voyage AI", work).view()
+
+    @app.post("/api/kb/legacy/delete")
+    async def kb_legacy_delete() -> dict:
+        from oapw.knowledge import rebuild
+        try:
+            gone = await asyncio.to_thread(rebuild.drop_legacy)
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"ok": gone, "message": "The old knowledge base was deleted." if gone else "Nothing to delete."}
+
     @app.post("/api/kb/sync")
     async def kb_sync(body: dict = Body(...)) -> dict:
         p = h.need_project()
@@ -351,13 +384,24 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
 
     @app.get("/api/system")
     async def system_state() -> dict:
-        up = await asyncio.to_thread(system.OLLAMA.is_up)
+        from oapw.core import model_router
+        from oapw.core.ollama_client import get_ollama_client
+        from oapw.knowledge import rebuild
+        from oapw.llm import registry, usage
+        needed = system.ollama_needed()
+        up = await asyncio.to_thread(system.OLLAMA.is_up) if needed else False
         return {
             "ollama": {"up": up, "installed": bool(system.OLLAMA.binary()), "started_here": system.OLLAMA.started_here,
-                       "url": system.OLLAMA.url()},
+                       "url": system.OLLAMA.url(), "needed": needed},
+            "providers": registry.overview(),
+            "usage": {"month": usage.totals(), "budgets": usage.budgets()},
+            "knowledge": rebuild.status(),
+            "max_cases": system.max_cases(),
             "models": await asyncio.to_thread(system.models_state) if up else
                       [{**m, "installed": False, "size_gb": 0} for m in system.required_models()],
             "settings": system.settings(),
+            "router": model_router.overview(),
+            "loaded": await get_ollama_client().loaded_models() if up else [],
             "macos": system.is_macos(),
             "login_item": system.login_item_enabled(),
             "app_bundle": str(system.app_bundle_path()) if system.app_bundle_path().exists() else "",
@@ -381,9 +425,100 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
     @app.post("/api/system/settings")
     async def system_settings(body: dict = Body(...)) -> dict:
         try:
-            return system.save_settings(**body)
+            saved = system.save_settings(**body)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        if {"models", "intent_tiers"} & set(body):
+            from oapw.team import llm as team_llm
+            team_llm.forget_models()          # pick up the new models on the next call
+            _refresh_health()
+        return saved
+
+    # ── Model provider, keys, budgets ─────────────────────────────────────────
+
+    def _provider_changed() -> None:
+        from oapw.llm import registry
+        from oapw.team import llm as team_llm
+        registry.reset()
+        team_llm.forget_models()
+        _refresh_health()
+
+    @app.post("/api/system/provider")
+    async def system_provider(body: dict = Body(...)) -> dict:
+        """Choose the provider every agent uses, and/or save a provider's settings (never its secret)."""
+        changes: dict = {}
+        if body.get("provider"):
+            changes["provider"] = body["provider"]
+        if isinstance(body.get("settings"), dict) and body.get("name"):
+            changes["providers"] = {body["name"]: body["settings"]}
+        try:
+            system.save_settings(**changes)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        _provider_changed()
+        from oapw.llm import registry
+        return registry.overview()
+
+    @app.post("/api/system/secret")
+    async def system_secret(body: dict = Body(...)) -> dict:
+        """Store a provider key or token (or the Voyage AI key) in the OS keyring. Never echoed back."""
+        from oapw.knowledge import embeddings
+        from oapw.llm import registry
+        name, value = str(body.get("name") or ""), str(body.get("value") or "")
+        if len(value) > 4000 or any(c in value for c in "\r\n"):
+            raise HTTPException(400, "paste the key on one line")
+        try:
+            if name == "voyage":
+                await asyncio.to_thread(embeddings.set_voyage_key, value)
+                embeddings.reset_embedding_service()
+            else:
+                await asyncio.to_thread(registry.set_secret, name, value)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        _provider_changed()
+        return {"ok": True, "saved": bool(value.strip()), "message": "Saved in the keyring" if value.strip()
+                else "Removed from the keyring"}
+
+    @app.post("/api/system/provider/test")
+    async def system_provider_test(body: dict = Body(...)) -> dict:
+        """One tiny request to the provider's strong model (costs a fraction of a cent on cloud providers)."""
+        from oapw.core import model_router
+        from oapw.llm import registry
+        name = body.get("name") or registry.current()
+        if name not in registry.PROVIDERS:
+            raise HTTPException(400, "unknown provider")
+        registry.reset()
+        model = registry.tier_models_for(name).get("strong", "") if name != "ollama" else \
+            model_router.tier_models()["strong"]
+        try:
+            message = await registry.get(name).check(model)
+            return {"ok": True, "message": message}
+        except Exception as exc:
+            return {"ok": False, "message": f"{type(exc).__name__}: {exc}"[:400]}
+
+    @app.post("/api/system/voyage/test")
+    async def system_voyage_test() -> dict:
+        from oapw.knowledge import embeddings
+        embeddings.reset_embedding_service()
+        try:
+            vector = await embeddings.get_voyage().embed_query("connection test", "text")
+            return {"ok": True, "message": f"Voyage AI answered ({len(vector)} dimensions)"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)[:300]}
+
+    @app.get("/api/usage")
+    async def usage_totals(task: str = "") -> dict:
+        from oapw.llm import usage
+        return {"month": usage.totals(), "task": usage.totals(task=task) if task else None,
+                "budgets": usage.budgets()}
+
+    @app.post("/api/system/models/unload")
+    async def system_unload() -> dict:
+        """Free the memory now: unload every chat model (the next call loads what it needs)."""
+        from oapw.core import ollama_client
+        gone = await ollama_client.get_ollama_client().unload_chat_models()
+        ollama_client._LAST_MODEL = None
+        return {"unloaded": gone}
 
     @app.post("/api/system/models/pull")
     async def system_pull(body: dict = Body(...)) -> dict:
@@ -397,6 +532,8 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
 
         async def work(log, cancel):
             result = await system.pull_model(name, log, cancel.is_set)
+            from oapw.team import llm as team_llm
+            team_llm.forget_models()          # the router may now use the new model
             _refresh_health()
             return result
 

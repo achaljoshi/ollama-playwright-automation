@@ -168,6 +168,18 @@ class DataRecipe:
 
 
 @dataclass
+class KnownValue:
+    """A record that already exists in the test environments, e.g. a project id the tests may use.
+
+    Kept per environment because ids differ between qa, rc and stg. Not for secrets: passwords and
+    tokens belong to test users (OS keyring).
+    """
+    name: str                              # snake_case, as cases refer to it: {{project_id}}
+    description: str = ""                  # what it must be: "a customer with one open order"
+    values: dict[str, str] = field(default_factory=dict)   # environment -> value
+
+
+@dataclass
 class AutomationRepo:
     """Where the Automation Engineer commits Playwright TypeScript tests. The token is kept in the OS keyring."""
     provider: str = "github"               # github | gitlab | bitbucket | azure | git (push only, no pull request)
@@ -226,6 +238,7 @@ class Project:
     production_hosts: list[str] = field(default_factory=list)   # host suffixes that are production
     login_paths: list[str] = field(default_factory=list)        # extra regexes for login endpoints
     extra_write_hosts: list[str] = field(default_factory=list)
+    login_hosts: list[str] = field(default_factory=list)       # sign-in hosts outside the environments (e.g. Keycloak)
     key_pages: list[str] = field(default_factory=list)        # paths the page-level agents visit
     service_aliases: dict[str, str] = field(default_factory=dict)   # short name -> service key ("admin": "admin_web")
     # How much the agents trust each knowledge source when ranking and when sources disagree.
@@ -238,6 +251,7 @@ class Project:
     stories: StoriesConfig = field(default_factory=StoriesConfig)
     bugs: BugConfig = field(default_factory=BugConfig)
     test_data: list[DataRecipe] = field(default_factory=list)
+    known_data: list[KnownValue] = field(default_factory=list)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
     automation: AutomationRepo = field(default_factory=AutomationRepo)
     mailbox: Mailbox = field(default_factory=Mailbox)
@@ -298,7 +312,7 @@ class Project:
             connectors=[ConnectorConfig(**c) for c in k.get("connectors", [])],
         )
         nested = ("environments", "personas", "knowledge", "stories", "bugs", "roles", "login", "test_data", "notify",
-                  "automation", "mailbox", "test_management")
+                  "automation", "mailbox", "test_management", "known_data")
         simple = {key: val for key, val in d.items() if key not in nested}
         login = LoginConfig(**{k: v for k, v in (d.get("login") or {}).items() if k in LoginConfig.__dataclass_fields__})
         return cls(slug=slug, environments=envs, knowledge=knowledge,
@@ -311,6 +325,7 @@ class Project:
                    automation=_sub(AutomationRepo, d.get("automation")), mailbox=_sub(Mailbox, d.get("mailbox")),
                    test_management=_sub(TestManagement, d.get("test_management")),
                    test_data=[_recipe(r) for r in d.get("test_data", [])],
+                   known_data=[known_value(v) for v in d.get("known_data", [])],
                    notify=NotifyConfig(**{k: v for k, v in (d.get("notify") or {}).items()
                                           if k in NotifyConfig.__dataclass_fields__}),
                    **simple)
@@ -320,6 +335,24 @@ class Project:
 
     def recipes_for(self, env: str) -> list[DataRecipe]:
         return [r for r in self.test_data if not r.envs or env in r.envs]
+
+    def known(self, name: str) -> KnownValue | None:
+        name = _value_name(name)
+        return next((k for k in self.known_data if k.name == name), None)
+
+    def known_for(self, env: str) -> dict[str, tuple[str, str]]:
+        """name -> (value, description) of the known test data that has a value in ``env``."""
+        return {k.name: (k.values[env], k.description) for k in self.known_data if k.values.get(env, "").strip()}
+
+    def remember(self, env: str, name: str, value: str, description: str = "") -> None:
+        """Save one known value for an environment (adds the entry if new)."""
+        entry = self.known(name)
+        if entry is None:
+            entry = KnownValue(name=_value_name(name), description=description)
+            self.known_data.append(entry)
+        elif description and not entry.description:
+            entry.description = description
+        entry.values[env] = value
 
     def connectors_of(self, type_: str | None = None, enabled_only: bool = False) -> list[ConnectorConfig]:
         """The project's connectors; legacy Jira/Confluence/repo fields appear as connectors."""
@@ -363,6 +396,9 @@ class Project:
         names = [r.name.strip() for r in self.test_data]
         if any(not n for n in names) or len(names) != len(set(names)):
             raise ProjectError("Every test-data recipe needs a unique name.")
+        known = [k.name for k in self.known_data]
+        if any(not n for n in known) or len(known) != len(set(known)):
+            raise ProjectError("Every known test-data value needs a unique name.")
         for r in self.test_data:
             for req in (*r.setup, *r.teardown):
                 if req.method.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
@@ -389,6 +425,17 @@ class Project:
 def _sub(cls: Any, d: dict[str, Any] | None) -> Any:
     """A nested settings object from its dict, ignoring keys this version does not know."""
     return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+
+
+def _value_name(name: str) -> str:
+    """Known test data names as cases use them: snake_case ("Project ID" -> project_id)."""
+    return re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
+
+
+def known_value(d: dict[str, Any]) -> KnownValue:
+    name = _value_name(d.get("name", ""))
+    return KnownValue(name=name, description=str(d.get("description", "")),
+                      values={str(k): str(v) for k, v in (d.get("values") or {}).items() if str(v).strip()})
 
 
 def _recipe(d: dict[str, Any]) -> DataRecipe:

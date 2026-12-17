@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from oapw.core.ollama_client import get_ollama_client
-from oapw.team.llm import DATA_RULE, as_data
+from oapw.team.llm import as_data
 
 _PROMPT = """Answer the question using ONLY the numbered sources. Cite sources like [1] or [2][3] after each claim.
 If the sources do not answer it, say so and say what is missing. Be concise; use bullet points for lists.
@@ -21,16 +20,61 @@ Sources:
 """
 
 
+_STRICT = """Answer the question using ONLY the numbered sources below.
+- After every sentence, cite the sources it rests on, like [1] or [2][3].
+- Do not add anything the sources do not say. If they disagree, say so and cite both.
+- If the sources do not answer the question, reply exactly: "I don't know based on the available documents."
+  Then, on a new line, say what is missing.
+Be concise; use bullet points for lists.
+
+Question: {question}
+
+Sources:
+{sources}
+"""
+
+NO_ANSWER = "I don't know based on the available documents."
+
+
 async def ask(question: str, source: str | None = None, top_k: int = 6) -> dict[str, Any]:
-    from oapw.knowledge.rag import get_rag_retriever
-    snippets = await get_rag_retriever().retrieve(question, source=source or None, top_k=top_k, min_score=0.2)
+    from oapw.knowledge import rag_config
+    from oapw.knowledge.rag import get_rag_retriever, order_edges
+    cfg = rag_config.get()
+    snippets = await get_rag_retriever().retrieve(question, source=source or None, top_k=top_k, answer=True)
     if not snippets:
-        return {"answer": "Nothing in the knowledge base matches this question.", "sources": []}
+        answer = NO_ANSWER if cfg.strict_grounding else "Nothing in the knowledge base matches this question."
+        _log(cfg, question, source, [], answer)
+        return {"answer": answer, "sources": []}
+    if cfg.edge_order:
+        snippets = order_edges(snippets)
     blocks = "\n\n".join(f"[{i}] {s.title} ({s.source})\n{s.text[:1200]}" for i, s in enumerate(snippets, 1))
-    answer = await get_ollama_client().generate(
-        prompt=_PROMPT.format(question=question, sources=as_data("knowledge-base", blocks, 9000)),
-        system=DATA_RULE, temperature=0.1, num_ctx=8192)
-    return {"answer": answer.strip(),
+    from oapw.team.llm import TeamLLM
+    prompt = (_STRICT if cfg.strict_grounding else _PROMPT).format(
+        question=question, sources=as_data("knowledge-base", blocks, 9000))
+    answer = (await TeamLLM("ask").text(prompt, intent="answer", temperature=cfg.answer_temperature)).strip()
+    _log(cfg, question, source, snippets, answer)
+    return {"answer": answer,
             "sources": [{"n": i, "title": s.title, "source": s.source, "url": s.url, "score": round(s.score, 3),
                          "file": s.metadata.get("file_path", ""), "text": s.text[:600]}
                         for i, s in enumerate(snippets, 1)]}
+
+
+def _log(cfg: Any, question: str, source: str | None, snippets: list[Any], answer: str) -> None:
+    """One line a question (``rag.log_queries``): what was asked, found and answered, for debugging."""
+    if not cfg.log_queries:
+        return
+    try:
+        import datetime as dt
+        import json
+        from pathlib import Path
+
+        from oapw.core.config import get_config
+        path = Path(get_config().data_dir) / "logs" / "ask_kb.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(json.dumps({"when": dt.datetime.now().isoformat(timespec="seconds"), "question": question,
+                                "source": source or "", "retrieved": [{"id": s.id, "score": round(s.score, 4)}
+                                                                      for s in snippets],
+                                "answer": answer}) + "\n")
+    except Exception:
+        pass

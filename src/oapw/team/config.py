@@ -1,8 +1,8 @@
-"""Per-agent settings: model, budget, attempts, write capability.
+"""Per-agent settings: budget, attempts, write capability, and an optional fixed model.
 
-Defaults are tuned for an 8 GB Apple M1 (owner's machine, 15 Dec 2026): the judge model
-(qwen2.5:7b) serves the Reviewer, Test Designer and Curator; everything else uses the default model
-(qwen2.5:3b). Only one model is loaded at a time.
+Models are chosen per call by the model router (oapw.core.model_router) from the call's intent:
+the strong model plans, designs and judges, the fast one acts and drafts, the code model writes code.
+``model`` here pins one agent to one model and is meant for experiments only.
 
 Override any value in ``.oapw/team/agents.toml``::
 
@@ -40,7 +40,7 @@ class AgentConfig:
 
 _DEFAULTS: dict[str, AgentConfig] = {
     "orchestrator":  AgentConfig(budget_s=600),
-    "test_designer": AgentConfig(model=JUDGE, budget_s=900, kb_top_k=6),
+    "test_designer": AgentConfig(budget_s=1800, kb_top_k=6),   # two model calls (conditions, cases)
     "smoke":         AgentConfig(budget_s=300, max_attempts=2),
     "functional":    AgentConfig(writes=True, budget_s=900),
     "api":           AgentConfig(writes=True, budget_s=900),
@@ -56,12 +56,12 @@ _DEFAULTS: dict[str, AgentConfig] = {
     "data_access":   AgentConfig(budget_s=1500),
     "contract":      AgentConfig(budget_s=900),
     "responsive":    AgentConfig(budget_s=900),
-    "reviewer":      AgentConfig(model=JUDGE, budget_s=600, max_attempts=1),
+    "reviewer":      AgentConfig(budget_s=600, max_attempts=1),
     "bug_reporter":  AgentConfig(budget_s=300),
     "curator":       AgentConfig(budget_s=600),
-    "auditor":       AgentConfig(model=JUDGE, budget_s=600, max_attempts=1),
-    "automation":    AgentConfig(model=CODER, budget_s=1800, max_attempts=1),
-    "story_reviewer": AgentConfig(model=JUDGE, budget_s=600, max_attempts=1),
+    "auditor":       AgentConfig(budget_s=600, max_attempts=1),
+    "automation":    AgentConfig(budget_s=1800, max_attempts=1),
+    "story_reviewer": AgentConfig(budget_s=600, max_attempts=1),
     "bug_retester":  AgentConfig(budget_s=600),
     "server_logs":   AgentConfig(budget_s=180),
     "coverage":      AgentConfig(budget_s=900, max_attempts=1),
@@ -104,10 +104,21 @@ def agent_config(name: str) -> AgentConfig:
 
 
 def resolve_model(model: str) -> str:
+    from oapw.core import model_router
+    tiers = model_router.tier_models()
     if model == JUDGE:
-        return team_config().judge_model
+        return tiers["strong"]
     if model == CODER:
-        return team_config().coder_model
+        return tiers["code"]
     if model == DEFAULT:
-        return get_config().ollama_default_model
+        return tiers["fast"]
     return model
+
+
+def agent_model(name: str) -> str:
+    """The model an agent's own calls use: its pinned model, else the router's choice for its intent."""
+    from oapw.core import model_router
+    pinned = agent_config(name).model
+    if pinned and pinned != DEFAULT:
+        return resolve_model(pinned)
+    return model_router.route(model_router.intent_for_agent(name)).model

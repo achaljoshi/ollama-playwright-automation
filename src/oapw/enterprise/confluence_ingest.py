@@ -58,8 +58,8 @@ class ConfluenceIngestor:
         """Fetch and ingest a single Confluence page. Returns True if successful."""
         try:
             page = await self._client.get_confluence_page(page_id)
-            doc = self._page_to_doc(page)
-            await self._store.add(doc["id"], doc["text"], doc["metadata"])
+            from oapw.knowledge import tickets
+            await tickets.index(self._store, [tickets.confluence_record(page)])
             logger.info("Ingested Confluence page %s (%s)", page_id, page.title)
             return True
         except Exception as exc:
@@ -78,16 +78,18 @@ class ConfluenceIngestor:
             pages = await self._client.search_confluence(cql, max_results=max_results)
             result.total = len(pages)
             weighted = weight_pages(pages, component=component)
-            docs = [self._page_to_doc(w.page, weight=w.score) for w in weighted]
-            if docs:
+            from oapw.knowledge import tickets
+            records = [tickets.confluence_record(w.page, weight=w.score) for w in weighted]
+            for start in range(0, len(records), 100):
+                part = records[start:start + 100]
                 try:
-                    await self._store.add_batch(docs)
-                    result.added = len(docs)
+                    await tickets.index(self._store, part)
+                    result.added += len(part)
                 except Exception as batch_exc:
                     logger.warning("Batch ingest failed, falling back: %s", batch_exc)
-                    for doc in docs:
+                    for record in part:
                         try:
-                            await self._store.add(doc["id"], doc["text"], doc["metadata"])
+                            await tickets.index(self._store, [record])
                             result.added += 1
                         except Exception:
                             result.errors += 1

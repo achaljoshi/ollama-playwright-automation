@@ -241,7 +241,8 @@ class Security(QaAgent):
         # Endpoints that tests needed a role for must refuse anonymous callers.
         from oapw.team import board
         paths = sorted({i.spec["case"]["api"]["path"] for i in board.list_items() if i.agent_type == "api"
-                        and (i.spec.get("case") or {}).get("role") and (i.spec["case"].get("api") or {}).get("method", "GET") == "GET"})[:8]
+                        and (i.spec.get("case") or {}).get("role") and (i.spec["case"].get("api") or {}).get("method", "GET") == "GET"
+                        and not re.search(r"\{|/:|<\w", i.spec["case"]["api"]["path"])})[:8]   # only concrete paths
         if paths and ctx.env.api_url:
             import httpx
             async with httpx.AsyncClient(timeout=15) as anon:

@@ -94,10 +94,7 @@ async def sign_in(page, env, persona: Persona, password: str, login_cfg=None) ->
             continue
         raise LoginError(f"no login form found on {page.url}")
 
-    try:
-        await page.locator(pw_sel).first.wait_for(state="detached", timeout=15000)
-    except Exception as exc:
-        raise LoginError(f"'{persona.name}' stayed on the login form: wrong username/password, or an extra step (MFA)") from exc
+    await _wait_until_signed_in(page, pw_sel, persona.name)
     await _settle(page)
     if cfg and cfg.success_url_contains and cfg.success_url_contains not in page.url:
         raise LoginError(f"signed in, but the URL {page.url} does not contain '{cfg.success_url_contains}'")
@@ -107,6 +104,35 @@ async def sign_in(page, env, persona: Persona, password: str, login_cfg=None) ->
         except Exception as exc:
             raise LoginError(f"signed in, but '{cfg.success_text}' is not visible") from exc
     return page.url
+
+
+SIGN_IN_WAIT_S = 45    # sign-in through an identity provider, then the app loading, on a busy machine
+_SIGN_IN_ERROR = re.compile(
+    r"incorrect|invalid (user|email|password|credentials)|wrong password|not authori[sz]ed|account (is )?locked"
+    r"|user does not exist|password attempts exceeded|verification code|one-time (pass)?code|authenticator", re.I)
+
+
+async def _wait_until_signed_in(page, pw_sel: str, who: str) -> None:
+    """Wait for the login form to go; fail at once if the page says why sign-in failed.
+
+    Apps that sign in through Cognito, Auth0 or similar make several calls and then load, which on a
+    machine also running the model can take far longer than a plain form post.
+    """
+    import asyncio
+    for _ in range(SIGN_IN_WAIT_S * 2):
+        if not await page.locator(pw_sel).count():
+            return
+        try:
+            alerts = " ".join(await page.locator("[role=alert]:visible, .error:visible, .alert:visible").all_inner_texts())
+        except Exception:
+            alerts = ""
+        said = _SIGN_IN_ERROR.search(alerts)
+        if said:
+            extra = " (an extra verification step)" if re.search(r"code|authenticator", said.group(0), re.I) else ""
+            raise LoginError(f"'{who}' could not sign in{extra}: the page says \"{alerts.strip()[:160]}\"")
+        await asyncio.sleep(0.5)
+    raise LoginError(f"'{who}' stayed on the login form for {SIGN_IN_WAIT_S} s: wrong username/password, "
+                     "or an extra step (MFA)")
 
 
 async def _click_submit(page, selector: str = "") -> None:
@@ -241,7 +267,7 @@ async def judge(ctx: AgentContext, criterion: str, observed: str, kb: str = "",
         lessons=as_data("owner-decisions", examples, 1500) if examples else "",
     )
     try:
-        result = await ctx.llm.structured(prompt, CriterionJudgment)
+        result = await ctx.llm.structured(prompt, CriterionJudgment, intent="evaluate")
     except Exception as exc:
         return CriterionJudgment(verdict="unverified", explanation=f"model could not judge: {exc}")
     if result.verdict != "unverified" and result.confidence < CONFIDENCE_FLOOR:

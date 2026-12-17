@@ -8,6 +8,7 @@ client does not pass through browser routing, so every call is checked against t
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -15,6 +16,32 @@ from oapw.team.agents import register
 from oapw.team.agents.base import AgentContext, AgentResult, QaAgent
 from oapw.team.agents.common import LoginError, capture_auth, choose_persona, judge, login
 from oapw.team.agents.models import ApiCheck, TestCase
+
+PLACEHOLDER = re.compile(r"/:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\}|<([A-Za-z_]\w*)>")
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def fill_placeholders(path: str, values: dict[str, str]) -> tuple[str, list[str]]:
+    """Route templates the model copied from code (``/:projectId``, ``{id}``, ``<id>``) filled from test data.
+
+    Returns the path and the placeholder names nothing could fill: such a path must not be sent, because
+    the answer (usually 404) would say nothing about the application.
+    """
+    known = {_norm(k): str(v) for k, v in values.items() if k != "run"}
+    missing: list[str] = []
+
+    def sub(m: re.Match[str]) -> str:
+        name = m.group(1) or m.group(2) or m.group(3)
+        value = known.get(_norm(name))
+        if value is None:
+            missing.append(name)
+            return m.group(0)
+        return ("/" if m.group(1) else "") + value
+
+    return PLACEHOLDER.sub(sub, path), missing
 
 
 def _has_path(data: Any, dotted: str) -> bool:
@@ -46,14 +73,31 @@ class ApiTester(QaAgent):
         return resp.status, await resp.text(), (time.monotonic() - start) * 1000
 
     async def run(self, ctx: AgentContext) -> AgentResult:
-        case = TestCase.model_validate(ctx.item.spec["case"])
+        from oapw.team import case_data
+        case, need = case_data.prepare(ctx, TestCase.model_validate(ctx.item.spec["case"]))
+        if need:
+            why = case_data.needs_note(need, ctx.env.name)
+            ref = ctx.evidence.text("test-data", why)
+            for c in case.criteria or [case.title]:
+                ctx.evidence.record(c, "unverified", [ref], why, method="deterministic")
+            return AgentResult(verdict="unverified", summary=f"{case.id}: {why}")
         check = case.api or ApiCheck()
         base = ctx.env.url(check.service) if check.service else ctx.env.api_url
         if not base:
             ctx.evidence.record(case.title, "unverified", explanation="no API service configured for this environment",
                                 method="deterministic")
             return AgentResult(verdict="unverified", summary="no API service configured")
-        url = base.rstrip("/") + "/" + check.path.lstrip("/")
+        from oapw.team.agents.testdata import setup_vars
+        path, missing = fill_placeholders(check.path, {**setup_vars(ctx.task.id), **case_data.values(case)})
+        if missing:
+            why = (f"{check.path} needs a real value for {', '.join(missing)}: add it under Known test data "
+                   f"(Test data page) or a recipe that creates one and saves it as {missing[0]}")
+            ref = ctx.evidence.text("placeholders", f"{check.method} {check.path}\nnot sent: {why}")
+            for c in case.criteria or [case.title]:
+                ctx.evidence.record(c, "unverified", [ref], f"not sent: {why}", method="deterministic")
+            return AgentResult(verdict="unverified", summary=f"{case.id}: not sent: {why}")
+        check = check.model_copy(update={"path": path})
+        url = base.rstrip("/") + "/" + path.lstrip("/")
 
         decision = ctx.policy.enforce(check.method, url)
         if not decision.allowed:

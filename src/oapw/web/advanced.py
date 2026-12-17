@@ -204,7 +204,8 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
     async def testdata_get() -> dict:
         p = h.need_project()
         return {"recipes": [asdict(r) for r in p.test_data], "envs": [e.name for e in p.test_environments],
-                "services": sorted({k for e in p.test_environments for k in e.services})}
+                "services": sorted({k for e in p.test_environments for k in e.services}),
+                "known": [asdict(k) for k in p.known_data]}
 
     @app.put("/api/testdata")
     async def testdata_put(body: dict = Body(...)) -> dict:
@@ -212,11 +213,50 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         p = h.need_project()
         try:
             p.test_data = [projects.profile._recipe(r) for r in body.get("recipes", [])]
+            if "known" in body:
+                p.known_data = [projects.profile.known_value(k) for k in body.get("known") or [] if k.get("name")]
             projects.save(p)
         except (projects.ProjectError, TypeError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
         projects.activate(p.slug)
         return {"ok": True, "recipes": len(p.test_data)}
+
+    @app.post("/api/tasks/{task_id}/test-data")
+    async def task_test_data(task_id: str, body: dict = Body(...)) -> dict:
+        """Save values a run's cases were missing (Known test data for the run's environment), then run
+        again the cases that were waiting for them."""
+        p = h.need_project()
+        from oapw.team import board
+        from oapw.team.case_data import norm
+        from oapw.team.report import test_record
+        task = board.get_task(task_id.upper())
+        if task is None:
+            raise HTTPException(404, "No such run")
+        values = {norm(k): str(v).strip() for k, v in (body.get("values") or {}).items() if norm(k) and str(v).strip()}
+        if not values:
+            raise HTTPException(400, "Type at least one value")
+        rec = test_record(task.id)
+        about = {m["name"]: m.get("about", "") for m in rec.get("missing_data", [])}
+        for name, value in values.items():
+            p.remember(task.env, name, value, about.get(name, ""))
+        try:
+            projects.save(p)
+        except projects.ProjectError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        projects.activate(p.slug)
+        waiting = {c for m in rec.get("missing_data", []) if m["name"] in values for c in m["cases"]}
+        requeued = []
+        for c in rec["cases"]:
+            if c["id"] not in waiting or not c["runs"]:
+                continue
+            last = c["runs"][-1]
+            if last["stage"] in ("done", "failed", "blocked"):
+                board.move(last["item"], "queued", "owner", "re-run: test data added on the run page",
+                           attempts=0, verdict="")
+                requeued.append(last["item"])
+        if requeued:
+            h.start_dispatch(loop=False)
+        return {"saved": sorted(values), "env": task.env, "requeued": requeued}
 
     @app.post("/api/testdata/try")
     async def testdata_try(body: dict = Body(...)) -> dict:

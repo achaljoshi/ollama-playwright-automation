@@ -132,6 +132,8 @@ setup('sign in', async ({{ page }}) => {{
 const blocked = (process.env.E2E_BLOCK_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
 const readOnly = process.env.E2E_READ_ONLY === '1';
 const loginWrite = /\\/(auth|login|logout|signin|sign-in|token|oauth2?|session)(\\/|$|\\?)/i;
+// AWS Cognito signs in (and refreshes sessions) through one URL; the operation is in a header.
+const cognitoSignIn = /\\.(InitiateAuth|RespondToAuthChallenge|GetUser|GetTokensFromRefreshToken|RevokeToken|GlobalSignOut|GetId|GetCredentialsForIdentity)$/;
 
 export const test = base.extend({
   page: async ({ page }, use) => {
@@ -139,7 +141,8 @@ export const test = base.extend({
       const req = route.request();
       const host = new URL(req.url()).hostname;
       if (blocked.some((b) => host === b || host.endsWith('.' + b))) return route.abort('blockedbyclient');
-      if (readOnly && req.method() !== 'GET' && req.method() !== 'HEAD' && !loginWrite.test(new URL(req.url()).pathname)) {
+      const signIn = loginWrite.test(new URL(req.url()).pathname) || cognitoSignIn.test(req.headers()['x-amz-target'] || '');
+      if (readOnly && req.method() !== 'GET' && req.method() !== 'HEAD' && !signIn) {
         return route.abort('blockedbyclient');
       }
       return route.continue();

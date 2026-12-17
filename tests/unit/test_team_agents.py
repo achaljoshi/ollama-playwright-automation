@@ -122,7 +122,7 @@ def acme(app_url):
 
 
 def fake_llm(monkeypatch, design: TestDesign | None = None, review=None, judge=None):
-    async def structured(self, prompt, schema, temperature=0.0):
+    async def structured(self, prompt, schema, temperature=0.0, intent=""):
         if schema is Readiness:
             return Readiness(ready=True, focus="workers list", test_types=["api", "functional"])
         if schema is TestDesign:
@@ -209,6 +209,16 @@ async def test_full_pipeline_api_case(acme, monkeypatch):
     assert {c["criterion"] for c in crit} >= {"response has 'id'", "response has 'name'"}
     assert all(c["evidence"] and c["evidence"][0]["url"].startswith("/evidence/") for c in crit)
     assert "<testcase" in report.junit(task.id) and "passed" in report.html_report(task.id)
+
+    # The run's test record: saved next to the evidence by the dispatcher, case by case.
+    from oapw.team.store import evidence_root
+    saved = evidence_root() / task.id
+    rec = json.loads((saved / "test-record.json").read_text())
+    api_case = next(c for c in rec["cases"] if c["type"] == "api")
+    assert api_case["result"] == "passed" and api_case["runs"][0]["item"] == api.id
+    assert api_case["runs"][0]["checks"] and all(ch["evidence"] for ch in api_case["runs"][0]["checks"])
+    md = (saved / "test-record.md").read_text()
+    assert f"Tested by {api.id} (api): **passed**" in md and "Test cases designed for this story" in report.html_report(task.id)
 
     # The Curator ran after the tests and offers the passing case for the regression suite.
     assert any(i.agent_type == "curator" and i.stage == "done" for i in board.list_items(task.id))
@@ -332,7 +342,7 @@ async def test_exploratory_finds_a_broken_page(acme, monkeypatch):
     moves = iter([exploratory._Next(action="navigate", value="/missing", reason="try a deep link"),
                   exploratory._Next(action="stop", reason="done")])
 
-    async def structured(self, prompt, schema, temperature=0.0):
+    async def structured(self, prompt, schema, temperature=0.0, intent=""):
         if schema is exploratory._Next:
             return next(moves)
         if schema is ReviewJudgment:

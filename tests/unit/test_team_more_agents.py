@@ -133,7 +133,7 @@ def test_automation_agent_proposes_only_proven_tests(monkeypatch):
         return ("__mutation__" not in spec_rel), "1 passed" if "__mutation__" not in spec_rel else "1 failed"
     monkeypatch.setattr(automation, "run_spec", run_spec)
 
-    async def structured(self, prompt, schema, temperature=0.0):
+    async def structured(self, prompt, schema, temperature=0.0, intent=""):
         return agent_mod.GeneratedTest(page_object_name="JobsPage", page_object_code=GOOD_PO, spec_code=GOOD_SPEC)
     monkeypatch.setattr(llm.TeamLLM, "structured", structured)
     ctx = _ctx("automation", {"suite_id": case.id})
@@ -216,7 +216,7 @@ def test_story_review_becomes_a_comment_only_with_approval(monkeypatch):
         return "ABC-1: As a manager I can approve timesheets. It should be fast."
     monkeypatch.setattr(orchestrator, "fetch_ticket", ticket)
 
-    async def structured(self, prompt, schema, temperature=0.0):
+    async def structured(self, prompt, schema, temperature=0.0, intent=""):
         return sr.StoryReview(readiness=40, summary="Needs criteria", findings=[
             sr.Finding(kind="untestable", text="'fast' is not measurable"), sr.Finding(kind="missing_criteria", text="No rejection path")],
             suggested_criteria=["Given a submitted timesheet, when the manager rejects it, then the worker sees why"])
@@ -467,12 +467,13 @@ def test_coder_model_falls_back_to_judge_then_default(monkeypatch):
 
         async def list_models(self):
             return self.models
-    team_llm.reset()
-    assert asyncio.run(TeamLLM("automation", "coder", Ollama(["qwen2.5:7b", "qwen2.5:3b"]))._model()) == "qwen2.5:7b"
-    team_llm.reset()
-    assert asyncio.run(TeamLLM("automation", "coder", Ollama(["qwen2.5:3b"]))._model()) == "qwen2.5:3b"
-    team_llm.reset()
-    assert asyncio.run(TeamLLM("automation", "coder", Ollama(["qwen2.5-coder:7b"]))._model()) == "qwen2.5-coder:7b"
+
+    async def model(models):
+        team_llm.reset()
+        return (await TeamLLM("automation", ollama=Ollama(models)).route())[0]
+    assert asyncio.run(model(["qwen2.5:7b", "qwen2.5:3b"])) == "qwen2.5:7b"
+    assert asyncio.run(model(["qwen2.5:3b"])) == "qwen2.5:3b"
+    assert asyncio.run(model(["qwen2.5-coder:7b"])) == "qwen2.5-coder:7b"
 
 
 # ── Code sync follows the configured address ──────────────────────────────────
@@ -499,3 +500,64 @@ def test_code_sync_fetches_from_the_configured_url_not_an_old_origin(tmp_path):
     assert (local / "a.ts").read_text() == "v2"
     assert subprocess.run(["git", "-C", str(local), "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip() \
         == f"file://{origin}"
+
+
+async def test_jira_search_follows_pages(monkeypatch):
+    from oapw.team import stories
+
+    total = 230
+    sent = []
+
+    class Resp:
+        def __init__(self, data, code=200):
+            self._data, self.status_code, self.text = data, code, ""
+
+        def json(self):
+            return self._data
+
+    class Http:
+        async def post(self, path, json):
+            sent.append((path, json.get("maxResults"), json.get("nextPageToken")))
+            start = int(json.get("nextPageToken") or 0)
+            n = json["maxResults"]
+            batch = [{"key": f"ABC-{i}", "fields": {}} for i in range(start, min(start + n, total))]
+            nxt = start + n
+            return Resp({"issues": batch, "nextPageToken": str(nxt) if nxt < total else None, "isLast": nxt >= total})
+
+    class Client:
+        _base_url = "https://acme.atlassian.net"
+
+        def _get_http(self):
+            return Http()
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(stories, "_client", lambda: Client())
+    issues, site = await stories.jira_search("project = ABC", ["summary"], 500)
+    assert len(issues) == 230 and len({i["key"] for i in issues}) == 230
+    assert [s[1] for s in sent] == [100, 100, 100] and sent[1][2] == "100"
+    sent.clear()
+    issues, _ = await stories.jira_search("project = ABC", ["summary"], 150)
+    assert len(issues) == 150 and [s[1] for s in sent] == [100, 50]
+
+
+async def test_ollama_generate_streams_and_reports_errors(monkeypatch):
+    import httpx
+    from oapw.core import ollama_client as oc
+
+    lines = [{"response": '{"a":'}, {"response": " 1}"}, {"response": "", "done": True}]
+
+    def handler(request):
+        body = json.loads(request.content)
+        assert body["stream"] is True
+        if body["prompt"] == "boom":
+            return httpx.Response(200, content=b'{"error":"model not found"}\n')
+        return httpx.Response(200, content="\n".join(json.dumps(x) for x in lines).encode())
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(oc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = oc.OllamaClient(base_url="http://ollama.test", timeout=5)
+    assert await client.generate("hi") == '{"a": 1}'
+    with pytest.raises(oc.OllamaError, match="model not found"):
+        await client.generate("boom")

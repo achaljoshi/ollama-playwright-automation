@@ -582,3 +582,72 @@ def test_embedding_shortens_text_that_is_too_long():
             raise OllamaError("Ollama embed failed 503: unavailable")
     with pytest.raises(OllamaError):                        # other errors are not hidden
         asyncio.run(EmbeddingService(ollama=Down(), cache=NoCache()).embed("x" * 3000))
+
+
+def test_test_record_lists_designed_cases_even_when_not_run():
+    from oapw.team import report
+    task = board.create_task("ABC-7 Export invoices", "qa", source="jira", source_ref="ABC-7")
+    failed_design = board.add_item(task.id, "test_designer", "Design tests: ABC-7", {})
+    board.move(failed_design.id, "failed", "test", "OllamaError: the model sent nothing for 300 s")
+    rec = report.test_record(task.id)
+    assert rec["cases"] == [] and "No test cases were designed" in rec["design_note"] and "300 s" in rec["design_note"]
+
+    design = board.add_item(task.id, "test_designer", "Design tests: ABC-7 (again)", {})
+    cases = [{"id": "TC1", "title": "Export as CSV", "type": "functional", "role": "admin", "steps": ["Open invoices", "Click Export"],
+              "criteria": ["A CSV file downloads"]},
+             {"id": "TC2", "title": "Export API", "type": "api", "criteria": ["200"], "api": {"method": "GET", "path": "/api/export",
+                                                                                         "expected_status": [200]}}]
+    board.move(design.id, "done", "test", "2 cases", verdict="passed", result={"summary": "2 cases", "data": {"cases": cases}})
+    run = board.add_item(task.id, "functional", "TC1 Export as CSV", {"case": cases[0]})
+    ev = EvidenceBundle(run.id, 1, "qa", "functional")
+    ref = ev.text("download", "invoices.csv 2 KB")
+    ev.record("A CSV file downloads", "passed", [ref], "file arrived")
+    ev.save()
+    board.move(run.id, "done", "test", "ok", verdict="passed", evidence_dir=str(ev.dir), result={"summary": "1/1 passed"})
+
+    rec = report.test_record(task.id)
+    assert rec["story"] == "ABC-7" and rec["design_note"] == ""
+    tc1, tc2 = rec["cases"]
+    assert tc1["result"] == "passed" and tc1["runs"][0]["checks"][0]["evidence"][0]["ref"] == ref
+    assert tc2["result"] == "not run" and tc2["api"]["path"] == "/api/export"
+    md = report.test_record_markdown(rec)
+    assert "## TC1 Export as CSV — PASSED" in md and "1. Open invoices" in md and "## TC2 Export API — NOT RUN" in md
+    folder = report.save_test_record(task.id)
+    assert json.loads((folder / "test-record.json").read_text())["cases"][1]["id"] == "TC2"
+
+
+def test_results_of_an_earlier_attempt_are_marked_outdated_and_do_not_count():
+    from oapw.team import report
+    task = board.create_task("ABC-9 Consent", "qa", source="jira", source_ref="ABC-9")
+    case = {"id": "TC2", "title": "Consent API", "type": "api", "criteria": ["stored clean"],
+            "api": {"method": "POST", "path": "/api/consent", "expected_status": [201]}}
+    test = board.add_item(task.id, "api", "TC2 Consent API", {"case": case})
+
+    def finish(item_id, verdict, reason, **extra):
+        board.claim(item_id, "test")
+        return board.move(item_id, "done", "test", reason, verdict=verdict, **extra)
+
+    finish(test.id, "failed", "404")
+    old_review = board.add_item(task.id, "reviewer", f"Review {test.id}", {"target": test.id})
+    finish(old_review.id, "failed", "likely bug")
+    old_bug = board.add_item(task.id, "bug_reporter", "Bug draft", {"target": test.id})
+    finish(old_bug.id, "passed", "draft")
+    curator = board.add_item(task.id, "curator", "Curate", {})
+    finish(curator.id, "passed", "1 bug draft")
+    assert board.rollup_task(task.id) == "failed" and board.outdated(board.list_items(task.id)) == {}
+
+    import time
+    time.sleep(1.1)                                        # the re-run starts later (timestamps are per second)
+    board.move(test.id, "queued", "owner", "run again")
+    finish(test.id, "unverified", "TC2: not sent: /api/consent needs a real value for id", result={"summary": "TC2: not sent: needs a real value for id"})
+    new_review = board.add_item(task.id, "reviewer", f"Review {test.id}", {"target": test.id})
+    finish(new_review.id, "unverified", "confirmed")
+
+    old = board.outdated(board.list_items(task.id))
+    assert set(old) == {old_review.id, old_bug.id, curator.id} and test.id in old[old_review.id]
+    assert board.rollup_task(task.id) == "done"            # the outdated failed review no longer fails the run
+    s = report.task_summary(task.id)
+    by_id = {i["id"]: i for i in s["items"]}
+    assert by_id[old_review.id]["outdated"] and not by_id[new_review.id]["outdated"]
+    rec = report.test_record(task.id, s)
+    assert rec["cases"][0]["result"] == "unverified" and rec["cases"][0]["why"].startswith("not sent")

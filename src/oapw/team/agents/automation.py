@@ -97,6 +97,12 @@ class AutomationEngineer(QaAgent):
         if not case:
             ctx.evidence.record("test case available", "unverified", method="deterministic", explanation="no case given")
             return AgentResult(verdict="unverified", summary="no case")
+        try:                                        # the test gets the values the run used, not {{placeholders}}
+            from oapw.team import case_data
+            from oapw.team.agents.models import TestCase
+            case = case_data.apply(TestCase.model_validate(case)).model_dump()
+        except Exception:
+            pass
         title = case.get("title", "test")
         page_text, aria, steps = _latest_evidence(sid, sc.source_item if sc else ctx.item.spec.get("source_item", ""))
         if not (aria or page_text):

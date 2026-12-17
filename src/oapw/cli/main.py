@@ -68,6 +68,25 @@ def _select_project(
 
 # ── doctor ────────────────────────────────────────────────────────────────────
 
+@app.command("mcp")
+def mcp() -> None:
+    """Serve the knowledge base and approvals to Claude Code over MCP (stdio). Started by .mcp.json."""
+    import os
+
+    from oapw import mcp_server
+
+    # stdout carries the protocol only: anything else a library prints goes to stderr.
+    protocol = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+
+    def write(text: str) -> None:
+        protocol.write(text + "\n")
+        protocol.flush()
+
+    asyncio.run(mcp_server.serve(write=write))
+
+
 @app.command()
 def doctor() -> None:
     """Verify that all runtime dependencies are installed and reachable."""
@@ -449,6 +468,100 @@ def kb_coverage() -> None:
     table.add_row("Jira tickets covered", str(summary["jira_tickets_covered"]))
     if summary["jira_keys"]:
         table.add_row("Ticket keys", ", ".join(summary["jira_keys"][:10]))
+    console.print(table)
+
+
+@kb_app.command("eval")
+def kb_eval(
+    label: str = typer.Option("run", "--label", help="Name for this run, e.g. baseline or chunking-500"),
+    k: int = typer.Option(5, "--k", help="Cut-off: how many retrieved entries count"),
+    mode: str = typer.Option("agents", "--mode", help="agents (their threshold) or ask (Ask the KB's threshold)"),
+    settings: list[str] = typer.Option([], "--set", help="RAG setting for this run, e.g. --set rerank=false (repeatable)"),
+    gate: list[str] = typer.Option([], "--min", help="Fail unless a metric reaches a value, e.g. --min recall=0.8"),
+    file: Path | None = typer.Option(None, "--file", help="Questions file (default: the project's eval/questions.jsonl)"),
+) -> None:
+    """Measure retrieval against the project's evaluation set (hit rate, precision, recall, MRR, nDCG)."""
+    from oapw import project as projects
+    from oapw.knowledge import evaluate, rag_config
+    from oapw.knowledge.embeddings import backend
+
+    project = projects.current()
+    if project is None:
+        console.print("[red]No active project.[/]")
+        raise typer.Exit(1)
+    folder = evaluate.eval_dir(project)
+    path = file or folder / "questions.jsonl"
+    if not path.exists():
+        console.print(f"[red]No questions at {path}[/]")
+        raise typer.Exit(1)
+    questions = evaluate.load(path)
+    for item in settings:
+        name, _, value = item.partition("=")
+        rag_config.override(**{name.strip(): value.strip()})
+    if mode not in ("agents", "ask"):
+        console.print("[red]--mode is agents or ask[/]")
+        raise typer.Exit(2)
+    result = asyncio.run(evaluate.run(questions, evaluate.default_retriever(mode=mode), k=k))
+    config = {"k": k, "mode": mode, "rag": rag_config.as_dict(), "questions": str(path), "embeddings": backend()}
+    saved = evaluate.save(result, folder, label, config)
+    table = Table(title=f"Retrieval @{k}: {label}", box=box.SIMPLE)
+    for col in ("group", "n", *evaluate.METRICS, "refusal"):
+        table.add_column(col, justify="right" if col != "group" else "left")
+    for group, m in result["summary"].items():
+        table.add_row(group, str(m.get("n", "")), *[f"{m[x]:.2f}" if x in m else "" for x in (*evaluate.METRICS, "refusal")])
+    console.print(table)
+    console.print(f"Saved {saved}")
+    failed = []
+    for item in gate:
+        name, _, value = item.partition("=")
+        got = result["summary"].get("all", {}).get(name.strip(), result["summary"].get("out-of-scope", {}).get(name.strip()))
+        if got is None or got < float(value):
+            failed.append(f"{name.strip()} {got if got is None else round(got, 3)} < {value}")
+    if failed:
+        console.print("[red]Below the minimum: " + "; ".join(failed) + "[/]")
+        raise typer.Exit(2)
+
+
+@kb_app.command("refresh-index")
+def kb_refresh_index(
+    keyword_only: bool = typer.Option(False, "--keyword-only", help="Rebuild only the keyword index"),
+) -> None:
+    """Rebuild the search indexes from the stored vectors and text (no re-embedding, no tokens)."""
+    from oapw.knowledge.keyword import get_index
+    from oapw.knowledge.vector_store import (
+        VOYAGE_COLLECTIONS,
+        get_knowledge_store,
+        refresh_collection,
+    )
+
+    store = get_knowledge_store()
+    client = store._get_client()
+    for name in VOYAGE_COLLECTIONS.values():
+        if not keyword_only:
+            n = refresh_collection(client, name, log=console.print)
+            console.print(f"[green]✓[/] {name}: search index rebuilt ({n} entries)")
+        rows = get_index().build(name, client.get_collection(name))
+        console.print(f"[green]✓[/] {name}: keyword index rebuilt ({rows} entries)")
+    console.print("Restart the web app so it opens the rebuilt collections.")
+
+
+@kb_app.command("eval-compare")
+def kb_eval_compare(
+    baseline: Path = typer.Argument(..., help="Results file of the baseline run"),
+    new: Path = typer.Argument(..., help="Results file of the run to compare"),
+) -> None:
+    """Baseline against a later run, per metric, with the change."""
+    import json
+
+    from oapw.knowledge import evaluate
+
+    rows = evaluate.compare(json.loads(baseline.read_text()), json.loads(new.read_text()))
+    table = Table(title=f"{baseline.stem} → {new.stem}", box=box.SIMPLE)
+    for col in ("group", "metric", "baseline", "new", "change"):
+        table.add_column(col, justify="left" if col in ("group", "metric") else "right")
+    for group, metric, a, b, d in rows:
+        colour = "green" if d > 0.005 else "red" if d < -0.005 else "white"
+        table.add_row(group, metric, f"{a:.2f}", f"{b:.2f}", f"[{colour}]{d:+.2f}[/]")
     console.print(table)
 
 
