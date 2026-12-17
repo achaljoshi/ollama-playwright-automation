@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 import oapw.prompts as prompts
 from oapw.agents.models import Plan, Step
 from oapw.cache.manager import get_cache
-from oapw.core.browser import get_page_signature
 from oapw.core.config import get_config
 from oapw.core.dom import get_dom_context
 from oapw.core.ollama_client import OllamaClient, get_ollama_client
@@ -42,18 +41,25 @@ class Planner:
 
     async def plan(self, goal: str, page: Page) -> Plan:
         """Convert a natural language goal into a Plan (ordered Step list)."""
-        sig = await get_page_signature(page)
+        # Issue #3: the page signature is structural only (no text), so a
+        # content-only change produced the same key and a stale plan. Fetch
+        # the actual prompt inputs first and hash them into the key.
+        import hashlib
+
+        url = page.url
+        dom_ctx = await get_dom_context(page)
+        kb_context = await self._fetch_kb_context(goal)
+        inputs_hash = hashlib.blake2b(
+            f"{goal}\n---\n{url}\n---\n{dom_ctx}\n---\n{kb_context}".encode(),
+            digest_size=16,
+        ).hexdigest()
         cache_key = self._ollama.prompt_hash(
-            f"plan:{goal}:{sig}", self._model, 0.0
+            f"plan:{inputs_hash}", self._model, 0.0
         )
 
         cached = self._cache.get_plan(cache_key)
         if cached:
             return Plan.model_validate(cached)
-
-        url = page.url
-        dom_ctx = await get_dom_context(page)
-        kb_context = await self._fetch_kb_context(goal)
         prompt = prompts.render(
             "planner.j2",
             goal=goal,

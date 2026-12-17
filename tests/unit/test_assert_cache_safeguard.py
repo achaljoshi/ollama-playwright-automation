@@ -1,4 +1,5 @@
-"""Pilot safeguard for issue #3: OAPW_DISABLE_LLM_ASSERT_CACHE bypasses URL-keyed verdict caching."""
+"""Issue #3 (A1): assert/extract cache keys are content-aware; the
+OAPW_DISABLE_LLM_ASSERT_CACHE kill-switch still bypasses the cache entirely."""
 
 from __future__ import annotations
 
@@ -20,12 +21,16 @@ class FakePage:
 class FakeOllama:
     """Judges from the prompt's page text: '1 item' passes, anything else fails."""
 
+    def __init__(self):
+        self.calls = 0
+
     def prompt_hash(self, prompt: str, model: str, temperature: float) -> str:
         import hashlib
 
         return hashlib.blake2b(f"{model}:{temperature}:{prompt}".encode(), digest_size=16).hexdigest()
 
     async def generate_structured(self, prompt, schema, model, temperature):
+        self.calls += 1
         if schema is AssertionResult:
             passed = "Cart: 1 item" in prompt
             return AssertionResult(passed=passed, confidence=0.95,
@@ -63,12 +68,32 @@ def executor(monkeypatch):
     return ex
 
 
-async def test_cache_false_greens_regressed_page_without_safeguard(executor, monkeypatch):
+async def test_regressed_page_reevaluates_without_safeguard(executor, monkeypatch):
+    """Issue #3 acceptance: mutate page text at the same URL -> re-evaluate and fail."""
     monkeypatch.delenv("OAPW_DISABLE_LLM_ASSERT_CACHE", raising=False)
     page = FakePage("Cart: 1 item")
     assert (await executor._llm_assert("cart shows 1 item", page)).passed
     page.text = "Cart: empty"                       # the page regresses at the same URL
-    assert (await executor._llm_assert("cart shows 1 item", page)).passed   # served from cache (issue #3)
+    result = await executor._llm_assert("cart shows 1 item", page)
+    assert not result.passed                        # content hash differs -> no stale verdict
+    assert executor._ollama.calls == 2              # the LLM judged the new page
+
+
+async def test_unchanged_page_hits_cache(executor, monkeypatch):
+    monkeypatch.delenv("OAPW_DISABLE_LLM_ASSERT_CACHE", raising=False)
+    page = FakePage("Cart: 1 item")
+    assert (await executor._llm_assert("cart shows 1 item", page)).passed
+    assert (await executor._llm_assert("cart shows 1 item", page)).passed
+    assert executor._ollama.calls == 1              # second verdict served from cache
+
+
+async def test_extract_reevaluates_when_page_changes(executor, monkeypatch):
+    monkeypatch.delenv("OAPW_DISABLE_LLM_ASSERT_CACHE", raising=False)
+    page = FakePage("Cart: 1 item")
+    assert (await executor._llm_extract("how many items?", page)).value == "1"
+    page.text = "Cart: empty"
+    assert (await executor._llm_extract("how many items?", page)).value == "0"
+    assert executor._ollama.calls == 2
 
 
 async def test_safeguard_reevaluates_regressed_page(executor, monkeypatch):

@@ -28,13 +28,26 @@ if TYPE_CHECKING:
 
 
 def _assert_cache_disabled() -> bool:
-    """Pilot safeguard for issue #3 (A1): LLM assert/extract verdicts are cached by
-    assertion + URL without page content, so a regressed page can pass from cache for
-    up to 30 days. With ``OAPW_DISABLE_LLM_ASSERT_CACHE=1`` the cache is neither read
-    nor written for assertions/extractions, so every verdict is evaluated against the
-    live page. Temporary mitigation until #3 lands a content-aware cache key."""
+    """Pilot safeguard for issue #3 (A1). With ``OAPW_DISABLE_LLM_ASSERT_CACHE=1``
+    the cache is neither read nor written for assertions/extractions, so every
+    verdict is evaluated against the live page. Kept as an operator kill-switch;
+    the cache keys themselves are content-aware (see _page_content_hash)."""
     import os
     return os.environ.get("OAPW_DISABLE_LLM_ASSERT_CACHE", "").strip() in ("1", "true", "yes")
+
+
+def _page_content_hash(page_text: str, dom_context: str = "") -> str:
+    """Hash of everything about the live page an LLM verdict depends on.
+
+    Issue #3 (A1): verdicts were cached by assertion + URL, so a page that
+    regressed at the same URL kept passing from cache. The visible text and
+    the DOM context are exactly what the assert/extract prompts consume, so
+    hashing them makes the cache key input-complete: any content change at
+    the same URL produces a different key and forces re-evaluation.
+    """
+    return hashlib.blake2b(
+        f"{page_text}\n---\n{dom_context}".encode(), digest_size=16
+    ).hexdigest()
 
 
 class Executor:
@@ -165,50 +178,54 @@ class Executor:
     # ── LLM-powered assert / extract ──────────────────────────────────────────
 
     async def _llm_assert(self, assertion: str, page: Page) -> AssertionResult:
+        # Read the live page first: the cache key must cover the content the
+        # verdict depends on (issue #3), so a changed page can never be
+        # served a stale verdict from cache.
         kb_context = await self._fetch_kb_context(assertion)
-        kb_hash = hashlib.md5(kb_context.encode()).hexdigest()[:8] if kb_context else "no_kb"
-        cache_key = self._ollama.prompt_hash(
-            f"assert:{assertion}:{page.url}:{kb_hash}", self._model, 0.0
-        )
-        # Pilot safeguard (issue #3): the URL-keyed cache can false-green a regressed page.
-        cached = None if _assert_cache_disabled() else self._cache.get_llm(cache_key)
-        if cached:
-            return AssertionResult.model_validate(cached)
-
         page_text = await get_page_text(page)
         dom_ctx = await _short_dom(page)
-        prompt = prompts.render(
-            "assert.j2",
-            assertion=assertion,
-            page_text=page_text,
-            dom_context=dom_ctx,
-            kb_context=kb_context,
+        kb_hash = hashlib.md5(kb_context.encode()).hexdigest()[:8] if kb_context else "no_kb"
+        content_hash = _page_content_hash(page_text, dom_ctx)
+        cache_key = self._ollama.prompt_hash(
+            f"assert:{assertion}:{page.url}:{content_hash}:{kb_hash}", self._model, 0.0
         )
-        result = await self._ollama.generate_structured(
-            prompt=prompt,
-            schema=AssertionResult,
-            model=self._model,
-            temperature=0.0,
-        )
+        cached = None if _assert_cache_disabled() else self._cache.get_llm(cache_key)
+        if cached:
+            result = AssertionResult.model_validate(cached)
+        else:
+            prompt = prompts.render(
+                "assert.j2",
+                assertion=assertion,
+                page_text=page_text,
+                dom_context=dom_ctx,
+                kb_context=kb_context,
+            )
+            result = await self._ollama.generate_structured(
+                prompt=prompt,
+                schema=AssertionResult,
+                model=self._model,
+                temperature=0.0,
+            )
+            if not _assert_cache_disabled():
+                self._cache.set_llm(cache_key, result.model_dump())
 
-        # Screenshot on every assertion (pass or fail)
+        # Screenshot on every assertion (pass or fail, cache hit or not) so
+        # the evidence always shows the page as it is now.
         if get_config().agent_screenshot_on_assert:
             screenshot = await self._take_screenshot(page, f"assert_{_slugify(assertion)}")
             result = result.model_copy(update={"screenshot": screenshot})
-
-        if not _assert_cache_disabled():
-            self._cache.set_llm(cache_key, result.model_dump())
         return result
 
     async def _llm_extract(self, query: str, page: Page) -> ExtractionResult:
+        page_text = await get_page_text(page)
+        content_hash = _page_content_hash(page_text)
         cache_key = self._ollama.prompt_hash(
-            f"extract:{query}:{page.url}", self._model, 0.0
+            f"extract:{query}:{page.url}:{content_hash}", self._model, 0.0
         )
         cached = None if _assert_cache_disabled() else self._cache.get_llm(cache_key)
         if cached:
             return ExtractionResult.model_validate(cached)
 
-        page_text = await get_page_text(page)
         prompt = prompts.render(
             "extract.j2",
             query=query,

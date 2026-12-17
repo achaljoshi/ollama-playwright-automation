@@ -110,14 +110,6 @@ class JudgmentEngine:
         Results are cached so the same failure classification is instant on
         subsequent runs.
         """
-        cache_key = self._ollama.prompt_hash(
-            f"judgment:{test_name}:{observed_error}:{self._model}", self._model, 0.0
-        )
-        cached = self._cache.get_llm(cache_key)
-        if cached:
-            resp = _JudgmentResponse.model_validate(cached)
-            return self._to_judgment(resp)
-
         confluence_context = ""
         jira_context = ""
 
@@ -125,6 +117,30 @@ class JudgmentEngine:
             confluence_context, jira_context = await self._fetch_kb_context(
                 test_name, expected_behavior, jira_refs or []
             )
+
+        # Issue #3: the cache key must cover every input the judgment depends
+        # on (expected behaviour, DOM diff, KB context, refs) — keying on
+        # test name + error alone served stale classifications when the
+        # expectation or the evidence changed.
+        import hashlib
+
+        key_material = "\n---\n".join([
+            test_name,
+            expected_behavior,
+            observed_error,
+            dom_diff,
+            confluence_context or extra_context,
+            jira_context,
+            ",".join(sorted(jira_refs or [])),
+        ])
+        inputs_hash = hashlib.blake2b(key_material.encode(), digest_size=16).hexdigest()
+        cache_key = self._ollama.prompt_hash(
+            f"judgment:{inputs_hash}:{self._model}", self._model, 0.0
+        )
+        cached = self._cache.get_llm(cache_key)
+        if cached:
+            resp = _JudgmentResponse.model_validate(cached)
+            return self._to_judgment(resp)
 
         prompt_text = prompts.render(
             "judgment.j2",
