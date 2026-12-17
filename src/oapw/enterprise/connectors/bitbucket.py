@@ -31,18 +31,15 @@ class BitbucketCred:
 
 
 def save_credential(username: str, token: str) -> None:
-    """Store a Bitbucket API token (or legacy App Password) in the OS keyring."""
-    import keyring
-    keyring.set_password("oapw:bitbucket", username, token)
+    """Store a Bitbucket API token (or legacy App Password) in the secret backend."""
+    from oapw.project import secrets
+    secrets.set_secret("oapw:bitbucket", username, token)
 
 
 def load_credential(username: str) -> str | None:
-    """Load a Bitbucket API token (or legacy App Password) from the OS keyring."""
-    try:
-        import keyring
-        return keyring.get_password("oapw:bitbucket", username)
-    except Exception:
-        return None
+    """Load a Bitbucket API token (or legacy App Password) from the secret backend."""
+    from oapw.project import secrets
+    return secrets.get_secret("oapw:bitbucket", username) or None
 
 
 def build_auth_url(clone_url: str, username: str, token: str) -> str:

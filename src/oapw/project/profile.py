@@ -568,23 +568,22 @@ def _reset_singletons() -> None:
         pass
 
 
-# ── Persona secrets (OS keyring, never in project.toml) ────────────────────────
+# ── Persona secrets (secret backend, never in project.toml) ────────────────────
+# Storage goes through oapw.project.secrets: OS keyring by default, or the
+# env/file backends on hosts without a desktop keyring (see secrets.py).
 
 def _secret_key(slug: str, persona: Persona) -> str:
     return f"{slug}:{persona.env}:{persona.name}"
 
 
 def set_persona_secret(slug: str, persona: Persona, password: str) -> None:
-    import keyring
-    keyring.set_password(_KEYRING_SERVICE, _secret_key(slug, persona), password)
+    from oapw.project import secrets
+    secrets.set_secret(_KEYRING_SERVICE, _secret_key(slug, persona), password)
 
 
 def persona_secret(slug: str, persona: Persona) -> str:
-    try:
-        import keyring
-        return keyring.get_password(_KEYRING_SERVICE, _secret_key(slug, persona)) or ""
-    except Exception:
-        return ""
+    from oapw.project import secrets
+    return secrets.get_secret(_KEYRING_SERVICE, _secret_key(slug, persona))
 
 
 def has_persona_secret(slug: str, persona: Persona) -> bool:
@@ -592,11 +591,8 @@ def has_persona_secret(slug: str, persona: Persona) -> bool:
 
 
 def delete_persona_secret(slug: str, persona: Persona) -> None:
-    try:
-        import keyring
-        keyring.delete_password(_KEYRING_SERVICE, _secret_key(slug, persona))
-    except Exception:
-        pass
+    from oapw.project import secrets
+    secrets.delete_secret(_KEYRING_SERVICE, _secret_key(slug, persona))
 
 
 # ── Connector secrets (tokens, client secrets) ─────────────────────────────────
@@ -609,29 +605,20 @@ def _connector_key(slug: str, conn_id: str, key: str) -> str:
 
 
 def set_connector_secret(slug: str, conn_id: str, key: str, value: str) -> None:
-    import keyring
-    if value:
-        keyring.set_password(_CONNECTOR_SERVICE, _connector_key(slug, conn_id, key), value)
-    else:
-        try:
-            keyring.delete_password(_CONNECTOR_SERVICE, _connector_key(slug, conn_id, key))
-        except Exception:
-            pass
+    from oapw.project import secrets
+    secrets.set_secret(_CONNECTOR_SERVICE, _connector_key(slug, conn_id, key), value)
 
 
 def connector_secret(slug: str, conn: ConnectorConfig, key: str) -> str:
-    """A connector's secret. Legacy connectors fall back to the old keyring entries."""
-    try:
-        import keyring
-        value = keyring.get_password(_CONNECTOR_SERVICE, _connector_key(slug, conn.id, key)) or ""
-        if value:
-            return value
-        if conn.type in ("jira", "confluence") and key == "token" and conn.settings.get("email"):
-            return keyring.get_password("oapw:atlassian", conn.settings["email"]) or ""
-        if conn.type == "bitbucket" and key == "token" and conn.settings.get("username"):
-            return keyring.get_password("oapw:bitbucket", conn.settings["username"]) or ""
-    except Exception:
-        pass
+    """A connector's secret. Legacy connectors fall back to the old secret entries."""
+    from oapw.project import secrets
+    value = secrets.get_secret(_CONNECTOR_SERVICE, _connector_key(slug, conn.id, key))
+    if value:
+        return value
+    if conn.type in ("jira", "confluence") and key == "token" and conn.settings.get("email"):
+        return secrets.get_secret("oapw:atlassian", conn.settings["email"])
+    if conn.type == "bitbucket" and key == "token" and conn.settings.get("username"):
+        return secrets.get_secret("oapw:bitbucket", conn.settings["username"])
     return ""
 
 
@@ -640,12 +627,9 @@ SECRET_SCOPES = ("automation", "mailbox", "tms")         # plus "logs-<env>" for
 
 
 def scoped_secret(slug: str, scope: str, key: str = "token") -> str:
-    """A secret of an integration (automation repo, mailbox, test management, logs) from the OS keyring."""
-    try:
-        import keyring
-        return keyring.get_password(_CONNECTOR_SERVICE, _connector_key(slug, scope, key)) or ""
-    except Exception:
-        return ""
+    """A secret of an integration (automation repo, mailbox, test management, logs)."""
+    from oapw.project import secrets
+    return secrets.get_secret(_CONNECTOR_SERVICE, _connector_key(slug, scope, key))
 
 
 def set_scoped_secret(slug: str, scope: str, value: str, key: str = "token") -> None:
@@ -655,12 +639,9 @@ def set_scoped_secret(slug: str, scope: str, value: str, key: str = "token") -> 
 
 
 def notify_secret(slug: str, key: str) -> str:
-    """A digest secret (Teams/Slack webhook URL, SMTP password) from the OS keyring."""
-    try:
-        import keyring
-        return keyring.get_password(_CONNECTOR_SERVICE, _connector_key(slug, "notify", key)) or ""
-    except Exception:
-        return ""
+    """A digest secret (Teams/Slack webhook URL, SMTP password)."""
+    from oapw.project import secrets
+    return secrets.get_secret(_CONNECTOR_SERVICE, _connector_key(slug, "notify", key))
 
 
 def set_notify_secret(slug: str, key: str, value: str) -> None:

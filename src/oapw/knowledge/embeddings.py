@@ -63,24 +63,14 @@ def space_for(source: str | None) -> str:
 
 def voyage_key() -> str:
     import os
-    try:
-        import keyring
-        value = keyring.get_password("oapw:llm", VOYAGE_SECRET) or ""
-    except Exception:
-        value = ""
-    return value or os.environ.get("VOYAGE_API_KEY", "")
+
+    from oapw.project import secrets
+    return secrets.get_secret("oapw:llm", VOYAGE_SECRET) or os.environ.get("VOYAGE_API_KEY", "")
 
 
 def set_voyage_key(value: str) -> None:
-    import keyring
-    value = (value or "").strip()
-    if value:
-        keyring.set_password("oapw:llm", VOYAGE_SECRET, value)
-    else:
-        try:
-            keyring.delete_password("oapw:llm", VOYAGE_SECRET)
-        except Exception:
-            pass
+    from oapw.project import secrets
+    secrets.set_secret("oapw:llm", VOYAGE_SECRET, (value or "").strip())
 
 
 def batches(texts: list[str], max_tokens: int = _MAX_TOKENS) -> list[list[int]]:
