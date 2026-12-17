@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin, urlparse
 
 import oapw.prompts as prompts
 from oapw.project import Persona, current, persona_secret
@@ -24,6 +25,83 @@ CONFIDENCE_FLOOR = 0.6   # below this a model verdict counts as unverified
 
 class LoginError(RuntimeError):
     pass
+
+
+async def policy_request(ctx: AgentContext, method: str, url: str, headers: dict[str, str] | None = None,
+                         data: Any = None, timeout: int = 20000) -> tuple[int, str, str]:
+    """A Playwright request-client call with every redirect hop re-checked against the policy.
+
+    The request client does not pass through browser routing, so redirects are followed manually:
+    each hop is policy-checked, and the Authorization header never rides to a different host.
+    Returns (status, body text, final URL). Raises PolicyViolation when a hop is refused.
+    """
+    from oapw.team.policy import REDIRECT_STATUSES, PolicyViolation
+    headers = dict(headers or {})
+    current_method, current_url, current_data = method.upper(), url, data
+    for hop in range(6):
+        if isinstance(current_data, str):
+            body = current_data
+        elif isinstance(current_data, dict):
+            import json as _json
+            body = _json.dumps(current_data)
+        else:
+            body = ""
+        if hop == 0:
+            decision = ctx.policy.check(current_method, current_url, headers, body)
+            if not decision.allowed:
+                ctx.policy.enforce(current_method, current_url, headers, body)
+                raise PolicyViolation(decision.reason)
+        else:
+            decision = ctx.policy.enforce(current_method, current_url, headers, body)
+            if not decision.allowed:
+                raise PolicyViolation(decision.reason)
+        kwargs: dict[str, Any] = {"method": current_method, "headers": headers, "timeout": timeout,
+                                  "max_redirects": 0}
+        if current_data is not None and current_method != "GET":
+            kwargs["data"] = current_data
+        resp = await ctx.browser_context.request.fetch(current_url, **kwargs)  # type: ignore[union-attr]
+        location = resp.headers.get("location", "")
+        if resp.status not in REDIRECT_STATUSES or not location:
+            return resp.status, await resp.text(), current_url
+        next_url = urljoin(current_url, location)
+        if (urlparse(next_url).hostname or "") != (urlparse(current_url).hostname or ""):
+            headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "cookie")}
+        if resp.status == 303 and current_method != "HEAD":
+            current_method = "GET"
+        elif resp.status in (301, 302) and current_method == "POST":
+            current_method = "GET"
+        if current_method == "GET":
+            current_data = None
+        current_url = next_url
+    raise PolicyViolation(f"too many redirects from {url}")
+
+
+def _sign_in_origin_hosts(env, persona: Persona, login_cfg) -> set[str]:
+    """Hosts a sign-in may legitimately be on when credentials are typed."""
+    hosts = {h.lower() for h in (getattr(env, "hosts", None) or [])}
+    for url in (getattr(env, "web_url", ""), getattr(env, "login_url", ""), getattr(env, "api_url", "")):
+        host = urlparse(url or "").hostname
+        if host:
+            hosts.add(host.lower())
+    for url in (getattr(env, "services", None) or {}).values():
+        host = urlparse(url or "").hostname
+        if host:
+            hosts.add(host.lower())
+    start_host = urlparse(login_start_url(env, persona, login_cfg)).hostname
+    if start_host:
+        hosts.add(start_host.lower())
+    hosts |= {h.strip().lower() for h in (getattr(env, "login_hosts", None) or []) if h.strip()}
+    hosts.add("login.microsoftonline.com")          # shared Microsoft sign-in host (tenant in path)
+    return hosts
+
+
+def assert_sign_in_origin(url: str, env, persona: Persona, login_cfg=None) -> None:
+    """Refuse to type credentials anywhere but the environment or a pinned sign-in host."""
+    host = (urlparse(url).hostname or "").lower()
+    if host and host in _sign_in_origin_hosts(env, persona, login_cfg):
+        return
+    raise LoginError(f"sign-in reached an unexpected origin ({host or url}): "
+                     "credentials were not typed. Pin the sign-in host in the project settings if it is yours.")
 
 
 def choose_persona(ctx: AgentContext, role: str = "") -> Persona | None:
@@ -70,6 +148,7 @@ async def sign_in(page, env, persona: Persona, password: str, login_cfg=None) ->
     cfg = login_cfg
     await page.goto(login_start_url(env, persona, cfg), wait_until="domcontentloaded")
     await _settle(page)
+    assert_sign_in_origin(page.url, env, persona, cfg)
 
     pw_sel = (cfg.password_selector if cfg and cfg.password_selector else "input[type=password]") + ":visible"
     user_sel = (cfg.username_selector + ":visible") if cfg and cfg.username_selector else _USER_FIELD
@@ -78,12 +157,15 @@ async def sign_in(page, env, persona: Persona, password: str, login_cfg=None) ->
         if await link.count():
             await link.click()
             await _settle(page)
+            assert_sign_in_origin(page.url, env, persona, cfg)
     for _ in range(2):                       # one-step or two-step forms
+        assert_sign_in_origin(page.url, env, persona, cfg)
         pw = page.locator(pw_sel).first
         user = page.locator(user_sel).first
         if await pw.count():
             if await user.count() and not await user.input_value():
                 await user.fill(persona.username)
+            assert_sign_in_origin(page.url, env, persona, cfg)
             await pw.fill(password)
             await _click_submit(page, cfg.submit_selector if cfg else "")
             break

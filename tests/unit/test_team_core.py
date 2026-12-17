@@ -114,7 +114,9 @@ def test_policy_allows_sign_in_through_an_identity_provider_only():
         for op in ("SignUp", "ChangePassword", "UpdateUserAttributes", "DeleteUser", "ForgotPassword"):
             assert not p.check("POST", cognito, target(op)).allowed, op
         assert not p.check("POST", cognito).allowed             # no operation named: blocked
-    writer = Policy(env=_qa(), agent="functional", may_write=True)
+    from dataclasses import replace
+    pinned = replace(_qa(), login_hosts=("acme.us.auth0.com", "acme.okta.com"))
+    writer = Policy(env=pinned, agent="functional", may_write=True)
     assert writer.check("POST", "https://acme.us.auth0.com/oauth/token").allowed
     assert writer.check("POST", "https://login.microsoftonline.com/tenant/oauth2/v2.0/token").allowed
     assert writer.check("POST", "https://acme.okta.com/api/v1/authn").allowed
@@ -122,6 +124,15 @@ def test_policy_allows_sign_in_through_an_identity_provider_only():
     assert not writer.check("POST", "https://acme.okta.com/api/v1/users").allowed
     assert not writer.check("POST", "https://cognito-idp.evil.example.com/").allowed   # look-alike host
     assert not writer.check("GET", "https://app.acme-portal.com/oauth2/token").allowed  # production still wins
+    # Tenant providers must be pinned by exact host: another tenant is refused.
+    assert not writer.check("POST", "https://other.us.auth0.com/oauth/token").allowed
+    assert writer.check("POST", "https://acme.us.auth0.com/u/login").allowed
+    unpinned = Policy(env=_qa(), agent="functional", may_write=True)
+    assert not unpinned.check("POST", "https://acme.us.auth0.com/u/login").allowed
+    # Cognito identity-pool credential minting is not sign-in.
+    p = Policy(env=_qa(), agent="sign-in-check", may_write=False)
+    for op in ("GetId", "GetCredentialsForIdentity", "GetOpenIdToken"):
+        assert not p.check("POST", cognito, target(op)).allowed, op
 
 
 def test_policy_project_sign_in_hosts():

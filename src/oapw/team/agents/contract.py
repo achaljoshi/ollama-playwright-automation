@@ -58,13 +58,19 @@ class Contract(QaAgent):
             ctx.evidence.record("OpenAPI spec available", "unverified", method="deterministic",
                                 explanation="the policy refused the spec URL")
             return AgentResult(verdict="unverified", summary="spec URL refused")
-        resp = await ctx.browser_context.request.get(spec_url, headers=headers, timeout=30000)  # type: ignore[union-attr]
-        text = await resp.text()
+        from oapw.team.agents.common import policy_request
+        from oapw.team.policy import PolicyViolation
+        try:
+            spec_status, text, _final = await policy_request(ctx, "GET", spec_url, headers, timeout=30000)
+        except PolicyViolation as exc:
+            ctx.evidence.record("OpenAPI spec available", "unverified", method="deterministic",
+                                explanation=f"the policy refused a redirect from the spec URL: {exc}")
+            return AgentResult(verdict="unverified", summary="spec redirect refused")
         try:
             spec = openapi.load(text)
         except Exception as exc:
-            ref = ctx.evidence.http("GET", spec_url, resp.status, None, text[:2000])
-            ctx.evidence.record("OpenAPI spec available", "failed", [ref], f"HTTP {resp.status}: {exc}", method="deterministic")
+            ref = ctx.evidence.http("GET", spec_url, spec_status, None, text[:2000])
+            ctx.evidence.record("OpenAPI spec available", "failed", [ref], f"HTTP {spec_status}: {exc}", method="deterministic")
             return AgentResult(verdict="failed", summary="spec could not be read")
         endpoints = openapi.summary(spec)
         spec_ref = ctx.evidence.json("spec_endpoints", endpoints)
@@ -95,8 +101,7 @@ class Contract(QaAgent):
             checked += 1
             start = time.monotonic()
             try:
-                r = await ctx.browser_context.request.get(url, headers={k: v for k, v in headers.items()}, timeout=20000)  # type: ignore[union-attr]
-                status, body = r.status, await r.text()
+                status, body, _final = await policy_request(ctx, "GET", url, dict(headers))
             except Exception as exc:
                 ref = ctx.evidence.text("call_error", f"GET {url}: {type(exc).__name__}: {exc}")
                 ctx.evidence.record(f"GET {op['path']} answers", "failed", [ref], f"{type(exc).__name__}: {exc}",

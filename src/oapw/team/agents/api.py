@@ -62,15 +62,14 @@ class ApiTester(QaAgent):
     needs_browser = True   # for signing in and reusing the session
 
     async def _call(self, ctx: AgentContext, check: ApiCheck, url: str) -> tuple[int, str, float]:
+        from oapw.team.agents.common import policy_request
         headers = {"accept": "application/json"}
         if ctx.extra.get("authorization"):
             headers["authorization"] = ctx.extra["authorization"]
-        kwargs: dict[str, Any] = {"method": check.method, "headers": headers, "timeout": 20000}
-        if check.body is not None and check.method != "GET":
-            kwargs["data"] = check.body
+        data = check.body if check.body is not None and check.method != "GET" else None
         start = time.monotonic()
-        resp = await ctx.browser_context.request.fetch(url, **kwargs)  # type: ignore[union-attr]
-        return resp.status, await resp.text(), (time.monotonic() - start) * 1000
+        status, body, _final = await policy_request(ctx, check.method, url, headers, data)
+        return status, body, (time.monotonic() - start) * 1000
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         from oapw.team import case_data
@@ -121,6 +120,14 @@ class ApiTester(QaAgent):
             for c in case.criteria or [case.title]:
                 ctx.evidence.record(c, "unverified", [ref], f"could not sign in: {exc}", method="deterministic")
             return AgentResult(verdict="unverified", summary=f"not run: {exc}")
+        except Exception as exc:
+            from oapw.team.policy import PolicyViolation
+            if not isinstance(exc, PolicyViolation):
+                raise
+            ref = ctx.evidence.text("policy", f"{check.method} {url}\nrefused: {exc}")
+            for c in case.criteria or [case.title]:
+                ctx.evidence.record(c, "unverified", [ref], f"not sent: {exc}", method="deterministic")
+            return AgentResult(verdict="unverified", summary=f"not sent: {exc}")
 
         ref = ctx.evidence.http(check.method, url, status, check.body, body, ms)
         try:

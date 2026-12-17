@@ -111,6 +111,17 @@ setup('sign in', async ({{ page }}) => {{
     return;                                    // the tests run signed out
   }}
   await page.goto(process.env.E2E_LOGIN_URL || {json.dumps(login_path or "/")});
+  // Credentials are typed only on the environment or a pinned sign-in host (E2E_LOGIN_HOSTS).
+  const allowedHosts = new Set(['login.microsoftonline.com',
+    ...(process.env.E2E_LOGIN_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean)]);
+  for (const u of [process.env.E2E_BASE_URL, process.env.E2E_LOGIN_URL]) {{
+    if (u) {{ try {{ allowedHosts.add(new URL(u).hostname); }} catch {{}} }}
+  }}
+  const assertOrigin = () => {{
+    const host = new URL(page.url()).hostname;
+    if (!allowedHosts.has(host)) throw new Error(`sign-in reached an unexpected origin ${{host}}: credentials were not typed`);
+  }};
+  assertOrigin();
   const pw = page.locator({pw}).first();
   const user = page.locator({user}).first();
   if (!(await pw.isVisible().catch(() => false)) && (await user.isVisible().catch(() => false))) {{
@@ -118,7 +129,9 @@ setup('sign in', async ({{ page }}) => {{
     await page.locator({submit}).first().click();
   }}
   await pw.waitFor();
+  assertOrigin();
   if (await user.isVisible().catch(() => false)) await user.fill(username);
+  assertOrigin();
   await pw.fill(password);
   await page.locator({submit}).first().click();
   await expect(page.locator({pw})).toHaveCount(0, {{ timeout: 30_000 }});
@@ -131,9 +144,13 @@ setup('sign in', async ({{ page }}) => {{
 // E2E_READ_ONLY=1: every POST/PUT/PATCH/DELETE is aborted (shared, read-only environments).
 const blocked = (process.env.E2E_BLOCK_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
 const readOnly = process.env.E2E_READ_ONLY === '1';
-const loginWrite = /\\/(auth|login|logout|signin|sign-in|token|oauth2?|session)(\\/|$|\\?)/i;
+// Sign-in writes only: exact sign-in path shapes. Account deletion, password changes,
+// registration and token minting are never sign-in.
+const loginWrite = /\\/(login|signin|sign-in|logout|signout|sign-out|authn)(\\/|$|\\?)|\\/(api|auth|oauth2?|connect|openid-connect)\\/token(\\/|$|\\?)/i;
+const neverLogin = /\\/(delete|destroy|register|signup|sign-up|mint|change-password|reset-password|forgot-password)(\\/|$|\\?)|\\/password\\/(change|reset|forgot|update)(\\/|$|\\?)/i;
 // AWS Cognito signs in (and refreshes sessions) through one URL; the operation is in a header.
-const cognitoSignIn = /\\.(InitiateAuth|RespondToAuthChallenge|GetUser|GetTokensFromRefreshToken|RevokeToken|GlobalSignOut|GetId|GetCredentialsForIdentity)$/;
+// Identity-pool operations that mint credentials are deliberately absent.
+const cognitoSignIn = /\\.(InitiateAuth|RespondToAuthChallenge|GetUser|GetTokensFromRefreshToken|RevokeToken|GlobalSignOut)$/;
 
 export const test = base.extend({
   page: async ({ page }, use) => {
@@ -144,7 +161,8 @@ export const test = base.extend({
       const host = new URL(req.url()).hostname;
       if (host === '169.254.169.254' || host === 'metadata.google.internal') return route.abort('blockedbyclient');
       if (blocked.some((b) => host === b || host.endsWith('.' + b))) return route.abort('blockedbyclient');
-      const signIn = loginWrite.test(new URL(req.url()).pathname) || cognitoSignIn.test(req.headers()['x-amz-target'] || '');
+      const path = new URL(req.url()).pathname;
+      const signIn = !neverLogin.test(path) && (loginWrite.test(path) || cognitoSignIn.test(req.headers()['x-amz-target'] || ''));
       if (readOnly && req.method() !== 'GET' && req.method() !== 'HEAD' && !signIn) {
         return route.abort('blockedbyclient');
       }

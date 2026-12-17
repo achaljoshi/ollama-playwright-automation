@@ -64,25 +64,28 @@ class LightLoad(QaAgent):
         urls = [u for u in dict.fromkeys(urls) if ctx.policy.enforce("GET", u).allowed][:15]
         cookies = {c["name"]: c["value"] for c in await ctx.browser_context.cookies()}  # type: ignore[union-attr]
         headers = {"authorization": ctx.extra["authorization"]} if ctx.extra.get("authorization") else {}
+        if cookies:
+            headers["cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
         timings: dict[str, list[float]] = {u: [] for u in urls}
         errors: dict[str, int] = {u: 0 for u in urls}
         stop_at = time.monotonic() + seconds
 
         async def user(n: int, client: httpx.AsyncClient) -> None:
+            from oapw.team.policy import PolicyViolation, fetch
             i = n
             while time.monotonic() < stop_at:
                 url = urls[i % len(urls)]
                 i += 1
                 start = time.monotonic()
                 try:
-                    r = await client.get(url)
+                    r = await fetch(client, "GET", url, policy=ctx.policy, headers=headers)
                     timings[url].append((time.monotonic() - start) * 1000)
                     if r.status_code >= 400:
                         errors[url] += 1
-                except httpx.HTTPError:
+                except (httpx.HTTPError, PolicyViolation):
                     errors[url] += 1
 
-        async with httpx.AsyncClient(timeout=30, cookies=cookies, headers=headers, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=30) as client:
             await asyncio.gather(*(user(n, client) for n in range(users)))
         summary = {}
         proposals = {}

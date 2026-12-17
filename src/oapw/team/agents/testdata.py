@@ -118,13 +118,17 @@ class TestData(QaAgent):
                 if ctx.extra.get("authorization"):
                     headers["authorization"] = ctx.extra["authorization"]
                 start = time.monotonic()
-                kwargs: dict[str, Any] = {"method": req.method.upper(), "headers": headers, "timeout": 30000}
-                if body is not None:
-                    kwargs["data"] = body
-                resp = await ctx.browser_context.request.fetch(url, **kwargs)  # type: ignore[union-attr]
-                text = await resp.text()
-                ref = ctx.evidence.http(req.method, url, resp.status, body, text, (time.monotonic() - start) * 1000)
-                ok = 200 <= resp.status < 300 or (phase == "teardown" and resp.status == 404)
+                from oapw.team.agents.common import policy_request
+                from oapw.team.policy import PolicyViolation
+                try:
+                    status, text, _final = await policy_request(ctx, req.method.upper(), url, headers, body,
+                                                                timeout=30000)
+                except PolicyViolation as exc:
+                    ref = ctx.evidence.text("refused", f"{req.method} {url}\n{exc}")
+                    ctx.evidence.record(label, "unverified", [ref], f"not sent: {exc}", method="deterministic")
+                    continue
+                ref = ctx.evidence.http(req.method, url, status, body, text, (time.monotonic() - start) * 1000)
+                ok = 200 <= status < 300 or (phase == "teardown" and status == 404)
                 saved = []
                 if ok and req.save:
                     try:
@@ -139,7 +143,7 @@ class TestData(QaAgent):
                         else:
                             values[var] = str(value)
                             saved.append(f"{var} = {value}")
-                ctx.evidence.record(label, "passed" if ok else "failed", [ref], f"HTTP {resp.status}"
+                ctx.evidence.record(label, "passed" if ok else "failed", [ref], f"HTTP {status}"
                                     + (f"; saved {', '.join(saved)}" if saved else ""), method="deterministic")
                 if ok:
                     done.append(label)

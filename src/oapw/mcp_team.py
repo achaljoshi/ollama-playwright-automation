@@ -365,6 +365,9 @@ async def _act(sid: str, what: str, action: Any) -> str:
 async def browser_go(session: str, url: str) -> str:
     s = _session(session)
     target = url if url.startswith("http") else s.env.web_url.rstrip("/") + "/" + url.lstrip("/")
+    decision = s.policy.enforce("GET", target)
+    if not decision.allowed:
+        return f"go to {target} refused by policy: {decision.reason}\n\n" + await s.state()
     return await _act(session, f"go to {target}", lambda s: s.page.goto(target, timeout=30_000))
 
 

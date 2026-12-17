@@ -107,8 +107,12 @@ async def read_version(env_name: str) -> tuple[str, str]:
         raise VersionError("no version URL and no web app URL")
     if is_prod_host(urlparse(url).hostname):
         raise VersionError("that URL is a production host")
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"Accept": "application/json, text/html"}) as c:
-        r = await c.get(url)
+    from oapw.team.policy import PolicyViolation, fetch
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await fetch(c, "GET", url, headers={"Accept": "application/json, text/html"})
+    except PolicyViolation as exc:
+        raise VersionError(f"the URL's redirect was refused: {exc}") from exc
     if is_prod_host(urlparse(str(r.url)).hostname):
         raise VersionError("the URL redirected to a production host")
     if r.status_code >= 400:

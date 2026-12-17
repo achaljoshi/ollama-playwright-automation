@@ -238,7 +238,8 @@ class Project:
     production_hosts: list[str] = field(default_factory=list)   # host suffixes that are production
     login_paths: list[str] = field(default_factory=list)        # extra regexes for login endpoints
     extra_write_hosts: list[str] = field(default_factory=list)
-    login_hosts: list[str] = field(default_factory=list)       # sign-in hosts outside the environments (e.g. Keycloak)
+    login_hosts: list[str] = field(default_factory=list)       # pinned sign-in hosts: exact IdP tenants (e.g. acme.us.auth0.com, Keycloak)
+    read_hosts: list[str] = field(default_factory=list)        # extra hosts agents may read from (asset/CDN suffixes)
     key_pages: list[str] = field(default_factory=list)        # paths the page-level agents visit
     service_aliases: dict[str, str] = field(default_factory=dict)   # short name -> service key ("admin": "admin_web")
     # How much the agents trust each knowledge source when ranking and when sources disagree.

@@ -291,9 +291,14 @@ async def test(project: Project, conn: ConnectorConfig) -> str:
 
     if conn.type == "webpage":
         import httpx
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as c:
+
+        from oapw.team.policy import PolicyViolation, fetch
+        async with httpx.AsyncClient(timeout=20) as c:
             for url in _list(conn, "urls"):
-                r = await c.get(url)
+                try:
+                    r = await fetch(c, "GET", url)
+                except PolicyViolation as exc:
+                    raise ConnectorError(f"{url}: {exc}") from exc
                 if r.status_code >= 400:
                     raise ConnectorError(f"{url} answered {r.status_code}")
         return f"{len(_list(conn, 'urls'))} page(s) reachable"
@@ -423,7 +428,8 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
         from oapw.knowledge.documents import DocumentError, ingest_document, reconcile_documents
         token = await _graph_token(conn, secrets["client_secret"])
         limit = int(_setting(conn, "max_files") or 300)
-        async with httpx.AsyncClient(timeout=60, headers={"Authorization": f"Bearer {token}"}, follow_redirects=True) as c:
+        from oapw.team.policy import PolicyViolation, fetch
+        async with httpx.AsyncClient(timeout=60, headers={"Authorization": f"Bearer {token}"}) as c:
             site = await _graph_site(c, conn)
             files = await _sharepoint_files(c, site["id"], _setting(conn, "folder"), limit)
             log(f"SharePoint: {len(files)} supported file(s) in '{_setting(conn, 'folder') or 'the library'}'")
@@ -431,7 +437,12 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
             for item in files:
                 path = (item.get("parentReference", {}).get("path", "").split("root:")[-1] + "/" + item["name"]).lstrip("/")
                 listed.add(path)
-                dl = await c.get(f"https://graph.microsoft.com/v1.0/sites/{site['id']}/drive/items/{item['id']}/content")
+                try:
+                    dl = await fetch(c, "GET", f"https://graph.microsoft.com/v1.0/sites/{site['id']}/drive/items/{item['id']}/content")
+                except PolicyViolation as exc:
+                    log(f"  ✗ {path}: download refused ({exc})")
+                    summary["errors"] += 1
+                    continue
                 if dl.status_code != 200:
                     log(f"  ✗ {path}: download failed ({dl.status_code})")
                     summary["errors"] += 1
@@ -480,10 +491,15 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
             reconcile_documents,
         )
         urls = _list(conn, "urls")
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
+        from oapw.team.policy import PolicyViolation, fetch
+        async with httpx.AsyncClient(timeout=30) as c:
             for url in urls:
                 try:
-                    page = await c.get(url)
+                    page = await fetch(c, "GET", url)
+                except PolicyViolation as exc:
+                    log(f"  ✗ {url}: redirect refused ({exc})")
+                    summary["errors"] += 1
+                    continue
                 except httpx.HTTPError as exc:
                     log(f"  ✗ {url}: {type(exc).__name__}")
                     summary["errors"] += 1
