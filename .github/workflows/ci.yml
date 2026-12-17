@@ -37,7 +37,7 @@ jobs:
             venv-${{ runner.os }}-${{ matrix.python-version }}-
 
       - name: Install dependencies
-        run: poetry install --no-interaction
+        run: poetry install --no-interaction --extras cloud
 
       - name: Install Playwright browsers
         run: poetry run playwright install chromium --with-deps

@@ -161,7 +161,7 @@ class VoyageEmbeddings:
             try:
                 import voyageai
             except ImportError as exc:
-                raise EmbeddingError("the Voyage SDK is not installed (poetry install -E knowledge)") from exc
+                raise EmbeddingError("the Voyage SDK is not installed (poetry install)") from exc
             key = self._key or voyage_key()
             if not key:
                 raise EmbeddingError("save the Voyage AI key on the System page first")

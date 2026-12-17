@@ -39,11 +39,11 @@ tree-sitter-java = "^0.23.5"
 tree-sitter-go = "^0.25.0"
 
 [tool.poetry.extras]
-knowledge = ["chromadb", "docling"]
+knowledge = ["docling"]                 # rich documents (PDF, Word, PowerPoint); the vector store itself is always installed
 allure = ["allure-pytest"]
 visual = ["Pillow"]
 cloud = ["anthropic", "openai"]
-full = ["chromadb", "docling", "allure-pytest", "Pillow", "anthropic", "openai"]
+full = ["docling", "allure-pytest", "Pillow", "anthropic", "openai"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.2"

@@ -205,7 +205,7 @@ class KnowledgeStore:
                 import chromadb
             except ImportError as exc:
                 raise KnowledgeStoreUnavailable(
-                    "chromadb is not installed. Run: poetry install -E knowledge"
+                    "chromadb is not installed. Run: poetry install"
                 ) from exc
             if self._data_dir:
                 self._client = chromadb.PersistentClient(

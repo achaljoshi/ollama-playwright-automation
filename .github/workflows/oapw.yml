@@ -48,7 +48,7 @@ jobs:
         run: pip install poetry
 
       - name: Install dependencies
-        run: poetry install --with dev
+        run: poetry install --with dev --extras cloud
 
       - name: Install Playwright browsers
         run: poetry run playwright install chromium --with-deps
