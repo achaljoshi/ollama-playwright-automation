@@ -118,10 +118,19 @@ def _from_project(project: Project, name: str) -> EnvProfile:
     )
 
 
-def load_env(name: str) -> EnvProfile:
-    """Return the profile for a test environment. Production is refused."""
+def load_env(name: str, _for_run: bool = True) -> EnvProfile:
+    """Return the profile for a test environment. Production is refused.
+
+    A bundle-imported project still in quarantine refuses to run until its network destinations
+    and write permissions are confirmed (``_for_run=False`` is for validation-only callers).
+    """
     project = current()
     if project is not None:
+        if _for_run:
+            from oapw.project.bundle import is_quarantined
+            if is_quarantined(project.slug, "network") or is_quarantined(project.slug, "write_permissions"):
+                raise EnvError(f"Project '{project.slug}' was imported from a bundle and is quarantined: "
+                               "confirm its network destinations and write permissions before running tests.")
         return _from_project(project, name)
 
     _load_dotenv()

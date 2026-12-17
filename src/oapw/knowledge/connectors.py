@@ -247,8 +247,17 @@ async def _sharepoint_files(client, site_id: str, folder: str, limit: int) -> li
 
 # ── Test and sync ─────────────────────────────────────────────────────────────
 
+def _assert_network_confirmed(project: Project) -> None:
+    from oapw.project.bundle import BundleError, assert_category_confirmed
+    try:
+        assert_category_confirmed(project.slug, "network")
+    except BundleError as exc:
+        raise ConnectorError(str(exc)) from exc
+
+
 async def test(project: Project, conn: ConnectorConfig) -> str:
     """A one-line success message, or ConnectorError with the reason."""
+    _assert_network_confirmed(project)
     gaps = missing(project, conn)
     if gaps:
         raise ConnectorError("missing: " + ", ".join(gaps))
@@ -335,6 +344,7 @@ def incremental_jql(jql: str, since: str) -> str:
 
 async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = False) -> dict[str, Any]:
     """Import this connector's content into the active project's knowledge base."""
+    _assert_network_confirmed(project)
     gaps = missing(project, conn)
     if gaps:
         raise ConnectorError("missing: " + ", ".join(gaps))

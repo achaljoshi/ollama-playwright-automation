@@ -344,7 +344,28 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         async def work(log, cancel):
             return await bundle.import_bundle(data, slug, log)
 
-        return h.jobs.start("import", f"Import project {slug}", work).view()
+        return h.jobs.start("import", f"Import project {slug} (quarantined until confirmed)", work).view()
+
+    @app.get("/api/projects/{slug}/bundle-diff")
+    async def project_bundle_diff(slug: str) -> dict:
+        from oapw.project import bundle
+        state = bundle.quarantine_state(slug)
+        if state is None:
+            raise HTTPException(404, f"Project '{slug}' was not imported from a bundle.")
+        return {"slug": slug, "confirmed": state.get("confirmed") or [],
+                "quarantined": bundle.is_quarantined(slug), "diff": state.get("diff") or {}}
+
+    @app.post("/api/projects/{slug}/confirm-bundle")
+    async def project_confirm_bundle(slug: str, request: Request) -> dict:
+        from oapw.project import bundle
+        body = await request.json()
+        categories = body.get("categories") or list(bundle.CATEGORIES)
+        try:
+            state = bundle.confirm_quarantine(slug, categories)
+        except bundle.BundleError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"slug": slug, "confirmed": state.get("confirmed") or [],
+                "quarantined": bundle.is_quarantined(slug)}
 
 
 def register_integrations(app: FastAPI, h) -> None:  # noqa: C901

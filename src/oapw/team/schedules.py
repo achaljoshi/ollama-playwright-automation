@@ -74,7 +74,7 @@ def save(data: dict[str, Any]) -> Schedule:
     if every and every < 15:
         raise ValueError("Run at most every 15 minutes.")
     from oapw.team.envs import load_env
-    env = load_env(data.get("env", "")).name                 # refuses production
+    env = load_env(data.get("env", ""), _for_run=False).name   # refuses production; saving is not running
     conn = connect()
     try:
         conn.execute("BEGIN IMMEDIATE")

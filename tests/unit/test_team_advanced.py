@@ -472,6 +472,9 @@ def test_bundle_round_trip_without_secrets(monkeypatch):
     slug = asyncio.run(bundle.import_bundle(data, "acme-copy", lambda m: None))
     assert slug == "acme-copy" and projects.current().slug == "acme-copy"
     assert [c.title for c in suite.list_cases()] == ["Pay"] and added == ["learned:1"]
+    assert bundle.is_quarantined("acme-copy") and lessons.list_all() == []     # lessons held in quarantine
+    bundle.confirm_quarantine("acme-copy", bundle.CATEGORIES, lambda m: None)
+    assert not bundle.is_quarantined("acme-copy")
     assert lessons.list_all()[0]["note"] == "rounding is fine"
     with pytest.raises(bundle.BundleError):
         bundle.read_manifest(b"not a zip")
