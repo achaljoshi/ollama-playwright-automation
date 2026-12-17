@@ -1,0 +1,397 @@
+"""The QA Agent Team as an MCP server, so Claude Code's own agents can design tests from the knowledge base.
+
+``qa-team mcp`` speaks the Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0). Claude
+Code starts it from the repository's ``.mcp.json``; the subagents in ``.claude/agents`` use its tools.
+The thinking runs in Claude Code (on the owner's Claude plan); this server gives it what only this app
+has: the project's knowledge base (Voyage search, keyword search, reranking), its environments, roles
+and test data, and the owner's approvals.
+
+Tools:
+  story_context     the story, the project's test environments, roles, known test data and data
+                    rules, and the tagged sources the app gathers for a design (STORY, JIRA-n, CODE-n …)
+  kb_search         search the knowledge base; new results are tagged and can be cited
+  kb_fetch          a ticket or a code file (with its rules chunk) by key or path; tagged too
+  ask_kb            sources for a question, numbered, for answers with citations
+  save_test_design  check a design, keep only real citations, fill its test data the way the app does,
+                    save it in the project folder and open an approval card for the owner
+
+and, from ``mcp_team``, runs (start, status, evidence), policy-guarded browser sessions, the reviewer's
+verdicts, bug drafts, knowledge proposals, Jira comments, bug re-tests, automation and the audit.
+
+Nothing here reaches production: only the project's test environments are listed, and saving a design
+runs nothing. Secrets never leave the keyring (test users are listed by name and role only).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+PROTOCOL = "2025-06-18"
+SERVER = {"name": "qa-team", "version": "1"}
+OUTPUT_LIMIT = 60_000          # characters a tool returns (Claude Code caps tool output at ~25k tokens)
+SOURCE_BUDGET = 40_000         # characters of tagged sources in story_context (the rest: story, roles, data)
+SOURCES = ["any", "jira", "code", "confluence", "learned", "document"]
+
+
+# ── The knowledge base, as the app's designer sees it ────────────────────────
+
+class _Context:
+    """The parts of an agent context that design_sources uses."""
+
+    def __init__(self) -> None:
+        from oapw.knowledge.rag import get_rag_retriever
+        self.rag = get_rag_retriever()
+        self.llm = None
+
+    async def kb_snippets(self, query: str, top_k: int | None = None, source: str | None = None,
+                          where: dict | None = None) -> list[Any]:
+        return await self.rag.retrieve(query, source=source, top_k=top_k or 6, where=where)
+
+
+def _limits() -> Any:
+    from oapw.team.design_sources import LARGE, Limits
+    return Limits(LARGE.caps, SOURCE_BUDGET, 2_500, 4, 3, 12)
+
+
+class _Design:
+    """One story being designed: its text and the tagged sources found so far."""
+
+    def __init__(self, key: str, title: str, ticket: str, sources: list[Any]) -> None:
+        from oapw.team.design_sources import Book
+        self.key, self.title, self.ticket, self.sources = key, title, ticket, sources
+        self.book = Book(_Context(), self.sources, title, ticket, _limits())
+
+
+_designs: dict[str, _Design] = {}
+
+
+def _folder() -> Path:
+    from oapw.project import current
+    project = current()
+    if project is None:
+        raise ToolError("No active project: run `qa-team project use <name>` first.")
+    path = Path(project.folder) / "designs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _save_sources(d: _Design) -> None:
+    data = {"key": d.key, "title": d.title, "ticket": d.ticket, "sources": [asdict(s) for s in d.sources]}
+    (_folder() / f"{d.key}.sources.json").write_text(json.dumps(data))
+
+
+def _load_design(key: str) -> _Design:
+    key = key.strip().upper()
+    if key in _designs:
+        return _designs[key]
+    path = _folder() / f"{key}.sources.json"
+    if not path.exists():
+        raise ToolError(f"Call story_context for {key} first.")
+    from oapw.team.design_sources import Source
+    data = json.loads(path.read_text())
+    d = _Design(key, data["title"], data["ticket"], [Source(**s) for s in data["sources"]])
+    _designs[key] = d
+    return d
+
+
+class ToolError(Exception):
+    pass
+
+
+def _environment(name: str = "") -> Any:
+    from oapw.project import current
+    project = current()
+    envs = project.test_environments if project else []
+    if not envs:
+        raise ToolError("The project has no test environment (production is never used).")
+    if name:
+        for e in envs:
+            if e.name.lower() == name.lower():
+                return e
+        raise ToolError(f"'{name}' is not a test environment of this project: {', '.join(e.name for e in envs)}")
+    return envs[0]
+
+
+# ── Tools ─────────────────────────────────────────────────────────────────────
+
+async def story_context(story: str, environment: str = "") -> str:
+    from oapw.project import current
+    from oapw.team import case_data, design_sources
+    from oapw.team.agents.orchestrator import fetch_ticket
+    key = story.strip().upper()
+    ticket = await fetch_ticket(key)
+    if not ticket:
+        raise ToolError(f"{key} is not in the knowledge base and could not be fetched from Jira.")
+    first = ticket.split("\n", 1)[0]
+    title = first.split(":", 1)[1].strip() if first.startswith("JIRA ") and ":" in first else first
+    sources = await design_sources.gather(_Context(), title, ticket, title, ["functional", "api"], _limits())
+    d = _Design(key, title, ticket, sources)
+    _designs[key] = d
+    _save_sources(d)
+
+    project, env = current(), _environment(environment)
+    if project is None:
+        raise ToolError("No active project: run `qa-team project use <name>` first.")
+    lines = [f"# {key}: {title}", "", "## The story", ticket.strip(), ""]
+    lines += ["## Test environments (production is never tested)"]
+    for e in project.test_environments:
+        urls = ", ".join(f"{k}: {v}" for k, v in e.services.items())
+        lines.append(f"- {e.name}{' (default)' if e.name == env.name else ''}: {urls}")
+    lines += ["", f"## Roles and test users in {env.name} (passwords stay in the keyring)"]
+    for r in project.roles:
+        users = [p.name for p in project.personas_for(env.name) if (p.role or p.name) == r.name]
+        line = f"- {r.name}" + (f": {r.description}" if r.description else "")
+        if r.can_access:
+            line += f" | can reach: {', '.join(r.can_access[:12])}"
+        if r.cannot_access:
+            line += f" | must not reach: {', '.join(r.cannot_access[:12])}"
+        lines.append(line + (f" | users: {', '.join(users)}" if users else " | no test user here"))
+    known = project.known_for(env.name)
+    lines += ["", f"## Known test data in {env.name} (records that already exist; use these names)"]
+    lines += [f"- {k}: {desc or 'no description'}" for k, (_, desc) in sorted(known.items())] or ["- none saved yet"]
+    lines += ["", "## Data rules for generated inputs (DataNeed.rule)"]
+    lines += [f"- {k}: {v}" for k, v in case_data.RULES.items()]
+    lines += ["", "## Sources (cite these tags; search for more with kb_search / kb_fetch)",
+              design_sources.render(sources)]
+    return "\n".join(lines)
+
+
+async def kb_search(story: str, query: str, source: str = "any", bugs_only: bool = False, top_k: int = 6) -> str:
+    d = _load_design(story)
+    if source not in SOURCES:
+        raise ToolError(f"source is one of {', '.join(SOURCES)}")
+    out = await d.book.search(query, source, bugs_only, top_k)
+    _save_sources(d)
+    return out
+
+
+async def kb_fetch(story: str, ref: str) -> str:
+    d = _load_design(story)
+    out = await d.book.fetch(ref)
+    _save_sources(d)
+    return out
+
+
+async def ask_kb(question: str, source: str = "any", top_k: int = 6) -> str:
+    from oapw.knowledge.rag import get_rag_retriever
+    if source not in SOURCES:
+        raise ToolError(f"source is one of {', '.join(SOURCES)}")
+    found = await get_rag_retriever().retrieve(question, source=None if source == "any" else source,
+                                               top_k=max(1, min(top_k, 10)), answer=True)
+    if not found:
+        return "Nothing in the knowledge base matches this question. Answer: I don't know based on the available documents."
+    return "\n\n".join(f"[{i}] {s.title} ({s.source}{', ' + s.url if s.url else ''})\n{s.text[:3000]}"
+                       for i, s in enumerate(found, 1))
+
+
+async def save_test_design(story: str, design: dict[str, Any], environment: str = "") -> str:
+    from pydantic import ValidationError
+
+    from oapw.project import current
+    from oapw.team import approvals, case_data, design_sources
+    from oapw.team.agents.models import CaseSource, TestDesign
+    d = _load_design(story)
+    try:
+        parsed = TestDesign.model_validate(design)
+    except ValidationError as exc:
+        raise ToolError(f"The design does not match the format: {exc}") from exc
+    cases = [c for c in parsed.cases if c.criteria or c.api]
+    if not cases:
+        raise ToolError("No usable cases: every case needs acceptance criteria (or an API check).")
+    env = _environment(environment)
+    project = current()
+    known = project.known_for(env.name) if project else {}
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    story_src = design_sources.story_source(d.title, d.ticket)
+    invented: set[str] = set()
+    out = []
+    for i, case in enumerate(cases, 1):
+        case.id = f"TC{i}"
+        if case.type == "api" and case.api is None:
+            case.type = "functional"
+        tags = [str(t.tag) for t in case.sources]
+        cited = design_sources.cite(tags, d.sources, story_src)
+        invented |= {t for t in tags if t.strip("[] ").upper() not in {c["tag"] for c in cited}}
+        case.sources = [CaseSource(**s) for s in cited]
+        case.kb_refs = [s.title for s in case.sources if s.kind != "story"][:6]
+        out.append(case_data.resolve(case, env=env.name, known=known, run_tag=f"qa-{d.key.lower()}"))
+    missing = sorted({(n.name, n.about) for c in out for n in case_data.missing(c)})
+    record = {"story": d.key, "title": d.title, "environment": env.name, "designed_by": "Claude Code",
+              "saved": stamp, "summary": parsed.summary, "open_questions": parsed.open_questions,
+              "cases": [c.model_dump() for c in out],
+              "sources": [story_src.index()] + [s.index() for s in d.sources]}
+    folder = _folder()
+    path = folder / f"{d.key}-{stamp}.json"
+    path.write_text(json.dumps(record, indent=1))
+    md = folder / f"{d.key}-{stamp}.md"
+    md.write_text(_markdown(record))
+    counts = {k: sum(1 for c in out if c.priority == k) for k in ("high", "medium", "low")}
+    body = (f"{len(out)} test cases for {d.key} ({counts['high']} high, {counts['medium']} medium, "
+            f"{counts['low']} low), designed in Claude Code from the knowledge base.\n\n{parsed.summary}\n\n"
+            + "\n".join(f"- {c.id} [{c.priority}] {c.title}" for c in out)
+            + (f"\n\nTest data still needed: {', '.join(n for n, _ in missing)}" if missing else "")
+            + ("\n\nOpen questions:\n" + "\n".join(f"- {q}" for q in parsed.open_questions)
+               if parsed.open_questions else "")
+            + f"\n\nFull design: {md}")
+    card = approvals.ask("question", "claude_code_designer", f"Review test design for {d.key}", body,
+                         ["Approve the design", "Needs changes"], rec=1,
+                         payload={"design": str(path)}, dedupe_key=f"claude-design:{d.key}:{stamp}")
+    note = [f"Saved {len(out)} cases to {md}", f"Approval card {card} is waiting for the owner."]
+    if invented:
+        note.append(f"Dropped citations that are not in the sources: {', '.join(sorted(invented))}")
+    if missing:
+        note.append("Test data nobody has yet (add it as known test data, or design it as an input): "
+                    + "; ".join(f"{n} ({a})" if a else n for n, a in missing))
+    return "\n".join(note)
+
+
+def _markdown(record: dict[str, Any]) -> str:
+    lines = [f"# Test design: {record['story']} {record['title']}", "",
+             f"Environment: {record['environment']} · designed by {record['designed_by']} · {record['saved']}", "",
+             record["summary"] or "", ""]
+    for c in record["cases"]:
+        lines += [f"## {c['id']} [{c['priority']}, {c['type']}] {c['title']}"]
+        if c.get("role"):
+            lines.append(f"Role: {c['role']}")
+        if c.get("preconditions"):
+            lines.append(f"Preconditions: {c['preconditions']}")
+        if c.get("steps"):
+            lines += ["", "Steps:"] + [f"{i}. {s}" for i, s in enumerate(c["steps"], 1)]
+        if c.get("criteria"):
+            lines += ["", "Expected:"] + [f"- {x}" for x in c["criteria"]]
+        if c.get("data"):
+            lines += ["", "Test data:"] + [f"- {x['name']}: {x['value'] or '(missing)'} ({x['source']})"
+                                           for x in c["data"]]
+        if c.get("sources"):
+            lines += ["", "Sources: " + ", ".join(f"{s['tag']} {s['title']}" for s in c["sources"])]
+        lines.append("")
+    if record["open_questions"]:
+        lines += ["## Open questions"] + [f"- {q}" for q in record["open_questions"]]
+    return "\n".join(lines)
+
+
+# ── Tool definitions ──────────────────────────────────────────────────────────
+
+_STORY = {"type": "string", "description": "The story's Jira key, e.g. ABC-123"}
+_ENV = {"type": "string", "description": "A test environment of the project (default: the first)"}
+TOOLS: dict[str, tuple[Any, str, dict[str, Any]]] = {
+    "story_context": (story_context, (
+        "Start here for a story. Returns the story, the project's test environments, roles and test users "
+        "(names only), known test data, the rules for generated test data, and the knowledge-base sources "
+        "the app gathers for designing its tests, each with a tag (STORY, JIRA-1, CODE-3, CONF-2 …)."),
+        {"type": "object", "properties": {"story": _STORY, "environment": _ENV}, "required": ["story"]}),
+    "kb_search": (kb_search, (
+        "Search the project's knowledge base (Jira, code, Confluence, documents, approved lessons) for what "
+        "the sources do not cover yet: validation rules, error messages, permissions, related bugs. "
+        "New results are tagged so test cases can cite them."),
+        {"type": "object", "properties": {
+            "story": _STORY, "query": {"type": "string"},
+            "source": {"type": "string", "enum": SOURCES, "default": "any"},
+            "bugs_only": {"type": "boolean", "default": False},
+            "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 6}},
+         "required": ["story", "query"]}),
+    "kb_fetch": (kb_fetch, (
+        "Fetch a ticket (ABC-123) or a code file (repo/path/file.ts, optionally :line) from the knowledge "
+        "base, including the file's rules chunk (validation, errors, permission checks). Tagged for citing."),
+        {"type": "object", "properties": {"story": _STORY, "ref": {"type": "string"}},
+         "required": ["story", "ref"]}),
+    "ask_kb": (ask_kb, (
+        "Numbered sources from the knowledge base for a question, for answers that cite them like [1]. "
+        "Returns nothing when the knowledge base does not cover the question."),
+        {"type": "object", "properties": {
+            "question": {"type": "string"},
+            "source": {"type": "string", "enum": SOURCES, "default": "any"},
+            "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 6}},
+         "required": ["question"]}),
+    "save_test_design": (save_test_design, (
+        "Save the finished test design for the owner's review. The design is an object: summary, cases "
+        "(title, type functional|api, priority high|medium|low, role, preconditions, steps, criteria, "
+        "sources: list of tags, data: list of {name, about, kind input|existing, rule, value}), "
+        "open_questions. Citations not in the sources are dropped; test data is filled as the app does."),
+        {"type": "object", "properties": {"story": _STORY, "environment": _ENV,
+                                          "design": {"type": "object"}},
+         "required": ["story", "design"]}),
+}
+
+
+async def call(name: str, args: dict[str, Any]) -> tuple[Any, bool]:
+    """(text or content blocks, is_error) of one tool call."""
+    tools = all_tools()
+    if name not in tools:
+        return f"Unknown tool {name}", True
+    fn = tools[name][0]
+    try:
+        out = await fn(**args)
+    except ToolError as exc:
+        return str(exc), True
+    except TypeError as exc:
+        return f"Bad arguments for {name}: {exc}", True
+    except Exception as exc:
+        return f"{name} failed: {type(exc).__name__}: {exc}"[:1000], True
+    if isinstance(out, str) and len(out) > OUTPUT_LIMIT:
+        out = out[:OUTPUT_LIMIT] + "\n\n[cut here: the rest did not fit]"
+    return out, False
+
+
+# ── JSON-RPC over stdio ───────────────────────────────────────────────────────
+
+async def handle(message: dict[str, Any]) -> dict[str, Any] | None:
+    method, mid = message.get("method"), message.get("id")
+    if mid is None:
+        return None                                    # a notification (initialized, cancelled …)
+    if method == "initialize":
+        asked = (message.get("params") or {}).get("protocolVersion") or PROTOCOL
+        result: dict[str, Any] = {"protocolVersion": asked, "capabilities": {"tools": {}}, "serverInfo": SERVER,
+                                  "instructions": "The QA Agent Team's knowledge base and approvals. "
+                                                  "Start a test design with story_context."}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [{"name": n, "description": d, "inputSchema": s} for n, (_, d, s) in all_tools().items()]}
+    elif method == "tools/call":
+        params = message.get("params") or {}
+        out, is_error = await call(str(params.get("name", "")), dict(params.get("arguments") or {}))
+        content = out if isinstance(out, list) else [{"type": "text", "text": str(out)}]
+        result = {"content": content, "isError": is_error}
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+async def serve(reader: Any = None, write: Any = None) -> None:
+    """Read one JSON-RPC message a line from stdin, answer on stdout. Logs go to stderr only."""
+    import os
+    os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+    loop = asyncio.get_running_loop()
+    readline = reader or (lambda: loop.run_in_executor(None, sys.stdin.readline))
+    out = write or (lambda text: (sys.stdout.write(text + "\n"), sys.stdout.flush()))
+    while True:
+        line = await readline()
+        if not line:
+            return
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            out(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}))
+            continue
+        reply = await handle(message)
+        if reply is not None:
+            out(json.dumps(reply))
+
+
+def all_tools() -> dict[str, tuple[Any, str, dict[str, Any]]]:
+    """The knowledge-base tools plus the run, browser, review, bug, automation and audit tools (mcp_team),
+    joined on first use (mcp_team imports this module)."""
+    if "run_start" not in TOOLS:
+        from oapw import mcp_team
+        TOOLS.update(mcp_team.TOOLS)
+    return TOOLS

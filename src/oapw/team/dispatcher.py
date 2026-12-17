@@ -118,6 +118,11 @@ def _recover_stale() -> None:
             started = dt.datetime.fromisoformat(item.started_at)
         except ValueError:
             continue
+        if item.spec.get("external"):
+            # Driven from Claude Code: never re-run by the app's own agent; give up after 4 hours.
+            if (now - started).total_seconds() > 4 * 3600:
+                board.move(item.id, "blocked", ACTOR, f"the {item.spec['external']} session never finished")
+            continue
         if (now - started).total_seconds() > 2 * agent_config(item.agent_type).budget_s:
             board.move(item.id, "queued", ACTOR, "recovered: left running by a stopped dispatcher")
 

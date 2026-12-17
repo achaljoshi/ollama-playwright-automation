@@ -19,6 +19,8 @@ def reset_singletons(monkeypatch, tmp_path_factory):
     from oapw.knowledge.vector_store import reset_knowledge_store
     from oapw.llm import registry
     monkeypatch.setenv("OAPW_HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.setenv("OAPW_DATA_DIR", str(tmp_path_factory.mktemp("data")))     # never the real board or KB
+    monkeypatch.delenv("OAPW_PROJECT_FILE", raising=False)
     for name in list(os.environ):
         if name.startswith("OAPW_RAG_"):
             monkeypatch.delenv(name)

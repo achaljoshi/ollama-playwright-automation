@@ -68,6 +68,25 @@ def _select_project(
 
 # ── doctor ────────────────────────────────────────────────────────────────────
 
+@app.command("mcp")
+def mcp() -> None:
+    """Serve the knowledge base and approvals to Claude Code over MCP (stdio). Started by .mcp.json."""
+    import os
+
+    from oapw import mcp_server
+
+    # stdout carries the protocol only: anything else a library prints goes to stderr.
+    protocol = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+
+    def write(text: str) -> None:
+        protocol.write(text + "\n")
+        protocol.flush()
+
+    asyncio.run(mcp_server.serve(write=write))
+
+
 @app.command()
 def doctor() -> None:
     """Verify that all runtime dependencies are installed and reachable."""

@@ -147,6 +147,54 @@ qa-team kb eval --mode ask --min recall=0.8 --min refusal=0.8
 example after a large clean-up. Ask the KB logs each question, the sources found and the answer to
 `<data folder>/logs/ask_kb.jsonl`. The evaluation behind the defaults is in `docs/rag-audit.md`.
 
+## The QA team in Claude Code (a Claude plan, no API key)
+
+With a Claude plan (Pro, Max, Team) and no API key, Claude Code does the team's thinking while this app
+keeps what makes a run trustworthy: the knowledge base (Voyage search, keyword search, reranking), the
+browser with its safety policy (test environments only, writes only where allowed, sign-in from the
+keyring), the evidence of every step, the checks that need no model, and the owner's approvals.
+`.mcp.json` starts `qa-team mcp` (an MCP server over stdio) when Claude Code opens this repository;
+`.claude/agents` holds the subagents and `.claude/commands` the commands.
+
+| Subagent | Model | Does, through the app |
+|---|---|---|
+| `qa-story-reviewer` | Sonnet | Gaps, ambiguities and conflicts with the code and other tickets; a readiness verdict |
+| `qa-test-designer` | Opus | Story → conditions → searches → cited test cases with test data → saved for approval |
+| `qa-functional-tester` | Sonnet | Runs each case step by step in the app's browser; a verdict and screenshots per criterion |
+| `qa-exploratory-tester` | Sonnet | Charter-driven exploration in the app's browser; findings with screenshots |
+| `qa-reviewer` | Opus | Judges every criterion from the raw evidence, with a can-fail check and a classification |
+| `qa-bug-reporter` | Sonnet | Bug drafts with steps, expected and actual, evidence and a duplicate check |
+| `qa-bug-retester` | Sonnet | Re-tests a fixed bug and nearby suite cases; drafts the Jira comment |
+| `qa-automation-engineer` | Sonnet | Playwright TypeScript from a passing case, proven stable and able to fail |
+| `qa-auditor` | Haiku | The team's metrics and readiness, with suggestions |
+| `qa-kb-researcher` | Haiku | Answers questions from the knowledge base with numbered citations |
+
+The checks that need no model run in the app as before: smoke, accessibility, security, performance,
+visual, access, data access, contract, load, responsive, localization and coverage, plus test data,
+email and server logs, the Curator and test-management sync.
+
+Commands, in Claude Code opened in this repository (approve the `qa-team` server the first time):
+
+```text
+/test-story ABC-123 qa accessibility security    # review → design → run → test → review → bugs
+/design-tests ABC-123 qa
+/review-story ABC-123
+/explore ABC-123 qa the worker list filters
+/retest-bug ABC-456 qa
+/automate T12
+/audit-team
+```
+
+Claude Code's tests are work items of the app's run: their steps, screenshots, console errors, blocked
+requests, trace and video are the item's evidence, the reviewer's verdict shows over the tester's on the
+run page, and the Curator turns the finished run into knowledge, bug and suite proposals. Items driven
+from Claude Code are never picked up by the app's own agents. Designs are saved in the project folder
+(`~/.oapw/projects/<slug>/designs/`). Bugs, knowledge updates, Jira comments and automation are cards
+the owner answers.
+
+Runs count against the Claude plan's usage limit (`/usage` in Claude Code); the app's run and monthly
+budgets apply only to API keys. On a Pro plan, test one story at a time.
+
 ## How test cases are designed
 
 1. **Sources.** The designer gathers and tags what it will design from:
