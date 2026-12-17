@@ -170,7 +170,7 @@ def test_responsive_flags_sideways_scrolling_on_a_phone():
 def test_trace_viewer_is_served_locally(tmp_path):
     from fastapi.testclient import TestClient
     from oapw.web.app import create_app
-    client = TestClient(create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False))
+    client = TestClient(create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False, auth=False))
     r = client.get("/trace/index.html")
     assert r.status_code == 200 and "<html" in r.text.lower()
     assert client.get("/trace/../../../etc/passwd").status_code == 404

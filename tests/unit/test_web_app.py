@@ -20,7 +20,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(web_app, "_credential_status", lambda p: {"atlassian": False, "bitbucket": False})
     reset_config()
     llm.reset()
-    app = create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False)
+    app = create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False, auth=False)
     c = TestClient(app)
     c.headers["X-OAPW-Token"] = app.state.token
     yield c

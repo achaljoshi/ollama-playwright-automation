@@ -78,7 +78,7 @@ def test_one_provider_fills_every_tier_and_a_bare_model_name_still_means_ollama(
 
 def test_secrets_go_to_the_keyring_only_and_are_never_returned(_home, keyring_store, monkeypatch):  # noqa: F811
     from oapw.web.app import create_app
-    app = create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False)
+    app = create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False, auth=False)
     client = TestClient(app)
     client.headers["X-OAPW-Token"] = app.state.token
     r = client.post("/api/system/provider", json={"provider": "foundry", "name": "foundry",

@@ -32,7 +32,7 @@ def test_extra_hosts_deduplicated():
 def _client(tmp_path, monkeypatch) -> TestClient:
     monkeypatch.setenv("OAPW_HOME", str(tmp_path))
     app = create_app(port=7130, extra_hosts=("qa-tunnel.example.com",),
-                     start_scheduler=False, manage_system=False)
+                     start_scheduler=False, manage_system=False, auth=False)
     return TestClient(app, raise_server_exceptions=False)
 
 

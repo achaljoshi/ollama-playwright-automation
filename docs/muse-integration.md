@@ -91,13 +91,45 @@ reached from your laptop through an outbound tunnel:
   list the exact `Host` header values the app's DNS-rebinding guard accepts
   beyond `127.0.0.1:PORT` and `localhost:PORT`. Unknown hosts are still
   refused with 403.
-- **The tunnel terminates TLS and access control.** The app's per-run token
-  (`x-oapw-token`) is CSRF protection for state-changing requests — it is
-  **not authentication** and is visible to anyone who can load the page. The
-  tunnel/access layer (e.g. the tunnel provider's identity-aware access, or
-  Muse's own authenticated surface) must authenticate you **before** the page
-  loads. Never expose the app through a tunnel without access control, and
-  never bind it to a public interface directly.
+- **The tunnel terminates TLS; the built-in login is the authentication
+  layer.** The app's per-run token (`x-oapw-token`) is CSRF protection for
+  state-changing requests — it is **not authentication** and is visible to
+  anyone who can load the page, so the page itself sits behind a real
+  single-user login (`src/oapw/web/auth.py`):
+
+  - **Enablement.** `OAPW_WEB_AUTH=1` forces the login on, `=0` forces it
+    off. Unset, it is on whenever the app is hosted (extra hosts configured)
+    or a password already exists, and off for plain localhost use — local
+    `qa-team serve` behaviour is unchanged.
+  - **Quick-tunnel model.** With no domain, a Cloudflare quick tunnel
+    (`cloudflared tunnel --url http://127.0.0.1:7130`) gives a random
+    `*.trycloudflare.com` hostname. Allowlist that exact hostname via
+    `--extra-host` / `OAPW_WEB_EXTRA_HOSTS` (quick-tunnel hostnames change
+    when the tunnel restarts, so the allowlist must be updated with it).
+    The tunnel provides TLS; the login below is what keeps strangers out.
+    A named tunnel with provider access control (e.g. Cloudflare Access)
+    can replace the quick tunnel later without app changes.
+  - **First-run setup.** With no password set, the app starts in setup
+    mode: only `/setup` (and static assets) are reachable. The app
+    generates a one-time setup code, stores its PBKDF2 hash in the secret
+    backend, and writes the plaintext to `$OAPW_HOME/muse/setup-code.txt`
+    (0600) — read it on the host (or ask Muse for it), open the app URL,
+    enter the code, and choose a password (≥10 characters). The code is
+    single-use; five wrong attempts rotate it. The password is stored as a
+    PBKDF2-HMAC-SHA256 hash (600k iterations) via the secret backend
+    (service `oapw:web`), never in project files.
+  - **Sessions.** Login sets an HttpOnly `oapw_session` cookie (12h,
+    `Secure` when the request arrived over HTTPS or
+    `OAPW_WEB_COOKIE_SECURE=1`). Sessions are in-memory: restarting the app
+    signs everyone out. Five failed logins lock the client out for five
+    minutes.
+  - **Recovery.** Forgot the password or locked out?
+    `qa-team web reset-password` clears the password and issues a fresh
+    setup code (path printed, code never printed); restart the app and
+    complete setup again.
+
+  Never expose the app through a tunnel with the login disabled, and never
+  bind it to a public interface directly.
 - Configuration entered in the hosted app (Jira/Confluence/Bitbucket keys,
   Voyage key, persona passwords) is stored through the secret backend into
   Muse's secret store on the VM — it is not sent anywhere else.

@@ -265,7 +265,7 @@ async def test_cases_carry_sources_and_wait_for_missing_test_data(acme, monkeypa
 
     # The owner types the value on the run page: it is kept for qa and the waiting case runs again.
     from oapw.web.app import create_app
-    app = create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False)
+    app = create_app(port=7130, extra_hosts=("testserver",), start_scheduler=False, manage_system=False, auth=False)
     monkeypatch.setattr(app.state.helpers, "start_dispatch", lambda **k: {})
     client = TestClient(app)
     client.headers["X-OAPW-Token"] = app.state.token
