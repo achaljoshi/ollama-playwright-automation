@@ -36,11 +36,12 @@ app.add_typer(auth_app)
 app.add_typer(generate_app)
 app.add_typer(run_app)
 
-from oapw.cli.project_cmd import project_app, serve  # noqa: E402
+from oapw.cli.project_cmd import project_app, serve, web_app  # noqa: E402
 from oapw.cli.team import team_app, team_tick  # noqa: E402  (QA agent team)
 
 app.add_typer(team_app)
 app.add_typer(project_app)
+app.add_typer(web_app)
 app.command("serve")(serve)
 app.command("tick")(team_tick)   # `qa-team tick`: due schedules + story watcher (cron/launchd)
 

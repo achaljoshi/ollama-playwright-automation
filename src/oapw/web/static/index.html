@@ -38,6 +38,7 @@
       <a href="#/projects" data-view="projects">Projects</a>
     </nav>
     <div class="side-foot" id="health"></div>
+    <button id="logout" type="button" style="margin-top:8px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;font:inherit">Sign out</button>
   </aside>
   <main>
     <div id="stop-banner" class="banner danger" hidden></div>
@@ -49,5 +50,11 @@
   <script src="/static/pages3.js?v=__V__"></script>
   <script src="/static/pages2.js?v=__V__"></script>
   <script src="/static/pages4.js?v=__V__"></script>
+  <script>
+    document.getElementById("logout").addEventListener("click", async () => {
+      await fetch("/logout", { method: "POST", headers: { "X-OAPW-Token": window.OAPW_TOKEN } });
+      location.href = "/login";
+    });
+  </script>
 </body>
 </html>

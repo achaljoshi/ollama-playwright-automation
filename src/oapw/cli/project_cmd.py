@@ -12,6 +12,28 @@ from rich.table import Table
 from oapw import project as projects
 
 project_app = typer.Typer(name="project", help="Projects: one per application under test", no_args_is_help=True)
+web_app = typer.Typer(name="web", help="Web app administration (hosted login)", no_args_is_help=True)
+
+
+@web_app.command("reset-password")
+def web_reset_password() -> None:
+    """Clear the web login password and issue a fresh one-time setup code.
+
+    The code is written to $OAPW_HOME/muse/setup-code.txt (0600); open the web
+    app, enter that code on the setup page, and choose a new password. The
+    code itself is never printed here. Restart the web app so it picks up
+    setup mode.
+    """
+    from oapw.web import auth as web_auth
+
+    try:
+        web_auth.clear_password()
+        path = web_auth.ensure_setup_code()
+    except Exception as exc:
+        console.print(f"[red]Could not reset the web password: {exc}[/]")
+        raise typer.Exit(2) from exc
+    console.print("[green]✓[/] Web password cleared. Restart the web app, open it, and enter the")
+    console.print(f"one-time setup code from [bold]{path}[/] to choose a new password.")
 console = Console()
 
 

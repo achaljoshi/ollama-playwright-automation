@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QA Agent Team — First-run setup</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <style>
+    body { display: block; }
+    .auth-wrap { max-width: 420px; margin: 10vh auto 0; padding: 0 16px; }
+    .auth-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+                 box-shadow: var(--shadow); padding: 24px; }
+    .auth-card label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 4px; }
+    .auth-card input { width: 100%; padding: 10px 12px; border: 1px solid var(--line);
+                       border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; }
+    .auth-card button { width: 100%; margin-top: 18px; padding: 10px 12px; border: 0; border-radius: 8px;
+                        background: var(--brand); color: var(--brand-ink); font: inherit; font-weight: 600;
+                        cursor: pointer; }
+    .auth-err { color: var(--fail); font-size: 13px; margin-top: 12px; min-height: 18px; }
+    .auth-note { font-size: 13px; color: var(--muted); }
+    code { background: var(--soft); padding: 1px 5px; border-radius: 5px; }
+  </style>
+</head>
+<body>
+  <div class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand"><span class="logo">◆</span> QA Agent Team</div>
+      <p class="sub">First-run setup — create your sign-in password.</p>
+      <p class="auth-note">Enter the one-time setup code from
+        <code>$OAPW_HOME/muse/setup-code.txt</code> on the machine hosting this app,
+        then choose a password (at least 10 characters).</p>
+      <label for="code">Setup code</label>
+      <input id="code" type="text" autocomplete="one-time-code" autofocus>
+      <label for="password">New password</label>
+      <input id="password" type="password" autocomplete="new-password">
+      <label for="confirm">Confirm password</label>
+      <input id="confirm" type="password" autocomplete="new-password">
+      <button id="go" type="button">Create password &amp; sign in</button>
+      <div class="auth-err" id="err" role="alert"></div>
+    </div>
+  </div>
+  <script>
+    const err = document.getElementById("err");
+    async function submit() {
+      err.textContent = "";
+      const pw = document.getElementById("password").value;
+      if (pw !== document.getElementById("confirm").value) { err.textContent = "Passwords do not match."; return; }
+      const r = await fetch("/setup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: document.getElementById("code").value.trim(), password: pw }),
+      });
+      if (r.ok) { location.href = "/"; return; }
+      const d = await r.json().catch(() => ({}));
+      err.textContent = d.detail || ("Setup failed (" + r.status + ")");
+    }
+    document.getElementById("go").addEventListener("click", submit);
+    document.getElementById("confirm").addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+  </script>
+</body>
+</html>
