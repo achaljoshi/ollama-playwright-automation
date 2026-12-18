@@ -353,8 +353,39 @@ def test_jira_resync_only_fetches_what_changed():
     conn.last_sync, conn.last_status = "2026-12-10T09:00:00", "ok: 7427 added"
     assert connectors.jira_since(conn) == "2026-12-09"                          # one day of overlap
     assert connectors.jira_since(conn, full=True) == ""
-    conn.last_status = "ok: 10 added, 2 errors"
-    assert connectors.jira_since(conn) == ""                                    # last one was not clean
+    conn.last_status = "incomplete: ok: 10 added, 2 errors; baseline kept at 2026-12-10T09:00:00"
+    assert connectors.jira_since(conn) == "2026-12-09"                          # baseline is the last complete sync
     assert connectors.incremental_jql("project = ABC ORDER BY updated DESC", "2026-12-09") == \
         '(project = ABC) AND updated >= "2026-12-09" ORDER BY updated DESC'
     assert connectors.incremental_jql("project = ABC", "") == "project = ABC"
+
+
+async def test_incomplete_jira_sync_keeps_incremental_baseline(monkeypatch):
+    from oapw.knowledge import service
+    p = projects.current()
+    conn = projects.ConnectorConfig("jira", "jira", settings={"queries": ["project = FN"]})
+    conn.last_sync, conn.last_status = "2026-12-10T09:00:00", "ok: 7427 added"
+    p.knowledge.connectors = [conn]
+    projects.save(p)
+    projects.activate("acme")
+
+    summaries = iter([
+        {"added": 1500, "errors": 1, "complete": False},   # disconnected partway
+        {"added": 111, "errors": 0, "complete": True},     # incremental retry lands
+    ])
+
+    async def fake_sync(project, conn_, log, full=False):
+        return next(summaries)
+
+    monkeypatch.setattr(connectors, "sync", fake_sync)
+
+    await service.sync_connectors(["jira"], lambda m: None)
+    saved = projects.get("acme").knowledge.connectors[0]
+    assert saved.last_sync == "2026-12-10T09:00:00"        # baseline not advanced
+    assert saved.last_status.startswith("incomplete:")
+    assert connectors.jira_since(saved) == "2026-12-09"    # retry stays incremental
+
+    await service.sync_connectors(["jira"], lambda m: None)
+    saved = projects.get("acme").knowledge.connectors[0]
+    assert saved.last_sync != "2026-12-10T09:00:00"        # complete run advances it
+    assert saved.last_status == "ok: 111 added"

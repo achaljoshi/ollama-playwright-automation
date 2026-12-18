@@ -123,12 +123,21 @@ async def sync_connectors(conn_ids: list[str], log: Log, full: bool = False) -> 
             summary, status = {"error": str(exc)}, f"failed: {connectors.redact(str(exc))[:200]}"
             log(f"✗ {status}")
         results[cid] = summary
+        # last_sync is the incremental baseline (the last *complete* sync):
+        # advance it only when this run completed without errors. An
+        # incomplete run keeps the old baseline, so the next sync re-fetches
+        # the same small updated-since window instead of losing its place.
+        complete = bool(summary.get("complete", not summary.get("errors"))) and "error" not in summary
         fresh = projects.get(project.slug)              # re-read: the owner may have edited meanwhile
         if not fresh.knowledge.connectors:
             fresh.knowledge.connectors = fresh.connectors_of()
         for c in fresh.knowledge.connectors:
             if c.id == cid:
-                c.last_sync, c.last_status = now(), status
+                if complete:
+                    c.last_sync = now()
+                else:
+                    status = f"incomplete: {status}; baseline kept at {c.last_sync or 'never'}"
+                c.last_status = status
         projects.save(fresh)
         if conn.type == "jira":
             stale = check_stale(log)

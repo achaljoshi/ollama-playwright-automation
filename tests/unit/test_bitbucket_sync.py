@@ -64,12 +64,23 @@ def make_handler(seen_auth: list[str], head: str = HEAD):
 
 
 class FakeIngestor:
-    def __init__(self):
+    def __init__(self, indexed: str | None = None):
         self.calls = []
+        self._indexed = indexed
+
+    def indexed_sha(self, repo):
+        return self._indexed
 
     async def sync_repo(self, repo):
         self.calls.append(repo)
         return SyncResult(repo_name=repo.name, files_indexed=3, chunks_added=9, sha=repo.local_sha)
+
+    async def sync_files(self, repo, local, changed, deleted, new_sha):
+        self.calls.append(repo)
+        self.changed = changed
+        self.deleted = deleted
+        return SyncResult(repo_name=repo.name, files_indexed=len(changed),
+                          chunks_added=2 * len(changed), sha=new_sha)
 
 
 @pytest.fixture()
@@ -177,6 +188,108 @@ async def test_auth_falls_back_to_bearer_on_401(home):
     seen.clear()
     assert await client.branch_head("acme", "api", "main") == HEAD
     assert seen == ["Bearer tok-3"]
+
+
+async def test_rate_limit_retries_then_succeeds(home):
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            return httpx.Response(429, json={"error": {"message": "Rate limit exceeded"}},
+                                  headers={"retry-after": "0"})
+        return httpx.Response(200, json={"target": {"hash": HEAD}})
+
+    client = BitbucketClient("tok-4", transport=httpx.MockTransport(handler),
+                             retry_delays=(0.0, 0.0, 0.0))
+    assert await client.branch_head("acme", "api", "main") == HEAD
+    assert attempts["n"] == 3
+
+
+async def test_adopts_existing_clone_without_fetching_files(home, monkeypatch):
+    seen: list[str] = []
+    client = BitbucketClient("tok-5", transport=httpx.MockTransport(make_handler(seen)))
+    monkeypatch.setattr(bitbucket_sync, "_adopt_clone", lambda repo, head, mirror: 3)
+    ingestor = FakeIngestor(indexed=HEAD)
+    results = await bitbucket_sync.sync_bitbucket(make_project(), client=client, ingestor=ingestor)
+    assert results[0].skipped_unchanged is True
+    assert results[0].files_written == 3
+    assert ingestor.calls == []                      # index already current
+    assert len(seen) == 1                            # only the branch-head call
+    state = json.loads((home / "muse" / "bitbucket-state.json").read_text())
+    assert state["acme/api"]["sha"] == HEAD
+
+
+async def test_changed_commit_fetches_only_diffstat_files(home):
+    seen: list[str] = []
+    client = BitbucketClient("tok-6", transport=httpx.MockTransport(make_handler(seen)))
+    await bitbucket_sync.sync_bitbucket(make_project(), client=client, ingestor=FakeIngestor())
+
+    new_head = "def456abc123"
+    fetched: list[str] = []
+
+    def handler2(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/2.0/repositories/acme/api/refs/branches/main":
+            return httpx.Response(200, json={"target": {"hash": new_head}})
+        if path == f"/2.0/repositories/acme/api/diffstat/{HEAD}..{new_head}":
+            return httpx.Response(200, json={"values": [
+                {"status": "modified", "new": {"path": "src/app.py"}, "old": {"path": "src/app.py"}},
+                {"status": "removed", "new": None, "old": {"path": "src/util.py"}},
+            ]})
+        prefix = f"/2.0/repositories/acme/api/src/{new_head}/"
+        if path.startswith(prefix):
+            fetched.append(path[len(prefix):])
+            return httpx.Response(200, content=b"def main():\n    return 42\n")
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    client2 = BitbucketClient("tok-6", transport=httpx.MockTransport(handler2))
+    ingestor = FakeIngestor()
+    results = await bitbucket_sync.sync_bitbucket(make_project(), client=client2, ingestor=ingestor)
+    assert results[0].errors == 0 and results[0].sha == new_head
+    assert fetched == ["src/app.py"]                 # unchanged files not refetched
+    mirror = home / "repos" / "acme" / "api"
+    assert (mirror / "src/app.py").read_bytes() == b"def main():\n    return 42\n"
+    assert not (mirror / "src/util.py").exists()     # removed upstream
+    assert ingestor.calls and ingestor.calls[0].local_sha == new_head
+    assert ingestor.changed == ["src/app.py"]        # only changed files indexed
+    assert ingestor.deleted == ["src/util.py"]
+
+
+async def test_adopts_clone_then_applies_diffstat_when_branch_moved(home, monkeypatch):
+    new_head = "def456abc123"
+    fetched: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/2.0/repositories/acme/api/refs/branches/main":
+            return httpx.Response(200, json={"target": {"hash": new_head}})
+        if path == f"/2.0/repositories/acme/api/diffstat/{HEAD}..{new_head}":
+            return httpx.Response(200, json={"values": [
+                {"status": "modified", "new": {"path": "src/app.py"}, "old": {"path": "src/app.py"}},
+            ]})
+        prefix = f"/2.0/repositories/acme/api/src/{new_head}/"
+        if path.startswith(prefix):
+            fetched.append(path[len(prefix):])
+            return httpx.Response(200, content=b"def main():\n    return 7\n")
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    def fake_adopt(repo, sha, mirror):
+        assert sha == HEAD                           # base is the indexed commit
+        target = mirror / "src/app.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(FILES["src/app.py"])
+        return 1
+
+    monkeypatch.setattr(bitbucket_sync, "_adopt_clone", fake_adopt)
+    client = BitbucketClient("tok-7", transport=httpx.MockTransport(handler))
+    ingestor = FakeIngestor(indexed=HEAD)
+    results = await bitbucket_sync.sync_bitbucket(make_project(), client=client, ingestor=ingestor)
+    assert results[0].errors == 0 and results[0].sha == new_head
+    assert fetched == ["src/app.py"]
+    assert ingestor.changed == ["src/app.py"]
+    state = json.loads((home / "muse" / "bitbucket-state.json").read_text())
+    assert state["acme/api"]["sha"] == new_head
 
 
 def test_missing_token_and_workspace_errors(home):
