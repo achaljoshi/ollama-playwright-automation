@@ -65,6 +65,11 @@ class BrowserManager:
                 or os.environ.get("http_proxy")
             if server:
                 options["proxy"] = {"server": server, "bypass": "127.0.0.1,localhost"}
+        # Behind a TLS-intercepting egress proxy (SSL_CERT_FILE set for the
+        # proxy CA), Chromium rejects the intercepted certificates; the test
+        # browser must not fail navigation on the proxy's own CA.
+        if "ignore_https_errors" not in options and os.environ.get("SSL_CERT_FILE"):
+            options["ignore_https_errors"] = True
         context = await self.browser.new_context(
             viewport={"width": cfg.browser_viewport_width, "height": cfg.browser_viewport_height},
             **options,
