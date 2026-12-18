@@ -6,7 +6,10 @@ Voyage (settings "embeddings": "voyage", key in the keyring as oapw:llm/voyage o
       text  voyage-4-large    (Jira, Confluence, documents, learned notes)
     Vectors of the two models are never compared with each other: each space has its own collection.
   * documents are embedded with input_type="document", searches with input_type="query";
-  * batches stay under 1,000 texts and ~100k tokens per request; rate limits are retried with backoff;
+  * batches stay under 1,000 texts and ~100k tokens per request; transient failures (connection
+    errors, 429, 5xx) are retried with jittered exponential backoff honouring Retry-After, and a
+    batch that keeps failing is split into halves (down to single texts) before giving up, so one
+    bad moment at Voyage cannot sink a whole ingest batch;
   * an account without a payment method is held to 3 requests and 10,000 tokens a minute: when Voyage
     says so, requests shrink and are paced to fit (slow, but it finishes; a card lifts the limit);
   * only query vectors are cached (a small in-memory cache); document vectors live in the store.
@@ -37,10 +40,50 @@ _CHARS_PER_TOKEN = 3                # conservative estimate for code and prose
 _SLOW_TOKENS = 8_000                # per request, estimated (a real count is lower)
 _SLOW_TPM = 9_000                   # paced below the 10K limit
 _SLOW_GAP = 21.0                    # seconds between requests (3 a minute)
+# Transient-failure retries: bounded, jittered exponential backoff. Eight attempts
+# at 2s doubling to a 60s cap spans roughly three minutes — long enough to ride
+# out a Voyage/proxy hiccup instead of dropping the records being indexed.
+_MAX_ATTEMPTS = 8
+_BASE_DELAY = 2.0
+_MAX_DELAY = 60.0
+_MAX_RETRY_AFTER = 120.0            # a Retry-After beyond this is treated as 120s
 
 
 class EmbeddingError(RuntimeError):
     pass
+
+
+class _TransientExhausted(EmbeddingError):
+    """Retries ran out on a transient failure: worth splitting the batch and trying smaller."""
+
+
+def _retry_after(exc: Exception) -> float | None:
+    """Seconds from a Retry-After response header (delta-seconds or HTTP-date), capped."""
+    headers = getattr(exc, "headers", None)
+    if headers is None:
+        return None
+    try:
+        items = list(headers.items())
+    except AttributeError:
+        return None
+    for key, value in items:
+        if str(key).lower() != "retry-after":
+            continue
+        try:
+            return max(0.0, min(float(value), _MAX_RETRY_AFTER))
+        except (TypeError, ValueError):
+            pass
+        try:
+            import datetime
+            from email.utils import parsedate_to_datetime
+            when = parsedate_to_datetime(str(value))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=datetime.UTC)
+            delta = (when - datetime.datetime.now(datetime.UTC)).total_seconds()
+            return max(0.0, min(delta, _MAX_RETRY_AFTER))
+        except Exception:
+            return None
+    return None
 
 
 def backend() -> str:
@@ -104,7 +147,8 @@ class VoyageEmbeddings:
     """Voyage AI embeddings, one model per space."""
 
     def __init__(self, client: Any = None, api_key: str = "", sleep: Any = None,
-                 clock: Any = None) -> None:
+                 clock: Any = None, rand: Any = None) -> None:
+        import random
         import time
         self._client = client
         self._key = api_key
@@ -114,6 +158,7 @@ class VoyageEmbeddings:
         self.on_notice: Any = None      # callable(str): the rebuild job logs the switch to slow mode
         self._sleep = sleep or asyncio.sleep
         self._clock = clock or time.monotonic
+        self._rand = rand or random.random
         self._next = 0.0                # slow mode: the earliest time of the next request
         self._gate: asyncio.Lock | None = None
 
@@ -163,8 +208,7 @@ class VoyageEmbeddings:
         model = VOYAGE_MODELS[space]
         if self.slow:
             texts = [t[: _SLOW_TOKENS * _CHARS_PER_TOKEN] for t in texts]
-        delay = 2.0
-        attempts = 6
+        attempts = _MAX_ATTEMPTS
         attempt = 0
         while True:
             try:
@@ -176,7 +220,8 @@ class VoyageEmbeddings:
             except (verr.InvalidRequestError, verr.MalformedRequestError) as exc:
                 raise EmbeddingError(f"Voyage AI rejected the request: {exc}"[:300]) from exc
             except (verr.RateLimitError, verr.ServiceUnavailableError, verr.ServerError, verr.TryAgain,
-                    verr.Timeout, verr.APIConnectionError) as exc:
+                    verr.Timeout, verr.APIConnectionError, verr.APIError,
+                    ConnectionError, TimeoutError) as exc:
                 if isinstance(exc, verr.RateLimitError) and _reduced_limits(exc) and not self.slow:
                     self._go_slow()
                     self._next = self._clock() + 60.0
@@ -186,10 +231,37 @@ class VoyageEmbeddings:
                     texts = [t[: _SLOW_TOKENS * _CHARS_PER_TOKEN] for t in texts]
                 attempt += 1
                 if attempt >= attempts:
-                    raise EmbeddingError(f"Voyage AI is not answering: {type(exc).__name__}: {exc}"[:400]) from exc
-                if not self.slow:
-                    await self._sleep(delay)
-                    delay = min(delay * 2, 60.0)
+                    raise _TransientExhausted(
+                        f"Voyage AI is not answering: {type(exc).__name__}: {exc}"[:400]) from exc
+                backoff = min(_BASE_DELAY * 2 ** (attempt - 1), _MAX_DELAY)
+                wait = backoff * (0.5 + self._rand())       # jitter: 0.5x–1.5x, decorrelates retries
+                retry_after = _retry_after(exc)
+                if retry_after is not None:
+                    wait = max(wait, retry_after)
+                if self.slow:
+                    # The pacing gate enforces the wait on the next request.
+                    self._next = max(self._next, self._clock() + wait)
+                else:
+                    await self._sleep(wait)
+
+    async def _embed_group(self, texts: list[str], space: str) -> list[list[float]]:
+        """Embed one request-sized group; on transient exhaustion split it and retry smaller.
+
+        A hiccup that outlasts one group's retry budget often clears during the
+        next, smaller attempts — and if a single text is the problem, splitting
+        isolates it instead of failing every record in the group. Fatal errors
+        (bad key, rejected request) are not split: smaller requests would fail
+        the same way.
+        """
+        try:
+            return await self._embed(texts, space, "document")
+        except _TransientExhausted:
+            if len(texts) <= 1:
+                raise
+            mid = len(texts) // 2
+            left = await self._embed_group(texts[:mid], space)
+            right = await self._embed_group(texts[mid:], space)
+            return left + right
 
     async def embed_documents(self, texts: list[str], space: str) -> list[list[float]]:
         vectors: list[list[float]] = [[] for _ in texts]
@@ -200,7 +272,7 @@ class VoyageEmbeddings:
             try:
                 for group in batches([texts[i] for i in todo], cap):
                     idx = [todo[j] for j in group]
-                    got = await self._embed([texts[i] or " " for i in idx], space, "document")
+                    got = await self._embed_group([texts[i] or " " for i in idx], space)
                     for i, v in zip(idx, got, strict=True):
                         vectors[i] = v
                     done += len(idx)

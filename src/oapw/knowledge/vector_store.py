@@ -297,18 +297,39 @@ class KnowledgeStore:
                 group = [d for d in group if d["id"] not in same]
                 if not group:
                     continue
-            vectors = await voyage.embed_documents([d["text"] for d in group], space)
-            # The other collection must not keep an older copy (a document whose source changed).
-            other = self._part("text" if space == "code" else "code")
-            stale = other.get(ids=[d["id"] for d in group], include=[])["ids"]
-            if stale:
-                other.delete(ids=stale)
-            self._part(space).upsert(
-                ids=[d["id"] for d in group], embeddings=vectors,
-                documents=[d["text"][:8000] for d in group],
-                metadatas=[d.get("metadata", {}) for d in group],
-            )
-            self._keyword_upsert(space, [d["id"] for d in group], [d["text"][:8000] for d in group])
+            def store_group(docs_group: list[dict[str, Any]], vectors: list[list[float]],
+                            space: str = space) -> None:
+                # The other collection must not keep an older copy (a document whose source changed).
+                other = self._part("text" if space == "code" else "code")
+                stale = other.get(ids=[d["id"] for d in docs_group], include=[])["ids"]
+                if stale:
+                    other.delete(ids=stale)
+                self._part(space).upsert(
+                    ids=[d["id"] for d in docs_group], embeddings=vectors,
+                    documents=[d["text"][:8000] for d in docs_group],
+                    metadatas=[d.get("metadata", {}) for d in docs_group],
+                )
+                self._keyword_upsert(space, [d["id"] for d in docs_group],
+                                     [d["text"][:8000] for d in docs_group])
+
+            from oapw.knowledge.embeddings import EmbeddingError
+            try:
+                vectors = await voyage.embed_documents([d["text"] for d in group], space)
+                store_group(group, vectors)
+            except EmbeddingError:
+                # One record's embedding failure must not sink the whole batch:
+                # store every document that embeds on its own, then re-raise so
+                # the caller still counts the failure (and keeps its sync
+                # baseline). Stored documents are skipped cheaply on the retry
+                # by the same-text check above.
+                first_error: EmbeddingError | None = None
+                for d in group:
+                    try:
+                        store_group([d], await voyage.embed_documents([d["text"]], space))
+                    except EmbeddingError as exc:
+                        first_error = first_error or exc
+                if first_error is not None:
+                    raise first_error from None
 
     def _keyword_upsert(self, space: str, ids: list[str], texts: list[str]) -> None:
         """Keep the keyword index in step (only once it exists: the first search builds it in full)."""
