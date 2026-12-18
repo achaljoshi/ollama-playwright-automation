@@ -22,9 +22,12 @@ were stored as clone URLs are understood too.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +43,11 @@ logger = logging.getLogger(__name__)
 API_BASE = "https://api.bitbucket.org/2.0"
 _MAX_MIRROR_BYTES = 2_000_000       # skip files larger than 2 MB when mirroring
 _MAX_TREE_ENTRIES = 20_000          # safety bound on one repository walk
+# Bitbucket rate-limits REST aggressively (HTTP 429); a file-by-file mirror of a
+# large repo trips it. Retry transient failures with backoff, honouring the
+# server's Retry-After, and keep steady-state syncs cheap via diffstat.
+_RETRY_DELAYS = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)
+_RETRYABLE = {429, 500, 502, 503, 504}
 
 
 class BitbucketSyncError(RuntimeError):
@@ -131,13 +139,14 @@ class BitbucketClient:
     """
 
     def __init__(self, token: str, email: str = "", transport: httpx.AsyncBaseTransport | None = None,
-                 base_url: str = API_BASE) -> None:
+                 base_url: str = API_BASE, retry_delays: tuple[float, ...] = _RETRY_DELAYS) -> None:
         if not token:
             raise BitbucketSyncError("no Bitbucket token in the secret backend "
                                      "(connector secret 'bitbucket_token')")
         self._token = token
         self._email = email.strip()
         self._auth_form = "basic" if self._email else "bearer"
+        self._retry_delays = retry_delays
         self._client = httpx.AsyncClient(base_url=base_url, headers={"Accept": "application/json"},
                                          transport=transport, timeout=60.0)
 
@@ -151,17 +160,32 @@ class BitbucketClient:
         return {} if form == "basic" else {"Authorization": f"Bearer {self._token}"}
 
     async def _request(self, url: str) -> httpx.Response:
-        resp = await self._client.get(url, auth=self._auth(self._auth_form),
-                                      headers=self._headers(self._auth_form))
+        resp = await self._get(url)
         if resp.status_code == 401:
             alternate = "bearer" if self._auth_form == "basic" else "basic"
             if alternate == "basic" and not self._email:
                 return resp
-            retry = await self._client.get(url, auth=self._auth(alternate),
-                                           headers=self._headers(alternate))
+            retry = await self._get(url, form=alternate)
             if retry.status_code != 401:
                 self._auth_form = alternate
                 return retry
+        return resp
+
+    async def _get(self, url: str, form: str | None = None) -> httpx.Response:
+        """GET with backoff on 429/5xx (Retry-After wins over the schedule)."""
+        form = form or self._auth_form
+        resp = await self._client.get(url, auth=self._auth(form), headers=self._headers(form))
+        for delay in self._retry_delays:
+            if resp.status_code not in _RETRYABLE:
+                return resp
+            wait = delay
+            retry_after = resp.headers.get("retry-after", "")
+            if retry_after.isdigit():
+                wait = max(wait, min(float(retry_after), 300.0))
+            logger.info("Bitbucket HTTP %s on %s; retrying in %.0fs",
+                        resp.status_code, url.split("?")[0], wait)
+            await asyncio.sleep(wait)
+            resp = await self._client.get(url, auth=self._auth(form), headers=self._headers(form))
         return resp
 
     async def _get_json(self, url: str) -> dict[str, Any]:
@@ -215,6 +239,20 @@ class BitbucketClient:
                 elif entry.get("type") == "commit_file":
                     files.append(entry)
         return files
+
+    async def diffstat(self, workspace: str, repo: str, old_sha: str,
+                       new_sha: str) -> list[tuple[str, str, str]]:
+        """Changed files between two commits: (status, new_path, old_path)."""
+        values = await self._paged(
+            f"/repositories/{workspace}/{repo}/diffstat/{old_sha}..{new_sha}?pagelen=100")
+        out: list[tuple[str, str, str]] = []
+        for entry in values:
+            status = str(entry.get("status") or "")
+            new_path = str((entry.get("new") or {}).get("path") or "")
+            old_path = str((entry.get("old") or {}).get("path") or "")
+            if status:
+                out.append((status, new_path, old_path))
+        return out
 
     async def fetch_file(self, workspace: str, repo: str, sha: str, path: str) -> bytes:
         resp = await self._request(f"/repositories/{workspace}/{repo}/src/{sha}/{path}")
@@ -274,6 +312,77 @@ async def mirror_repo(client: BitbucketClient, workspace: str, repo: str, sha: s
     return written
 
 
+async def mirror_changed(client: BitbucketClient, workspace: str, repo: str,
+                         old_sha: str, head: str, mirror: Path) -> tuple[int, list[str], list[str]]:
+    """Bring ``mirror`` from ``old_sha`` to ``head`` fetching only changed files.
+
+    Returns (files written, changed paths now in the mirror, deleted paths).
+    """
+    changes = await client.diffstat(workspace, repo, old_sha, head)
+    mirror.mkdir(parents=True, exist_ok=True)
+    written = 0
+    changed: list[str] = []
+    deleted: list[str] = []
+    for status, new_path, old_path in changes:
+        if status in ("removed", "renamed") and old_path:
+            stale = mirror / old_path
+            if stale.is_file():
+                stale.unlink()
+            deleted.append(old_path)
+        if status in ("added", "modified", "renamed") and new_path \
+                and _mirrorable(new_path, 0):
+            content = await client.fetch_file(workspace, repo, head, new_path)
+            if len(content) > _MAX_MIRROR_BYTES:
+                deleted.append(new_path)      # too large to mirror/index now
+                continue
+            target = mirror / new_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists() or target.read_bytes() != content:
+                target.write_bytes(content)
+                written += 1
+            changed.append(new_path)
+    return written, changed, deleted
+
+
+def _clone_head(clone: Path) -> str:
+    try:
+        out = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"],
+                             capture_output=True, text=True, timeout=30)
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _adopt_clone(repo: str, head: str, mirror: Path) -> int | None:
+    """Seed ``mirror`` from an existing local git clone at ``head`` (no API calls).
+
+    The git-based connector sync already clones and indexes every repo; when
+    the REST mirror state is missing (first REST run), copying the clone's
+    indexable files avoids thousands of rate-limited file fetches. Returns
+    files copied, or None when no matching clone exists.
+    """
+    try:
+        from oapw.core.config import get_config
+        clone = Path(get_config().data_dir) / "repos" / repo
+    except Exception:
+        return None
+    if not (clone / ".git").exists() or _clone_head(clone) != head:
+        return None
+    copied = 0
+    for source in sorted(clone.rglob("*")):
+        if not source.is_file():
+            continue
+        rel = source.relative_to(clone)
+        if ".git" in rel.parts or not _mirrorable(str(rel), source.stat().st_size):
+            continue
+        target = mirror / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() or target.read_bytes() != source.read_bytes():
+            shutil.copyfile(source, target)
+            copied += 1
+    return copied
+
+
 async def sync_bitbucket(project: Project, client: BitbucketClient | None = None,
                          ingestor: CodeIngestor | None = None) -> list[RepoSyncResult]:
     """Sync every configured Bitbucket repository into the knowledge base."""
@@ -309,11 +418,43 @@ async def sync_bitbucket(project: Project, client: BitbucketClient | None = None
                     result.skipped_unchanged = True
                     continue
                 mirror = home() / "repos" / cfg.workspace / repo
-                result.files_written = await mirror_repo(client, cfg.workspace, repo, head, mirror)
                 code = ingestor or CodeIngestor()
-                synced = await code.sync_repo(RepoConfig(
+                repo_cfg = RepoConfig(
                     url=f"https://bitbucket.org/{cfg.workspace}/{repo}",
-                    branch=branch, name=repo, local_path=mirror, local_sha=head))
+                    branch=branch, name=repo, local_path=mirror, local_sha=head)
+                previous = str(state.get(key, {}).get("sha") or "")
+                indexed = code.indexed_sha(repo_cfg) if hasattr(code, "indexed_sha") else None
+                base = previous
+                if not base and indexed:
+                    # No REST state yet, but the repo is already indexed (e.g.
+                    # by the git-based sync): adopt the local clone as the
+                    # mirror base so only the diff since that commit is fetched.
+                    adopted = _adopt_clone(repo, indexed, mirror)
+                    if adopted is not None:
+                        result.files_written = adopted
+                        base = indexed
+                        if indexed == head:
+                            result.skipped_unchanged = True
+                            state[key] = {"sha": head, "branch": branch,
+                                          "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                                          "files": adopted, "adopted_from_clone": True}
+                            _save_state(state)
+                            continue
+                synced = None
+                if base and mirror.exists() and hasattr(code, "sync_files"):
+                    try:
+                        written, changed, deleted = await mirror_changed(
+                            client, cfg.workspace, repo, base, head, mirror)
+                        result.files_written += written
+                        synced = await code.sync_files(repo_cfg, mirror, changed, deleted, head)
+                    except Exception as exc:
+                        logger.warning("diffstat mirror failed for %s (%s); full mirror",
+                                       key, str(exc)[:200])
+                        synced = None
+                if synced is None:
+                    result.files_written += await mirror_repo(
+                        client, cfg.workspace, repo, head, mirror)
+                    synced = await code.sync_repo(repo_cfg)
                 result.files_indexed = synced.files_indexed
                 result.chunks_added = synced.chunks_added
                 result.errors += synced.errors

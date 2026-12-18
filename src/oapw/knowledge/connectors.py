@@ -323,9 +323,19 @@ def uploads_dir() -> Path:
 
 
 def jira_since(conn: ConnectorConfig, full: bool = False) -> str:
-    """The day to re-sync Jira from: one day before the last fully successful sync ("" = everything)."""
+    """The day to re-sync Jira from: one day before the last complete sync ("" = everything).
+
+    ``last_sync`` is the last *complete* sync: ``service.sync_connectors``
+    advances it only when a sync finishes without errors, so an incomplete
+    run leaves the baseline untouched and the next run re-fetches the same
+    small ``updated >=`` window instead of falling back to a full re-ingest
+    of every ticket (which, on a large project, is the fetch most likely to
+    disconnect partway and repeat the failure). Any ticket changed since
+    the baseline carries a newer ``updated`` stamp, so the window covers
+    everything a partial full fetch may have missed.
+    """
     import datetime as dt
-    if full or not conn.last_sync or not conn.last_status.startswith("ok") or "error" in conn.last_status:
+    if full or not conn.last_sync:
         return ""
     try:
         return (dt.datetime.fromisoformat(conn.last_sync) - dt.timedelta(days=1)).strftime("%Y-%m-%d")
@@ -375,6 +385,7 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
             summary["added"] += r.added
             summary["errors"] += r.errors
             complete = complete and r.complete
+        summary["complete"] = bool(complete and not summary["errors"])
         if complete:
             # Deletions propagate: list every live key for the base queries (the
             # incremental fetch above cannot see tickets deleted at the source).
@@ -406,6 +417,7 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
             summary["errors"] += cr.errors
             complete = complete and cr.complete
             live_pages |= cr.keys
+        summary["complete"] = bool(complete and not summary["errors"])
         if complete:
             sole = len(project.connectors_of("confluence", enabled_only=True)) == 1
             removed = tickets.reconcile(get_knowledge_store(), "confluence", live_pages,
@@ -541,5 +553,6 @@ async def sync(project: Project, conn: ConnectorConfig, log: Log, full: bool = F
     else:
         raise ConnectorError(f"unknown connector type '{conn.type}'")
 
+    summary["complete"] = bool(summary.get("complete", True) and not summary["errors"])
     log("Done.")
     return summary

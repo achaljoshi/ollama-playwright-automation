@@ -53,17 +53,17 @@ def _write_status(status: dict) -> None:
 async def _sync_via_connectors(project: profile.Project, type_: str) -> dict:
     """Sync through the canonical connector path (the same one the web console uses).
 
-    Delegating to ``connectors.sync`` keeps credential wiring (per-connector
-    site/email/token from the secret backend), incremental JQL, deletion
-    reconciliation and error detail identical between the console and this
-    runner. Building ingestors directly here previously fell back to legacy
+    Delegating to ``service.sync_connectors`` keeps credential wiring
+    (per-connector site/email/token from the secret backend), incremental
+    JQL, deletion reconciliation and error detail identical between the
+    console and this runner — and, crucially, persists each connector's
+    ``last_sync``/``last_status`` to the project config, which is what makes
+    the next Jira sync incremental instead of a full re-ingest. Building
+    ingestors directly here previously fell back to legacy
     ``OAPW_ATLASSIAN_*`` config and failed with "credentials not configured"
     on connector-configured projects.
     """
-    from oapw.knowledge import connectors
-
-    total = added = failed = 0
-    errors: list[str] = []
+    from oapw.knowledge import connectors, service
 
     def log(message: str) -> None:
         print(connectors.redact(str(message)), flush=True)
@@ -72,19 +72,21 @@ async def _sync_via_connectors(project: profile.Project, type_: str) -> dict:
     if not conns:
         return {"total": 0, "added": 0, "failed": 1,
                 "errors": [f"no enabled {type_} connector on this project"]}
+    results = await service.sync_connectors([c.id for c in conns], log)
+    added = failed = 0
+    errors: list[str] = []
     for conn in conns:
-        total += 1
-        try:
-            summary = await connectors.sync(project, conn, log)
-            added += int(summary.get("added") or 0)
-            conn_errors = int(summary.get("errors") or 0)
-            failed += conn_errors
-            if conn_errors:
-                errors.append(f"connector {conn.id}: {conn_errors} ingest error(s); see sync log")
-        except Exception as exc:
+        summary = results.get(conn.id) or {}
+        if "error" in summary:
             failed += 1
-            errors.append(f"connector {conn.id}: {connectors.redact(str(exc))[:300]}")
-    return {"total": total, "added": added, "failed": failed, "errors": errors}
+            errors.append(f"connector {conn.id}: {connectors.redact(str(summary['error']))[:300]}")
+            continue
+        added += int(summary.get("added") or 0)
+        conn_errors = int(summary.get("errors") or 0)
+        failed += conn_errors
+        if conn_errors:
+            errors.append(f"connector {conn.id}: {conn_errors} ingest error(s); see sync log")
+    return {"total": len(conns), "added": added, "failed": failed, "errors": errors}
 
 
 async def _sync_jira(project: profile.Project) -> dict:

@@ -273,6 +273,10 @@ class CodeIngestor:
             return str(legacy)
         return None
 
+    def indexed_sha(self, repo: RepoConfig) -> str | None:
+        """The last fully-indexed commit SHA for ``repo`` (None if never indexed)."""
+        return self._get_last_sha(repo)
+
     def _set_last_sha(self, repo: RepoConfig, sha: str) -> None:
         import json
         state = self._load_state()
@@ -484,6 +488,44 @@ class CodeIngestor:
             "%s: indexed %d files, %d chunks, removed %d stale chunks, %d errors",
             repo.name, result.files_indexed, result.chunks_added, result.chunks_deleted, result.errors,
         )
+        return result
+
+    async def sync_files(self, repo: RepoConfig, local: Path, changed: list[str],
+                         deleted: list[str], new_sha: str) -> SyncResult:
+        """Index only ``changed`` files under ``local`` and purge ``deleted`` ones.
+
+        The incremental counterpart of :meth:`sync_repo` for callers that know
+        the change set without git (e.g. the Bitbucket REST diffstat mirror):
+        unchanged files are not re-parsed or re-embedded. The stored SHA
+        advances only on a clean run, mirroring ``sync_repo``.
+        """
+        result = SyncResult(repo_name=repo.name, sha=new_sha, full_sync=False)
+        for rel_path in changed:
+            abs_path = local / rel_path
+            if not abs_path.is_file():
+                continue
+            if not self._should_index(rel_path, abs_path):
+                deleted.append(rel_path)      # grew past the limits / skipped dir
+                continue
+            added, errs, removed = await self._ingest_file(abs_path, repo, local)
+            if added > 0:
+                result.files_indexed += 1
+                result.chunks_added += added
+            result.chunks_deleted += removed
+            result.errors += errs
+        for rel_path in deleted:
+            removed = self._delete_file_chunks(repo, rel_path)
+            if removed:
+                result.files_deleted += 1
+                result.chunks_deleted += removed
+        if result.errors:
+            logger.warning("%s: %d errors; keeping last indexed SHA for retry",
+                           repo.name, result.errors)
+            return result
+        if new_sha:
+            self._set_last_sha(repo, new_sha)
+        logger.info("%s: indexed %d changed files, %d chunks, removed %d stale chunks",
+                    repo.name, result.files_indexed, result.chunks_added, result.chunks_deleted)
         return result
 
     async def sync_all(self) -> list[SyncResult]:
