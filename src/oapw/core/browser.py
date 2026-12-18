@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -55,6 +56,15 @@ class BrowserManager:
         **options,
     ) -> AsyncGenerator[BrowserContext, None]:
         cfg = get_config()
+        # Chromium does not read proxy env vars; behind an egress proxy every
+        # navigation dies with ERR_TUNNEL_CONNECTION_FAILED unless the proxy
+        # is passed explicitly. Mirror HTTPS_PROXY/HTTP_PROXY into the context.
+        if "proxy" not in options:
+            server = os.environ.get("OAPW_BROWSER_PROXY") or os.environ.get("HTTPS_PROXY") \
+                or os.environ.get("HTTP_PROXY") or os.environ.get("https_proxy") \
+                or os.environ.get("http_proxy")
+            if server:
+                options["proxy"] = {"server": server, "bypass": "127.0.0.1,localhost"}
         context = await self.browser.new_context(
             viewport={"width": cfg.browser_viewport_width, "height": cfg.browser_viewport_height},
             **options,
