@@ -101,6 +101,18 @@ async def test_splitting_isolates_one_bad_text():
     assert embedded_ok
 
 
+def test_sdk_honours_proxy_environment(monkeypatch):
+    # The Voyage SDK ignores proxy env vars (aiohttp, module-global setting
+    # only); behind an egress proxy its direct connections die at the TLS
+    # handshake. _sdk() must mirror HTTPS_PROXY into voyageai.proxy.
+    import voyageai
+    monkeypatch.setattr(voyageai, "proxy", None)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("VOYAGE_API_KEY", "test-key")
+    VoyageEmbeddings()._sdk()
+    assert voyageai.proxy == "http://proxy.example:3128"
+
+
 async def test_fatal_auth_error_is_not_retried_or_split():
     sleeps: list[float] = []
     client = _FakeClient(lambda texts, call: verr.AuthenticationError("bad key"))

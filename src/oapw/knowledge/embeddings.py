@@ -200,6 +200,20 @@ class VoyageEmbeddings:
             key = self._key or voyage_key()
             if not key:
                 raise EmbeddingError("save the Voyage AI key on the System page first")
+            # The SDK (aiohttp underneath) never reads proxy environment
+            # variables — it only honours the module-global voyageai.proxy.
+            # Behind an egress proxy, direct connections fail at the TLS
+            # handshake (SSL WRONG_VERSION_NUMBER), which surfaces as
+            # APIConnectionError and no amount of retrying fixes. Mirror the
+            # standard env vars into the SDK so its requests take the same
+            # route as every other HTTPS client in the process.
+            if not getattr(voyageai, "proxy", None):
+                import os
+                proxy = next((os.environ[name] for name in
+                              ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
+                              if os.environ.get(name)), None)
+                if proxy:
+                    setattr(voyageai, "proxy", proxy)   # SDK types it as None; it is read per request
             self._client = voyageai.AsyncClient(api_key=key, max_retries=0, timeout=120)
         return self._client
 
