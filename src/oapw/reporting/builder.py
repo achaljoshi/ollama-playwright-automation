@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import re
 import time
@@ -102,20 +103,24 @@ def _render_html(report: RunReport, report_dir: Path) -> str:
                 b64 = base64.b64encode(img_path.read_bytes()).decode()
                 img = (f'<img src="data:image/png;base64,{b64}" '
                        f'style="max-width:300px;border:1px solid #ddd;border-radius:4px;margin-top:6px;">')
-        error_row = f'<div style="color:#ef4444;font-size:12px;margin-top:4px">{s.error}</div>' if s.error else ""
+        error_row = f'<div style="color:#ef4444;font-size:12px;margin-top:4px">{html.escape(s.error)}</div>' if s.error else ""
         rows += f"""
         <tr>
           <td style="color:{color};font-weight:bold;padding:8px 12px">{icon}</td>
-          <td style="padding:8px 12px">{s.action}</td>
-          <td style="padding:8px 12px">{s.description}{error_row}{img}</td>
+          <td style="padding:8px 12px">{html.escape(s.action)}</td>
+          <td style="padding:8px 12px">{html.escape(s.description)}{error_row}{img}</td>
           <td style="padding:8px 12px;text-align:right">{s.duration_ms:.0f} ms</td>
         </tr>"""
 
+    # Issue #29: report fields are model/app-controlled text — escape them
+    # (stored XSS in shared report files), and only allow http(s) hrefs.
+    url = report.url or ""
+    url_href = url if url.startswith(("http://", "https://")) else "#"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>oapw Report — {report.goal[:60]}</title>
+  <title>oapw Report — {html.escape(report.goal[:60])}</title>
   <style>
     body {{ font-family: system-ui, sans-serif; background: #f9fafb; margin: 0; padding: 24px; }}
     .card {{ background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.1); padding: 24px; margin-bottom: 20px; }}
@@ -129,12 +134,12 @@ def _render_html(report: RunReport, report_dir: Path) -> str:
 </head>
 <body>
   <div class="card">
-    <h1>{report.goal}</h1>
-    <span class="badge">{report.status.upper()}</span>
+    <h1>{html.escape(report.goal)}</h1>
+    <span class="badge">{html.escape(report.status.upper())}</span>
     <div class="meta">
-      Env: {report.env or "—"} &nbsp;|&nbsp;
-      URL: <a href="{report.url}">{report.url}</a> &nbsp;|&nbsp;
-      Mode: {report.mode} &nbsp;|&nbsp;
+      Env: {html.escape(report.env or "—")} &nbsp;|&nbsp;
+      URL: <a href="{html.escape(url_href, quote=True)}">{html.escape(url)}</a> &nbsp;|&nbsp;
+      Mode: {html.escape(report.mode)} &nbsp;|&nbsp;
       Duration: {report.duration_seconds:.1f}s &nbsp;|&nbsp;
       Assertions: {report.assertions_passed} passed / {report.assertions_failed} failed
     </div>

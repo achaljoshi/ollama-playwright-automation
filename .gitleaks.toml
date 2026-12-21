@@ -1,0 +1,10 @@
+# Issue #29: the repo's test fixtures contain *synthetic* credentials
+# (the AWS documentation example key, fake bearer tokens) that trip
+# secret scanners. Allowlist only those published example values —
+# never real key shapes.
+[allowlist]
+description = "Published example/synthetic fixture credentials only"
+regexes = [
+  '''AKIAIOSFODNN7EXAMPLE''',
+  '''aws_secret_access_key\s*=\s*wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY''',
+]

@@ -1,0 +1,12 @@
+# Issue #29: automated dependency update PRs (previously none, so
+# superseded/vulnerable pins aged silently).
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

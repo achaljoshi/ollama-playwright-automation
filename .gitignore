@@ -227,3 +227,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local env variants and stray databases (issue #29)
+.env.*
+!.env.example
+*.db
+*.sqlite3
