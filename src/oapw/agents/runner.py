@@ -122,6 +122,7 @@ class AgentRunner:
         self._loop_window = loop_window if loop_window is not None else cfg.agent_loop_window
         self._enable_replan = enable_replan
         self._cache = get_cache()
+        self._loop_violation: str | None = None
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -157,14 +158,43 @@ class AgentRunner:
         )
         executed: list[StepResult] = []
         remaining_steps = list(plan.steps)
+        self._loop_violation = None
+        hook_retries: dict[int, int] = {}
+        # Plan-length cap (issue #13): replans and hook retries may grow the
+        # queue, but the total steps processed in one run stays bounded.
+        processed = 0
+        max_processed = max(self._max_steps * 3, len(plan.steps))
 
         while remaining_steps:
             step = remaining_steps.pop(0)
+            processed += 1
+            if processed > max_processed:
+                return RunResult(
+                    goal=goal,
+                    status=RunStatus.BUDGET_EXCEEDED,
+                    plan=plan,
+                    steps_executed=executed,
+                    error=f"plan-length cap exceeded ({max_processed} steps processed)",
+                    duration_ms=_elapsed_ms(wall_start),
+                )
             result = await self._run_step(step, page, guard, goal, plan, executed)
 
             if result is None:
                 # Loop violation already handled — status returned externally
                 break
+
+            if self._loop_violation is not None:
+                executed.append(result)
+                is_budget = "budget" in self._loop_violation
+                return RunResult(
+                    goal=goal,
+                    status=RunStatus.BUDGET_EXCEEDED if is_budget else RunStatus.LOOP_DETECTED,
+                    plan=plan,
+                    steps_executed=executed,
+                    error=self._loop_violation,
+                    duration_ms=_elapsed_ms(wall_start),
+                    loop_detected=not is_budget,
+                )
 
             if not result.success:
                 # Consult the hook BEFORE recording the result so that RETRY /
@@ -181,9 +211,16 @@ class AgentRunner:
                 resp = await self._hooks.fire(HookEvent.STEP_FAILED, fail_ctx)
 
                 if resp.decision == HookDecision.RETRY:
-                    # Discard interim failure; step will be re-executed next iteration
-                    remaining_steps.insert(0, step)
-                    continue
+                    # Hook retries consume the same per-step retry budget as
+                    # executor retries (issue #13): an always-RETRY hook must
+                    # terminate, not spin forever.
+                    used = hook_retries.get(id(step), 0) + 1
+                    hook_retries[id(step)] = used
+                    if used <= max(1, self._max_retries):
+                        # Discard interim failure; step will be re-executed next iteration
+                        remaining_steps.insert(0, step)
+                        continue
+                    # Budget exhausted: fall through and record the failure.
 
                 if resp.decision == HookDecision.OVERRIDE and resp.override_value is not None:
                     # Discard interim failure; patched step will be re-executed
@@ -259,6 +296,15 @@ class AgentRunner:
         hook decides to abort (caller should break the loop).
         """
         url = page.url
+        # Cheap page-state fingerprint so SPA pagination (same action/target/
+        # url, different content) does not trip cycle detection (issue #13).
+        state = ""
+        try:
+            state = str(await page.evaluate(
+                "() => document.body ? (document.body.innerText || '').length + ':' + "
+                "document.querySelectorAll('*').length : ''"))
+        except Exception:
+            state = ""
 
         # STEP_ABOUT_TO_RUN hook (informational — default is CONTINUE)
         pre_ctx = HookContext(
@@ -278,8 +324,12 @@ class AgentRunner:
 
         # Loop guard
         try:
-            guard.record(step.action.value, step.target, url)
+            guard.record(step.action.value, step.target, url, state)
         except LoopViolation as exc:
+            # A loop violation is terminal (issue #13): it is never handed to
+            # the STEP_FAILED hook as a retryable failure. Record which kind
+            # fired so run() can end with LOOP_DETECTED / BUDGET_EXCEEDED.
+            self._loop_violation = str(exc)
             is_budget = "budget" in str(exc)
             event = HookEvent.MAX_STEPS_EXCEEDED if is_budget else HookEvent.LOOP_DETECTED
             loop_ctx = HookContext(

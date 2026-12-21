@@ -22,6 +22,25 @@ STAGES = ("queued", "running", "gate", "review", "done", "failed", "blocked", "n
 TERMINAL = frozenset({"done", "failed", "blocked"})
 VERDICTS = ("passed", "failed", "unverified", "")
 
+# Allowed stage transitions (issue #13): a finished item may be re-queued by the
+# owner, but work may never jump straight back into "running" or sideways out of
+# a terminal stage into a live one — that is how stale actors used to overwrite
+# newer state. Same-stage moves are field updates and always allowed.
+TRANSITIONS: dict[str, frozenset[str]] = {
+    "queued": frozenset({"running", "blocked", "failed", "done"}),
+    "running": frozenset({"queued", "gate", "review", "done", "failed", "blocked", "needs_answer"}),
+    "gate": frozenset({"review", "done", "failed", "blocked", "queued"}),
+    "review": frozenset({"done", "failed", "blocked", "queued"}),
+    "needs_answer": frozenset({"queued", "done", "blocked", "failed"}),
+    "done": frozenset({"queued"}),
+    "failed": frozenset({"queued", "done"}),
+    "blocked": frozenset({"queued"}),
+}
+
+
+class InvalidTransition(ValueError):
+    """Raised when a stage move is not in the allowed-transitions table."""
+
 
 @dataclass
 class Task:
@@ -250,6 +269,12 @@ def claim(item_id: str, actor: str) -> bool:
 def move(item_id: str, stage: str, actor: str, reason: str = "", **fields: Any) -> WorkItem:
     if stage not in STAGES:
         raise ValueError(f"Unknown stage '{stage}'")
+    current = get_item(item_id)
+    if current is not None and stage != current.stage:
+        allowed = TRANSITIONS.get(current.stage)
+        if allowed is not None and stage not in allowed:
+            raise InvalidTransition(
+                f"{item_id}: {current.stage} → {stage} is not an allowed transition")
     for key in ("result", "spec"):
         if key in fields:
             fields[key] = dumps(fields[key])

@@ -39,14 +39,16 @@ class _StepKey:
     action: str
     target: str | None
     url: str
+    state: str = ""
 
     def __hash__(self) -> int:
-        return hash((self.action, self.target, self.url))
+        return hash((self.action, self.target, self.url, self.state))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, _StepKey):
             return NotImplemented
-        return (self.action, self.target, self.url) == (other.action, other.target, other.url)
+        return (self.action, self.target, self.url, self.state) == \
+            (other.action, other.target, other.url, other.state)
 
 
 class LoopGuard:
@@ -77,7 +79,7 @@ class LoopGuard:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    def record(self, action: str, target: str | None, url: str) -> None:
+    def record(self, action: str, target: str | None, url: str, state: str = "") -> None:
         """Record a step and raise :class:`LoopViolation` if any limit is hit.
 
         Parameters
@@ -88,6 +90,11 @@ class LoopGuard:
             The element description (may be ``None``).
         url:
             The current page URL at the time this step is about to execute.
+        state:
+            A cheap hash of the page's visible state (issue #13). SPA
+            pagination repeats (action, target, url) on genuinely different
+            pages; the state hash keeps those from tripping cycle detection
+            while a truly stuck page still does.
         """
         self._total += 1
 
@@ -96,7 +103,7 @@ class LoopGuard:
                 f"Step budget exceeded: {self._total} > {self._max_steps} max steps"
             )
 
-        key = _StepKey(action=action, target=target, url=url)
+        key = _StepKey(action=action, target=target, url=url, state=state)
         self._history.append(key)
 
         repeat_count = sum(1 for k in self._history if k == key)

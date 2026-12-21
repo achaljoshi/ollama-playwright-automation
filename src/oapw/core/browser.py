@@ -28,17 +28,33 @@ class BrowserManager:
     async def start(self, headless: bool | None = None) -> None:
         cfg = get_config()
         self._playwright = await async_playwright().start()
-        launcher = getattr(self._playwright, cfg.browser_type)
-        self._browser = await launcher.launch(
-            headless=cfg.browser_headless if headless is None else headless,
-            slow_mo=cfg.browser_slow_mo,
-        )
+        try:
+            launcher = getattr(self._playwright, cfg.browser_type)
+            self._browser = await launcher.launch(
+                headless=cfg.browser_headless if headless is None else headless,
+                slow_mo=cfg.browser_slow_mo,
+            )
+        except Exception:
+            # Launch failed: do not leak the Playwright driver process (#13).
+            try:
+                await self._playwright.stop()
+            except Exception:
+                pass
+            self._playwright = None
+            raise
 
     async def stop(self) -> None:
-        if self._browser:
-            await self._browser.close()
-        if self._playwright:
-            await self._playwright.stop()
+        # A failing close() must not strand the driver process (issue #13).
+        try:
+            if self._browser:
+                await self._browser.close()
+        except Exception:
+            pass
+        try:
+            if self._playwright:
+                await self._playwright.stop()
+        except Exception:
+            pass
         self._browser = None
         self._playwright = None
 
@@ -70,6 +86,9 @@ class BrowserManager:
         # browser must not fail navigation on the proxy's own CA.
         if "ignore_https_errors" not in options and os.environ.get("SSL_CERT_FILE"):
             options["ignore_https_errors"] = True
+        # Issue #18: service workers bypass context routing — block them by
+        # default in every context this manager creates.
+        options.setdefault("service_workers", "block")
         context = await self.browser.new_context(
             viewport={"width": cfg.browser_viewport_width, "height": cfg.browser_viewport_height},
             **options,
