@@ -89,11 +89,20 @@ def _luhn_checksum(number: str) -> int:
     return (10 - (total % 10)) % 10
 
 
+# Published gateway test PANs (Stripe/Adyen test cards). Issue #26: random
+# Luhn-valid numbers can coincide with real issued ranges; test numbers are
+# guaranteed never to be real accounts.
+_TEST_PANS = {
+    "4": "4111111111111111",   # Visa test
+    "5": "5500005555555559",   # Mastercard test
+    "3": "378282246310005",    # Amex test
+    "6": "6011111111111117",   # Discover test
+}
+
+
 def _fake_card_number(prefix: str = "4", length: int = 16) -> str:
-    """Generate a fake credit card number that passes Luhn validation."""
-    partial = prefix + "".join(random.choices("0123456789", k=length - len(prefix) - 1))
-    check = _luhn_checksum(partial + "0")
-    return partial + str(check)
+    """Return a published test PAN for the brand — never a random Luhn number."""
+    return _TEST_PANS.get(prefix[:1], _TEST_PANS["4"])
 
 
 class CreditCardData(BaseModel):

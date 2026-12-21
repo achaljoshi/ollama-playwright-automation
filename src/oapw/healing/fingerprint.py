@@ -55,6 +55,9 @@ _WEIGHTS = {
     "placeholder": 1.5,
     "input_type": 1.0,
     "parent_role": 0.5,
+    "parent_text": 1.0,
+    "tag": 0.5,
+    "stable_classes": 1.0,
     "href_path": 0.5,
     "testid": 1.5,
 }
@@ -151,6 +154,16 @@ def fingerprint_similarity(a: ElementFingerprint, b: ElementFingerprint) -> floa
     _add("input_type", a.input_type, b.input_type,
          1.0 if a.input_type == b.input_type else 0.0)
     _add("parent_role", a.parent_role, b.parent_role, _text_match(a.parent_role, b.parent_role))
+    # Issue #26: parent context, tag and stable classes were captured but
+    # never scored, so identical "Delete" buttons in different rows scored
+    # as perfect matches. They carry signal now.
+    _add("parent_text", a.parent_text, b.parent_text, _text_match(a.parent_text, b.parent_text))
+    _add("tag", a.tag, b.tag, 1.0 if a.tag == b.tag else 0.0)
+    if a.stable_classes or b.stable_classes:
+        sa, sb = set(a.stable_classes), set(b.stable_classes)
+        w = _WEIGHTS["stable_classes"]
+        applicable += w
+        score += w * (len(sa & sb) / len(sa | sb) if sa | sb else 0.0)
     _add("href_path", _href_path(a.href), _href_path(b.href),
          _text_match(_href_path(a.href), _href_path(b.href)))
     _add("testid", a.testid, b.testid, _text_match(a.testid, b.testid))
@@ -190,6 +203,8 @@ def fingerprint_from_element(el: dict[str, Any]) -> ElementFingerprint:
         placeholder=el.get("placeholder", "") or "",
         tag=el.get("tag", "") or "",
         input_type=el.get("type", "") or "",
+        parent_role=el.get("parent_role", "") or "",
+        parent_text=(el.get("parent_text", "") or "")[:80],
         href=href_path,
         testid=el.get("testid", "") or "",
         stable_classes=stable[:5],

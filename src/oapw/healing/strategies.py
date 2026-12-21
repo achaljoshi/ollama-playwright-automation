@@ -132,11 +132,14 @@ class RoleTextStrategy:
         "log in": ["login", "sign in", "signin"],
         "sign up": ["register", "create account", "join", "signup"],
         "register": ["sign up", "create account", "join"],
-        "submit": ["send", "save", "confirm", "continue", "next"],
+        # Issue #26: "continue"/"next" advance a wizard without committing —
+        # they are NOT synonyms for submit and were removed; likewise "back"
+        # is not "cancel" (it navigates, it does not abort).
+        "submit": ["send", "save", "confirm"],
         "search": ["find", "go", "look up"],
         "add to cart": ["add", "buy", "purchase"],
         "delete": ["remove", "discard"],
-        "cancel": ["close", "dismiss", "back"],
+        "cancel": ["close", "dismiss"],
     }
 
     async def attempt(

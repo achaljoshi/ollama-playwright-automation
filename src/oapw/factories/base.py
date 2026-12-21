@@ -40,7 +40,9 @@ except ImportError:
 
 _ADJECTIVES = ["swift", "bright", "calm", "bold", "wise", "fair", "keen", "glad"]
 _NOUNS = ["tiger", "river", "stone", "cloud", "flame", "grove", "field", "bridge"]
-_DOMAINS = ["example.com", "test.io", "testmail.dev", "mailtest.org"]
+# Issue #26: RFC 2606 reserved domains only. test.io / testmail.dev /
+# mailtest.org are registrable — test mail could reach real inboxes.
+_DOMAINS = ["example.com", "example.org", "example.net", "example.invalid"]
 _TLDS = ["com", "io", "org", "net"]
 _FIRST_NAMES = ["Alice", "Bob", "Carol", "David", "Eva", "Frank", "Grace", "Henry"]
 _LAST_NAMES = ["Smith", "Jones", "Taylor", "Brown", "Wilson", "Davis", "Evans", "Green"]
@@ -93,7 +95,9 @@ def _generate_for_field(field_name: str, annotation: Any, seq: int) -> Any:
         return f"Title {seq}"
     if "slug" in name or "handle" in name:
         return f"item-{seq}"
-    if "token" in name or "secret" in name or "key" in name or "api_key" in name:
+    # Word-boundary match: a substring test turned "monkey" into a uuid.
+    if ("token" in name or "secret" in name or "api_key" in name
+            or name == "key" or name.endswith("_key") or name.startswith("key_")):
         return uuid.uuid4().hex
     if "uuid" in name or name == "id" or name.endswith("_id"):
         return str(uuid.uuid4())
