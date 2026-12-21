@@ -38,9 +38,23 @@ logger = logging.getLogger(__name__)
 _DEFAULT_API_TTL = 300  # 5 min TTL for cached GET responses
 
 
-def _cache_key(method: str, url: str, params: dict | None) -> str:
-    raw = f"{method}:{url}:{json.dumps(params or {}, sort_keys=True)}"
-    return hashlib.blake2b(raw.encode(), digest_size=16).hexdigest()
+def _auth_fingerprint(headers: dict | None) -> str:
+    """A non-reversible fingerprint of the Authorization header (issue #15).
+
+    Cached GETs are scoped to the credentials that produced them: a body
+    fetched as admin must never be served to an anonymous or viewer session.
+    The token itself is never part of the key — only its hash.
+    """
+    auth = (headers or {}).get("Authorization", "")
+    if not auth:
+        return "anon"
+    return "auth:" + hashlib.blake2b(auth.encode(), digest_size=8).hexdigest()
+
+
+def _cache_key(method: str, url: str, params: dict | None, auth_fp: str = "anon") -> str:
+    # Structured (not hashed) so invalidate can prefix-delete every auth
+    # variant of a URL after a mutation.
+    return f"{method}|{url}|{json.dumps(params or {}, sort_keys=True)}|{auth_fp}"
 
 
 class ApiResponse:
@@ -124,6 +138,16 @@ class ApiClient:
 
     def _url(self, path: str) -> str:
         if path.startswith("http"):
+            # Issue #15: an absolute URL to a different host would silently
+            # carry this client's Authorization header there. Refuse it when
+            # credentials are attached; unauthenticated multi-service calls
+            # remain allowed.
+            if self._base_url and "Authorization" in self._extra_headers:
+                from urllib.parse import urlparse
+                if urlparse(path).netloc != urlparse(self._base_url).netloc:
+                    raise ValueError(
+                        f"refusing off-host absolute URL {path!r}: this client's "
+                        f"credentials belong to {self._base_url!r}")
             return path
         return f"{self._base_url}{path}"
 
@@ -140,9 +164,9 @@ class ApiClient:
         use_cache: bool = True,
         ttl: int = _DEFAULT_API_TTL,
     ) -> ApiResponse:
-        """HTTP GET. Caches 200 responses by default."""
+        """HTTP GET. Caches 200 responses by default, scoped to the caller's auth."""
         url = self._url(path)
-        key = _cache_key("GET", url, params)
+        key = _cache_key("GET", url, params, _auth_fingerprint(self._merged_headers(headers)))
         if use_cache:
             cached = self._cache.get("api", key)
             if cached is not None:
@@ -191,6 +215,7 @@ class ApiClient:
             resp = await self._ctx.post(url, form=form, headers=merged)
         else:
             resp = await self._ctx.post(url, data=json, headers=merged)
+        self._invalidate_for(url)
         return ApiResponse(resp)
 
     async def post_json(
@@ -210,6 +235,7 @@ class ApiClient:
         url = self._url(path)
         logger.debug("API PUT %s", url)
         resp = await self._ctx.put(url, data=json, headers=self._merged_headers(headers))
+        self._invalidate_for(url)
         return ApiResponse(resp)
 
     async def put_json(self, path: str, json: Any = None) -> Any:
@@ -225,6 +251,7 @@ class ApiClient:
         url = self._url(path)
         logger.debug("API PATCH %s", url)
         resp = await self._ctx.patch(url, data=json, headers=self._merged_headers(headers))
+        self._invalidate_for(url)
         return ApiResponse(resp)
 
     async def patch_json(self, path: str, json: Any = None) -> Any:
@@ -238,6 +265,7 @@ class ApiClient:
         url = self._url(path)
         logger.debug("API DELETE %s", url)
         resp = await self._ctx.delete(url, headers=self._merged_headers(headers))
+        self._invalidate_for(url)
         return ApiResponse(resp)
 
     async def delete_json(self, path: str) -> Any:
@@ -245,13 +273,24 @@ class ApiClient:
         resp.raise_for_status()
         return await resp.json()
 
+    def _invalidate_for(self, url: str) -> None:
+        """After a mutation, drop cached GETs for the resource and its
+        collection, across every auth scope (issue #15)."""
+        self._cache.delete_prefix("api", f"GET|{url}|")
+        parent = url.rstrip("/").rsplit("/", 1)[0]
+        if parent and parent != url:
+            self._cache.delete_prefix("api", f"GET|{parent}|")
+            self._cache.delete_prefix("api", f"GET|{parent}/|")
+
     # ── Cache management ──────────────────────────────────────────────────────
 
     def invalidate(self, path: str, params: dict | None = None) -> None:
-        """Evict a cached GET response (call after a mutating operation)."""
+        """Evict cached GET responses for a path (all auth scopes)."""
         url = self._url(path)
-        key = _cache_key("GET", url, params)
-        self._cache.delete("api", key)
+        if params is None:
+            self._cache.delete_prefix("api", f"GET|{url}|")
+        else:
+            self._cache.delete_prefix("api", f"GET|{url}|{json.dumps(params, sort_keys=True)}|")
 
 
 class _CachedApiResponse(ApiResponse):
