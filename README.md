@@ -31,7 +31,7 @@
 | LLM API bills for every CI run | **Multi-layer cache** (L1 memory → L2 SQLite → L3 ChromaDB semantic) — same prompt hits cache in microseconds |
 | AI has no idea what your app does | **Knowledge base** — ingest Jira tickets, Confluence pages, and your C#/TypeScript source code; AI gets relevant context injected at generation time |
 | Test generators write generic assertions | **Jira-linked retrieval** — boosts context docs linked to the ticket being tested |
-| Secrets leak to cloud LLMs | **100% local** — Ollama, ChromaDB, SQLite; nothing leaves your machine |
+| Secrets leak to cloud LLMs | **Local by default** — Ollama, ChromaDB, SQLite; optional cloud providers (Anthropic/OpenAI/Voyage) send data only when you enable them |
 
 ---
 
@@ -228,15 +228,16 @@ poetry install
 poetry run playwright install chromium
 ```
 
-> The knowledge base and L3 semantic cache degrade gracefully when ChromaDB is not installed — the rest of the framework works fine.
+> ChromaDB is a core dependency and is always installed — there is no "minimal install without ChromaDB". The `knowledge` extra only adds rich document parsing (docling).
 
 ### Available extras
 
 | Extra | Installs | Purpose |
 |---|---|---|
-| `knowledge` | `chromadb` | Vector store, L3 semantic cache, RAG |
-| `visual` | `Pillow` | Pixel-diff visual regression |
+| `knowledge` | `docling` | Rich document parsing (PDF, Word, PowerPoint) for ingestion; the vector store itself is a core dependency |
+| `visual` | `Pillow` | Pixel-diff visual regression (Pillow is also a core dependency, so this extra is currently a no-op kept for compatibility) |
 | `allure` | `allure-pytest` | Allure HTML test reports |
+| `cloud` | `anthropic`, `openai` | Optional cloud LLM providers (local Ollama needs no extra) |
 | `full` | all of the above | Everything |
 
 ### Ollama setup
@@ -579,8 +580,8 @@ src/oapw/
     └── main.py         # qa-team CLI (typer + rich)
 
 tests/
-├── unit/               # 200 fast unit tests (all mocked)
-└── eval/               # 14 golden evaluation tests (real Playwright)
+├── unit/               # 950+ fast unit tests
+└── eval/               # golden evaluation tests over 6 golden pages (real Playwright)
 ```
 
 ---

@@ -1,5 +1,11 @@
 # Ollama + Playwright AI Automation Framework
 
+> **Historical planning document.** The "Locked Decisions" below predate
+> the shipped implementation and in places no longer match the code
+> (e.g. the team runs on the repo's own LLM client layer, not
+> Pydantic-AI). Treat this file as history; README.md and CHANGELOG.md
+> describe the current system.
+
 > Local-first AI quality engineering platform. Combines Playwright for browser control, Ollama for local LLM reasoning, multi-layer caching for speed, a knowledge base fed by Jira + Confluence so it knows your business logic, and a QA Agent that can be told "regress the login flow on QA" and figure out the rest — like a junior QA engineer that never sleeps and reads every spec.
 
 ---

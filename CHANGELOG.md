@@ -7,9 +7,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- QA Agent Team: board, dispatcher/scheduler, story design from the
+  knowledge base, supervised execution with evidence, review and
+  approval-gated Jira filing (`qa-team team …`, `qa-team tick`).
+- Web console (`qa-team serve`) and an MCP server (`qa-team mcp`)
+  exposing the knowledge base, runs, evidence and approval cards.
+- Voyage embeddings as an alternative embedding backend; Bitbucket
+  ingestion alongside Jira/Confluence.
+- Visual regression support (screenshot comparison with LLM judge).
+
 ### Planned
-- QA Agent mode (`oapw run "regress the login flow"` end-to-end)
-- Visual regression support (screenshot comparison with LLM judge)
 - Parallel repo sync (currently sequential to protect 8 GB RAM)
 - Config file support for listing many repos (`oapw kb sync --config repos.yml`)
 
