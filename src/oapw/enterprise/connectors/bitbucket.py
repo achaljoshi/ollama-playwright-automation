@@ -92,4 +92,9 @@ def repo_slug(url: str) -> str:
     git@bitbucket.org:workspace/my-repo.git     → "my-repo"
     """
     m = re.search(r"[/:]([^/:]+?)(?:\.git)?$", url)
-    return m.group(1) if m else "repo"
+    name = m.group(1) if m else "repo"
+    # Issue #20: the slug becomes a directory name under the repos dir —
+    # never let it be a dot segment or carry path separators.
+    if name in (".", "..") or "/" in name or "\\" in name:
+        return "repo"
+    return name
