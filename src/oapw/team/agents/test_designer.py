@@ -9,7 +9,8 @@ Two steps, both on the strong model:
 2. **Cases.** The model writes cases covering those conditions, each with the data it needs.
 
 With a cloud model (large context, tools) the designer is given far more of the knowledge base, and
-in step 1 it searches the knowledge base itself (``kb_search``, ``kb_fetch``) for what the gathered
+in step 1 it searches the knowledge base itself (``kb_search``, ``kb_fetch``) and runs a read-only
+data check on the test database (``db_query``) for what the gathered
 sources miss; everything it finds is tagged and can be cited. A local model gets the best ~10,000
 characters and no tools.
 
@@ -61,6 +62,19 @@ def design_tools(book: design_sources.Book) -> list[Tool]:
     async def fetch(args: dict[str, Any]) -> str:
         return await book.fetch(str(args.get("ref", "")))
 
+    async def query_db(args: dict[str, Any]) -> str:
+        import asyncio
+        import json as _json
+
+        from oapw.team import dbquery
+        try:
+            result = await asyncio.to_thread(
+                dbquery.run_query, str(args.get("env", "qa")),
+                str(args.get("database", "freedom")), str(args.get("sql", "")))
+        except Exception as exc:  # a failed check is information, not a crash
+            return f"db_query failed: {exc}"
+        return _json.dumps(result, default=str)
+
     return [
         Tool("kb_search",
              "Search the project's knowledge base (Jira tickets, source code with its validation/error/permission "
@@ -79,6 +93,20 @@ def design_tools(book: design_sources.Book) -> list[Tool]:
              {"type": "object", "additionalProperties": False, "required": ["ref"],
               "properties": {"ref": {"type": "string", "description": "A ticket key or a file path"}}},
              fetch),
+        Tool("db_query",
+             "Run ONE read-only SQL query (SELECT / WITH / EXPLAIN / SHOW) against the test environment's "
+             "database (env qa or rc, database freedom by default), signed in as a read-only user. This is "
+             "the designer's data check: before drafting cases, look for records already in the states the "
+             "story needs (fixtures by status, a precondition that must exist, counts for boundary cases) "
+             "instead of assuming everything must be created. It cannot write — data is created through "
+             "the app UI/API, never by SQL. Results come back as JSON (columns, rows, capped at 500).",
+             {"type": "object", "additionalProperties": False, "required": ["sql"],
+              "properties": {
+                  "sql": {"type": "string", "description": "One read-only SQL statement"},
+                  "env": {"type": "string", "enum": ["qa", "rc"], "description": "Environment (default qa)"},
+                  "database": {"type": "string", "enum": ["freedom", "hangfire", "fca-migration-shared"],
+                               "description": "Database (default freedom)"}}},
+             query_db),
     ]
 
 

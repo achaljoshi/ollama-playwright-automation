@@ -773,6 +773,23 @@ async def team_metrics(days: int = 7) -> str:
                        "readiness": insights.readiness(days=max(1, min(days, 90)))}, default=str)
 
 
+async def db_query(env: str, sql: str, database: str = "freedom") -> str:
+    """One read-only SQL query against a Freedom Aurora database (the Database page's pipeline).
+
+    The same guarded path as the app's Database page (oapw.team.dbquery): a
+    single SELECT / WITH / EXPLAIN / SHOW statement, a read-only transaction
+    with a 30s statement timeout, a 500-row cap, signed in as ajoshi through
+    AWS SSO. Built for fixture discovery (“which projects already have a
+    worker in state X?”), precondition proof and post-test verification.
+    Data creation stays in the app UI/API — this tool cannot write."""
+    from oapw.team import dbquery as dbq
+    try:
+        result = await asyncio.to_thread(dbq.run_query, env, database, sql)
+    except (ValueError, dbq.DbError) as exc:  # SsoExpiredError is a DbError
+        raise ToolError(str(exc)) from exc
+    return json.dumps(result, default=str)
+
+
 async def audit_card(summary: str, findings: list[str], suggestions: list[str]) -> str:
     import datetime as dt
 
@@ -870,6 +887,14 @@ TOOLS: dict[str, tuple[Any, str, dict[str, Any]]] = {
     "automation_propose": (automation_propose, "Hand checked test files to the owner (pull request or local folder).",
                            _obj({"run": _RUN, "item": _ITEM, "files": {"type": "array", "items": {"type": "string"}}},
                                 ["run", "item", "files"])),
+    "db_query": (db_query, "Run ONE read-only SQL query (SELECT / WITH / EXPLAIN / SHOW only) against a Freedom "
+                 "Aurora database — env qa or rc — signed in as ajoshi (read-only role, 500-row cap). Use it "
+                 "before designing cases to find fixtures already in the state the story needs, to prove a "
+                 "precondition exists, and after a test to verify the data. It cannot write: create data "
+                 "through the app UI/API, never by SQL.",
+                 _obj({"env": {"type": "string", "enum": ["qa", "rc"]}, "sql": {"type": "string"},
+                       "database": {"type": "string", "enum": ["freedom", "hangfire", "fca-migration-shared"]}},
+                      ["env", "sql"])),
     "team_metrics": (team_metrics, "The team's own metrics and release readiness for the last N days.",
                      _obj({"days": {"type": "integer", "minimum": 1, "maximum": 90}}, [])),
     "audit_card": (audit_card, "Send the weekly audit to the owner as a card.",

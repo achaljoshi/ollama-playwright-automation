@@ -9,10 +9,10 @@ Sources (each starts with its tag in brackets):
 {{ sources }}
 {% if capable %}
 
-Before you answer, use the tools to fill the gaps in these sources. kb_search searches the whole knowledge base (Jira, code, Confluence, approved lessons, documents); kb_fetch reads one ticket or file. Look for:
+Before you answer, use the tools to fill the gaps in these sources. kb_search searches the whole knowledge base (Jira, code, Confluence, approved lessons, documents); kb_fetch reads one ticket or file. db_query runs one read-only SQL query on the test environment's database — the data check: use it to see which fixture states actually exist (for example how many records sit in each status the story touches) instead of assuming them. Look for:
 - every field, form and endpoint the story touches, and the code that validates or saves it (limits, formats, required fields, error messages);
 - the roles and permission checks around it, and what each role must not be able to do;
-- the states and statuses involved and the transitions between them;
+- the states and statuses involved and the transitions between them — and, from the data check, which of those states already have records in the test environment;
 - earlier bugs in this area (bugs_only), and related stories whose behaviour must keep working;
 - tickets and files the story or the sources mention but that you have not seen.
 Search with the words the code and tickets use (field names, class names, messages). Stop when another search would not change the conditions; then answer.

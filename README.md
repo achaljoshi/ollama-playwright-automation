@@ -48,6 +48,13 @@ Create a project, connect Jira / Confluence / GitHub / GitLab / Bitbucket / Shar
 sync the knowledge base, add your users and roles, then pick a story and click **Test this**. Every
 knowledge-base update and bug filing waits for your approval; production is never tested.
 
+**Database page.** On the Muse deployment, the **Database** page (and the matching `db_query` MCP
+tool) runs read-only SQL against the project's Aurora databases (QA and RC), signed in through AWS
+SSO as a read-only user. Database access is **read-only by design**: data creation stays through
+the app UI/API — the database is for fixture discovery, precondition proof, and post-execution
+verification. Test designers use it as a *data check* before drafting cases, so cases cite fixtures
+that provably exist instead of assuming data must be seeded.
+
 ![You ask for a test; the server starts the dispatcher, plain code that runs one QA agent at a time; agents call the local model only to plan and judge, read the knowledge base, and reach the application only through the policy guard, which refuses production; results pass an evidence gate, and decisions come back to you as cards](docs/diagrams/architecture.svg)
 
 | Read | For |

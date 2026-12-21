@@ -379,6 +379,42 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
             raise HTTPException(404, "No such question")
         return row
 
+    # ── Database page: read-only SQL on the Freedom Aurora DBs (oapw.team.dbquery) ──
+
+    @app.get("/api/db/status")
+    async def db_status() -> dict:
+        h.need_project()
+        from oapw.team import dbquery
+        return await asyncio.to_thread(dbquery.status)
+
+    @app.post("/api/db/query")
+    async def db_query(body: dict = Body(...)) -> dict:
+        h.need_project()
+        from oapw.team import dbquery
+        try:
+            return await asyncio.to_thread(
+                dbquery.run_query, body.get("env") or "", body.get("database") or "freedom",
+                body.get("sql") or "")
+        except dbquery.SsoExpiredError as exc:
+            raise HTTPException(401, str(exc)) from exc
+        except (ValueError, dbquery.DbError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/db/sso/start")
+    async def db_sso_start() -> dict:
+        h.need_project()
+        from oapw.team import dbquery
+        try:
+            return await asyncio.to_thread(dbquery.sso_login_start)
+        except dbquery.DbError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/db/sso/status")
+    async def db_sso_status() -> dict:
+        h.need_project()
+        from oapw.team import dbquery
+        return await asyncio.to_thread(dbquery.sso_login_status)
+
     @app.post("/api/item/{item_id}/requeue")
     async def requeue(item_id: str) -> dict:
         """Run a finished, failed or blocked work item again (e.g. after fixing test data)."""

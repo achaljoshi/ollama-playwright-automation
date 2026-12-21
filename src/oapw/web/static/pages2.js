@@ -1,4 +1,4 @@
-/* QA Agent Team — Connections, Knowledge base explorer, Stories, Regression suite, Schedules, Insights, Ask.
+/* QA Agent Team — Connections, Knowledge base explorer, Stories, Regression suite, Schedules, Insights, Ask, Database.
    Uses the helpers from app.js (h, fill, api, act, panel, field, verdict, jobLog …). Text only, never HTML. */
 "use strict";
 
@@ -491,6 +491,113 @@ async function askPage(view) {
   const timer = setInterval(() => { if (!document.contains(listBox)) { clearInterval(timer); return; } refresh(); }, 15000);
 }
 
+// ── Database: read-only SQL on the Freedom Aurora databases ─────────────
+// Queries run through POST /api/db/query (SELECT/WITH/EXPLAIN/SHOW only, and
+// the database session itself is read-only). The status strip shows the two
+// things that can be down: the AWS SSO session (re-login here, device-code
+// flow) and the bridge through Achal's Mac (Tailscale → his forwarder → VPN).
+async function dbPage(view) {
+  const statusBox = h("div", {});
+  const ssoBox = h("div", {});
+  const resultBox = h("div", {});
+  const envSel = h("select", {});
+  const dbSel = h("select", {});
+  const samplesRow = h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap;gap:6px" });
+  const sql = h("textarea", { class: "mono", placeholder: "SELECT …", style: "min-height:110px;width:100%" });
+  const runBtn = h("button", { class: "primary", text: "Run (⌘↵)" });
+  let samples = [];
+  let loginTimer = null;
+
+  const renderStatus = (st) => {
+    const sso = st.sso.present && !st.sso.expired
+      ? h("span", { class: "chip", text: `SSO session valid until ${st.sso.expires_at.replace("T", " ").slice(0, 19)} UTC` })
+      : h("span", { class: "chip", text: "SSO session expired — re-login below" });
+    fill(statusBox, panel(h("div", { class: "row", style: "flex-wrap:wrap;gap:6px" },
+      sso,
+      ...st.envs.map((e) => h("span", { class: "chip", text: e.enabled
+        ? `${e.label}: ${e.reachable ? "reachable" : "not reachable"} — ${e.detail}`
+        : `${e.label}: ${e.note}` }))),
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("button", { text: "Refresh status", onclick: () => refreshStatus() }),
+        h("button", { text: "Re-login to AWS SSO", onclick: () => startLogin() }))));
+    fill(envSel, ...st.envs.map((e) => h("option", { value: e.id, text: e.label, ...(e.enabled ? {} : { disabled: "disabled" }) })));
+    fill(dbSel, ...st.databases.map((d) => h("option", { value: d, text: d })));
+    samples = st.samples || [];
+    fill(samplesRow, h("span", { class: "muted", text: "Samples:" }),
+      ...samples.map((s, i) => h("button", { text: s.name, onclick: () => { sql.value = samples[i].sql; } })));
+  };
+
+  const refreshStatus = async () => {
+    try { renderStatus(await api("GET", "/api/db/status")); }
+    catch (e) { fill(statusBox, panel(h("p", { text: e.message }))); }
+  };
+
+  const renderLogin = (r) => {
+    if (r.done) {
+      fill(ssoBox);
+      if (loginTimer) { clearInterval(loginTimer); loginTimer = null; }
+      toast("AWS SSO login complete");
+      refreshStatus();
+      return;
+    }
+    if (r.error) {
+      fill(ssoBox, panel(h("h2", { text: "SSO login did not complete" }), h("p", { text: r.error }),
+        h("p", { class: "muted", text: "Start the login again with the “Re-login to AWS SSO” button above." })));
+      if (loginTimer) { clearInterval(loginTimer); loginTimer = null; }
+      return;
+    }
+    fill(ssoBox, panel(h("h2", { text: "Approve the AWS SSO login" }),
+      h("p", { text: "Open this link in your browser, sign in if asked, and confirm the device:" }),
+      r.url ? h("p", {}, h("a", { href: r.url, target: "_blank", rel: "noopener", text: r.url, style: "word-break:break-all" })) : h("p", { class: "muted", text: "Waiting for the login link…" }),
+      h("p", { text: "If the page asks for a code, enter:" }),
+      h("div", { class: "mono", style: "font-size:30px;letter-spacing:4px", text: r.code || "…" }),
+      h("p", { class: "muted", text: "This panel updates on its own when the login lands." })));
+  };
+
+  const pollLogin = async () => {
+    try { renderLogin(await api("GET", "/api/db/sso/status")); } catch (e) { /* next poll retries */ }
+  };
+
+  const startLogin = async () => {
+    try {
+      renderLogin({ ...(await api("POST", "/api/db/sso/start")), done: false, error: "" });
+      if (loginTimer) clearInterval(loginTimer);
+      loginTimer = setInterval(() => { if (!document.contains(ssoBox)) { clearInterval(loginTimer); return; } pollLogin(); }, 4000);
+    } catch (e) { fill(ssoBox, panel(h("p", { text: e.message }))); }
+  };
+
+  const run = async () => {
+    if (!sql.value.trim()) return;
+    runBtn.disabled = true;
+    fill(resultBox, h("p", { class: "muted", text: "Running…" }));
+    try {
+      const r = await api("POST", "/api/db/query", { env: envSel.value, database: dbSel.value, sql: sql.value });
+      const table = h("table", {},
+        h("tr", {}, ...r.columns.map((c) => h("th", { text: c }))),
+        ...r.rows.map((row) => h("tr", {}, ...row.map((cell) => cell === null
+          ? h("td", { class: "muted", text: "NULL" })
+          : h("td", { text: String(cell) })))));
+      fill(resultBox,
+        h("p", { class: "muted", text: `${r.rowCount} row${r.rowCount === 1 ? "" : "s"}${r.truncated ? ` (capped at ${r.rowCount} — narrow the query)` : ""} · ${r.elapsedMs} ms · ${envSel.value.toUpperCase()} / ${dbSel.value}` }),
+        h("div", { style: "overflow:auto;max-height:60vh" }, table));
+    } catch (e) {
+      fill(resultBox, panel(h("h2", { text: "Query failed" }), h("p", { text: e.message })));
+    } finally { runBtn.disabled = false; }
+  };
+  runBtn.addEventListener("click", run);
+  sql.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run(); });
+
+  fill(view, h("h1", { text: "Database" }),
+    h("p", { class: "sub", text: "Read-only SQL on the Freedom Aurora databases (QA and RC), signed in as ajoshi through AWS SSO. Queries are limited to SELECT / WITH / EXPLAIN / SHOW, run in a read-only transaction, and capped at 500 rows. Database access is read-only by design: data creation stays through the app UI/API — the database is for finding fixtures, proving preconditions, and verifying results after a test." }),
+    statusBox, ssoBox,
+    panel(h("div", { class: "row", style: "gap:6px" }, envSel, dbSel), samplesRow, sql,
+      h("div", { class: "row", style: "margin-top:8px" }, runBtn)),
+    resultBox);
+  refreshStatus();
+  // Keep the status strip fresh while this page is open; stop when routed away.
+  const timer = setInterval(() => { if (!document.contains(statusBox)) { clearInterval(timer); return; } refreshStatus(); }, 30000);
+}
+
 Object.assign(VIEWS, { connections, knowledge: knowledgeExplorer, stories: (v) => stories(v), suite: suitePage,
-  schedules: schedulesPage, insights: insightsPage, ask: askPage });
+  schedules: schedulesPage, insights: insightsPage, ask: askPage, database: dbPage });
 DETAIL.knowledge = knowledgeDoc;   // pages4.js starts the router
