@@ -47,18 +47,19 @@ def _overlap(a: str, b: str) -> float:
 
 
 async def _score(draft: str, candidates: list[dict[str, Any]]) -> None:
-    """Fill each candidate's score by embedding similarity (word overlap if embeddings fail)."""
+    """Score EVERY candidate with the configured embedding backend
+    (issue #25): KB candidates used to keep their retrieval score while
+    live-Jira candidates got an embedding score — two incomparable scales
+    merged under one threshold."""
     try:
         from oapw.knowledge.embeddings import get_embedding_service
         svc = get_embedding_service()
         base = await svc.embed(draft)
         for c in candidates:
-            if c.get("score") is None:
-                c["score"] = round(max(0.0, _cosine(base, await svc.embed(c["summary"] + "\n" + c.get("text", "")[:400]))), 3)
+            c["score"] = round(max(0.0, _cosine(base, await svc.embed(c["summary"] + "\n" + c.get("text", "")[:400]))), 3)
     except Exception:
         for c in candidates:
-            if c.get("score") is None:
-                c["score"] = round(_overlap(draft, c["summary"] + " " + c.get("text", "")), 3)
+            c["score"] = round(_overlap(draft, c["summary"] + " " + c.get("text", "")), 3)
 
 
 async def live_jira(summary: str, project_key: str = "", limit: int = 8) -> list[dict[str, Any]]:
@@ -111,10 +112,14 @@ async def find(ctx: AgentContext, summary: str, detail: str) -> list[dict[str, A
             continue
         key = s.metadata.get("jira_key") or s.id.removeprefix("jira:")
         status = str(s.metadata.get("status", ""))
-        if status.lower() in ("done", "closed", "resolved"):
+        # Same exclusion as the live side (statusCategory != Done), plus
+        # terminal-by-name states the KB snapshot may carry (issue #25).
+        if str(s.metadata.get("status_category", "")).lower() == "done" or status.lower() in (
+                "done", "closed", "resolved", "won't fix", "wont fix", "duplicate", "rejected"):
             continue
         found[key] = {"key": key, "summary": s.metadata.get("title") or s.title, "status": status,
-                      "url": s.url, "source": "knowledge base", "score": round(s.score, 3)}
+                      "url": s.url, "source": "knowledge base", "score": round(s.score, 3),
+                      "text": (getattr(s, "text", "") or "")[:600]}
     if project and project.connectors_of("jira", enabled_only=True):
         for c in await live_jira(summary, project.bugs.project_key):
             found.setdefault(c["key"], c)

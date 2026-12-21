@@ -79,6 +79,9 @@ class TraceabilityStore:
     ) -> None:
         """Record or update traceability links for a test file."""
         from datetime import datetime
+        # Issue #25: normalize the path (Windows separators, ./ prefix) so
+        # the same test written from two flows is one row, not two.
+        test_path = test_path.replace("\\", "/").removeprefix("./")
         ts = generated_at or datetime.now(tz=UTC).isoformat()
         with self._conn() as con:
             con.execute(

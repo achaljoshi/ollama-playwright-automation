@@ -65,7 +65,20 @@ def add_from_item(item_id: str, tags: str = "") -> SuiteCase:
     item = board.get_item(item_id)
     if item is None or "case" not in item.spec:
         raise ValueError(f"{item_id} is not a test case")
-    return add_case(item.spec["case"], item.agent_type, tags, item.task_id, item.id)
+    case = add_case(item.spec["case"], item.agent_type, tags, item.task_id, item.id)
+    # Issue #25: the traceability store stops being orphaned — a case that
+    # enters the regression suite from a team run links back to its story.
+    try:
+        task = board.get_task(item.task_id)
+        story = (task.source_ref or "") if task else ""
+        if story and "-" in story:
+            from oapw.core.config import get_config
+            from oapw.enterprise.traceability import TraceabilityStore
+            TraceabilityStore(db_path=get_config().traceability_db).link_test(
+                test_path=f"suite:{case.id}", jira_ids=[story], confluence_ids=[])
+    except Exception:
+        pass   # traceability is bookkeeping; never fail the suite add on it
+    return case
 
 
 def add_case(case: dict[str, Any], kind: str = "functional", tags: str = "", source: str = "",
