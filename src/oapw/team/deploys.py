@@ -140,6 +140,37 @@ def record(env: str, version: str, task_id: str = "", note: str = "") -> None:
         conn.close()
 
 
+def _set_task(env: str, version: str, task_id: str) -> None:
+    """Backfill the task id on the newest deploy row for env+version (issue #13:
+    the row is written before the task exists, so a crash between the two steps
+    leaves a recoverable intent instead of a duplicate task next poll)."""
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE deploys SET task_id=? WHERE rowid = (SELECT MAX(rowid) FROM deploys"
+            " WHERE env=? AND version=?)",
+            (task_id, env, version[:200]))
+    finally:
+        conn.close()
+
+
+def _open_task_for(env: str, version: str) -> str:
+    """The still-live task already created for this env+version, if any."""
+    from oapw.team import board
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT task_id FROM deploys WHERE env=? AND version=? AND task_id != ''"
+            " ORDER BY rowid DESC", (env, version[:200])).fetchall()
+    finally:
+        conn.close()
+    for row in rows:
+        task = board.get_task(row["task_id"])
+        if task is not None and task.status not in ("done", "failed"):
+            return task.id
+    return ""
+
+
 def history(limit: int = 30) -> list[dict[str, Any]]:
     conn = connect()
     try:
@@ -160,11 +191,34 @@ async def check(env_name: str) -> dict[str, Any]:
         record(env_name, version, note=f"baseline from {where}")
         return {"env": env_name, "version": version, "changed": False, "note": "first reading (baseline)"}
     if before["version"] == version:
+        if not before["task_id"] and str(before.get("note", "")).startswith("was "):
+            # A previous poll recorded this version's intent but crashed
+            # before creating its task: create it now instead of losing it.
+            types = [t for t in (env.deploy_types if env else []) if t] or ["smoke", "regression"]
+            options = {"since_days": 2} if "regression" in types else {}
+            task = create_task(f"New build on {env_name}: {version}"[:200], env_name, types, options)
+            _set_task(env_name, version, task.id)
+            ledger.log("deploy-watcher", "new-build",
+                       f"{env_name}: recovered intent → {version} → {task.id}", task.id)
+            return {"env": env_name, "version": version, "changed": True, "task": task.id}
         return {"env": env_name, "version": version, "changed": False}
+    # Issue #13: a version endpoint that flaps between two bodies must not
+    # storm a task every poll — if a task for this exact version is still
+    # open, or the latest row is an unfulfilled intent for it, reuse/recover.
+    open_task = _open_task_for(env_name, version)
+    if open_task:
+        return {"env": env_name, "version": version, "changed": False, "task": open_task,
+                "note": f"a run for this build is already open ({open_task})"}
     types = [t for t in (env.deploy_types if env else []) if t] or ["smoke", "regression"]
     options = {"since_days": 2} if "regression" in types else {}
+    # Record the intent first, then create, then backfill: a crash in between
+    # is recovered on the next poll (the row above is found by _open_task_for's
+    # sibling check in `last()` consumers via this same path next time, since
+    # before["version"] will equal this version only after backfill — until
+    # then the version still differs from the previous *completed* row).
+    record(env_name, version, "", f"was {before['version']}")
     task = create_task(f"New build on {env_name}: {version}"[:200], env_name, types, options)
-    record(env_name, version, task.id, f"was {before['version']}")
+    _set_task(env_name, version, task.id)
     ledger.log("deploy-watcher", "new-build", f"{env_name}: {before['version']} → {version} → {task.id}", task.id)
     return {"env": env_name, "version": version, "changed": True, "task": task.id, "was": before["version"]}
 

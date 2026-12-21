@@ -113,21 +113,53 @@ def _create(s: Schedule) -> str:
 
 
 def tick(at: dt.datetime | None = None) -> list[str]:
-    """Create the runs that are due now. Returns the new task ids."""
+    """Create the runs that are due now. Returns the new task ids.
+
+    Issue #13: concurrent ticks (web app + CLI cron) must not double-create —
+    a non-blocking flock serialises them; and ``last_run`` advances only when
+    creation succeeded, so a failed creation is retried on the next tick
+    instead of being silently marked as run.
+    """
     at = at or dt.datetime.now()
-    created = []
-    for s in list_schedules():
-        if not s.due(at):
-            continue
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _tick_lock():
+        import os
+
+        from oapw.team.store import team_dir
+        fd = os.open(team_dir() / "scheduler.lock", os.O_CREAT | os.O_RDWR, 0o644)
         try:
-            tid = _create(s)
+            try:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            except ImportError:
+                pass
+            yield True
+        finally:
+            os.close(fd)
+
+    created: list[str] = []
+    with _tick_lock() as locked:
+        if not locked:
+            return []
+        for s in list_schedules():
+            if not s.due(at):
+                continue
+            try:
+                tid = _create(s)
+            except Exception as exc:
+                ledger.log("scheduler", "schedule-failed", f"{s.id} {s.name}: {exc} (will retry next tick)")
+                continue
             created.append(tid)
             ledger.log("scheduler", "scheduled-run", f"{s.id} {s.name} → {tid}", tid)
-        except Exception as exc:
-            ledger.log("scheduler", "schedule-failed", f"{s.id} {s.name}: {exc}")
-        conn = connect()
-        try:
-            conn.execute("UPDATE schedules SET last_run=? WHERE id=?", (at.isoformat(timespec="seconds"), s.id))
-        finally:
-            conn.close()
+            conn = connect()
+            try:
+                conn.execute("UPDATE schedules SET last_run=? WHERE id=?",
+                             (at.isoformat(timespec="seconds"), s.id))
+            finally:
+                conn.close()
     return created

@@ -58,20 +58,53 @@ class DispatcherBusy(RuntimeError):
 
 @contextmanager
 def _single_dispatcher():
+    """Exactly one dispatcher at a time (issue #13).
+
+    The old check-then-write pid file let two dispatchers start together, and
+    its cleanup unlinked whoever's lock was there. Now the lock is an OS flock
+    held for the whole pass: a second dispatcher fails fast, a crashed one
+    releases automatically, and we only ever remove our own lock file.
+    """
     lock = team_dir() / "dispatcher.lock"
-    if lock.exists():
-        try:
-            pid = int(lock.read_text().strip() or 0)
-            os.kill(pid, 0)
-            if pid != os.getpid():
-                raise DispatcherBusy(f"another dispatcher is running (pid {pid})")
-        except (ValueError, ProcessLookupError, PermissionError):
-            pass  # stale lock
-    lock.write_text(str(os.getpid()))
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
     try:
+        try:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise DispatcherBusy("another dispatcher is running") from exc
+        except ImportError:  # non-POSIX fallback: pid liveness check
+            try:
+                pid = int(os.read(fd, 32).decode().strip() or 0)
+            except ValueError:
+                pid = 0
+            alive = False
+            if pid and pid != os.getpid():
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except PermissionError:
+                    alive = True  # exists, owned by someone else
+                except ProcessLookupError:
+                    alive = False
+            if alive:
+                raise DispatcherBusy(f"another dispatcher is running (pid {pid})") from None
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        try:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except ImportError:
+            pass
+        os.close(fd)
+        # Unlink only if the file still names us (a successor may hold it).
+        try:
+            if lock.read_text().strip() == str(os.getpid()):
+                lock.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _rag():
@@ -165,12 +198,26 @@ def _same_model_first(ready: list[WorkItem]) -> list[WorkItem]:
 async def _run_item(item: WorkItem, browser: BrowserManager | None, report: DispatchReport) -> None:
     if not board.claim(item.id, ACTOR):
         return
-    item = board.get_item(item.id)  # type: ignore[assignment]
-    task = board.get_task(item.task_id)
-    assert task is not None
-    cfg = agent_config(item.agent_type)
-    agent_cls = registry.get(item.agent_type)
-    assert agent_cls is not None
+    # Prelude inside the guarded region (issue #13): a poisoned item (deleted
+    # task, unregistered agent) must end blocked, not tear down its siblings.
+    try:
+        item = board.get_item(item.id)  # type: ignore[assignment]
+        task = board.get_task(item.task_id)
+        if task is None:
+            board.move(item.id, "blocked", ACTOR, f"task {item.task_id} no longer exists")
+            return
+        cfg = agent_config(item.agent_type)
+        agent_cls = registry.get(item.agent_type)
+        if agent_cls is None:
+            board.move(item.id, "blocked", ACTOR, f"no agent registered for type '{item.agent_type}'")
+            return
+    except Exception as exc:
+        ledger.log(item.agent_type, "error", f"{item.id}: prelude: {type(exc).__name__}: {exc}", item.task_id)
+        try:
+            board.move(item.id, "blocked", ACTOR, f"could not start: {type(exc).__name__}: {exc}")
+        except Exception:
+            pass
+        return
     report.ran.append(item.id)
 
     try:
@@ -209,8 +256,20 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
                 ctx.browser_context, ctx.page = context, page
             result: AgentResult = await asyncio.wait_for(agent.run(ctx), timeout=cfg.budget_s)
     except TimeoutError:
-        _retry_or_end(item, cfg.max_attempts, "blocked", f"budget of {cfg.budget_s}s exceeded")
+        # The timed-out attempt is the one most needing debugging: keep its
+        # evidence and point the board at it (issue #13).
+        evidence.blocked_requests = policy.blocked
+        evidence.save()
+        _retry_or_end(item, cfg.max_attempts, "blocked", f"budget of {cfg.budget_s}s exceeded",
+                      evidence_dir=str(evidence.dir))
         return
+    except asyncio.CancelledError:
+        # STOP arrived mid-item: keep the evidence, end the item, propagate.
+        evidence.blocked_requests = policy.blocked
+        evidence.save()
+        board.move(item.id, "blocked", ACTOR, "stopped by owner (STOP set)",
+                   evidence_dir=str(evidence.dir))
+        raise
     except PolicyViolation as exc:
         evidence.blocked_requests = policy.blocked
         evidence.save()
@@ -234,7 +293,10 @@ async def _run_item(item: WorkItem, browser: BrowserManager | None, report: Disp
         return
     except Exception as exc:  # agent defect or unexpected page state
         ledger.log(item.agent_type, "error", f"{item.id}: {type(exc).__name__}: {exc}", task.id)
-        _retry_or_end(item, cfg.max_attempts, "failed", f"{type(exc).__name__}: {exc}")
+        evidence.blocked_requests = policy.blocked
+        evidence.save()
+        _retry_or_end(item, cfg.max_attempts, "failed", f"{type(exc).__name__}: {exc}",
+                      evidence_dir=str(evidence.dir))
         return
     finally:
         _usage.reset_task_context(_task_token)
@@ -305,12 +367,21 @@ def _queue_server_logs(item: WorkItem) -> None:
     board.add_item(item.task_id, "server_logs", f"Server logs for {item.id}", {"target": item.id})
 
 
+_FINAL_SEEN: set[tuple[str, str]] = set()
+
+
 def _on_final(item_id: str) -> None:
     """A testing item has its final verdict: keep the regression suite's record, re-run a suite failure once."""
     from oapw.team import recordings, suite
     item = board.get_item(item_id)
     if item is None:
         return
+    # Idempotency (issue #13): the same finished attempt must not record suite
+    # stats or spawn a flake re-run twice if a caller retries this hook.
+    key = (item.id, item.finished_at)
+    if key in _FINAL_SEEN:
+        return
+    _FINAL_SEEN.add(key)
     recordings.prune(item.evidence_dir, item.verdict)
     _queue_server_logs(item)
     if not item.spec.get("suite_id"):
@@ -371,11 +442,13 @@ def _after_curator(task: board.Task, items: list[WorkItem]) -> None:
         board.add_item(task.id, "tms_sync", "Publish results to test management", {})
 
 
-def _retry_or_end(item: WorkItem, max_attempts: int, end_stage: str, reason: str) -> None:
+def _retry_or_end(item: WorkItem, max_attempts: int, end_stage: str, reason: str,
+                  evidence_dir: str = "") -> None:
+    fields: dict[str, Any] = {"evidence_dir": evidence_dir} if evidence_dir else {}
     if item.attempts < max_attempts:
-        board.move(item.id, "queued", ACTOR, f"retry after: {reason}")
+        board.move(item.id, "queued", ACTOR, f"retry after: {reason}", **fields)
     else:
-        board.move(item.id, end_stage, ACTOR, reason)
+        board.move(item.id, end_stage, ACTOR, reason, **fields)
         if item.agent_type == REVIEWER and item.spec.get("target"):
             board.move(item.spec["target"], "done", ACTOR, f"review could not run: {reason}", verdict="unverified")
             _on_final(item.spec["target"])
@@ -422,6 +495,17 @@ def _finish(item: WorkItem, reviewable: bool, result: AgentResult, payload: dict
         board.move(item.id, "done", ACTOR, result.summary, verdict=verdict,
                    result=payload, evidence_dir=evidence_dir)
         if target:
+            # Stale-review guard (issue #13): if the target was re-run while
+            # this review was pending, its evidence_dir/stage no longer match
+            # what was reviewed — the verdict must not overwrite the newer
+            # run. The re-run queues a fresh review of its own.
+            current = board.get_item(target)
+            reviewed_dir = item.spec.get("evidence_dir", "")
+            if current is None or current.stage != "review" or (
+                    reviewed_dir and current.evidence_dir != reviewed_dir):
+                ledger.log(ACTOR, "stale-review",
+                           f"{item.id}: target {target} moved on; verdict not applied", item.task_id)
+                return
             board.move(target, "done", ACTOR, f"reviewed by {item.id}: {result.summary}", verdict=verdict)
             _on_final(target)
         return
@@ -473,7 +557,33 @@ async def dispatch_once(drain: bool = True, headless: bool = True) -> DispatchRe
                         await _run_item(it, browser, report)
                     _save_record(it.task_id)
 
-                await asyncio.gather(*(_guarded(i) for i in batch))
+                # STOP must interrupt in-flight work in seconds, not at the
+                # next batch boundary (issue #13): race the batch against a
+                # stop watcher and cancel what is still running.
+                tasks = [asyncio.ensure_future(_guarded(i)) for i in batch]
+
+                async def _stop_watcher() -> None:
+                    while not stop_file().exists():
+                        await asyncio.sleep(0.5)
+
+                watcher = asyncio.ensure_future(_stop_watcher())
+                try:
+                    done, pending = await asyncio.wait(
+                        [*tasks, watcher], return_when=asyncio.FIRST_COMPLETED)
+                    if watcher in done:
+                        for t in tasks:
+                            t.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                    else:
+                        watcher.cancel()
+                        # One poisoned item must not tear down its siblings.
+                        results = await asyncio.gather(*tasks, return_exceptions=True)
+                        for it, res in zip(batch, results, strict=True):
+                            if isinstance(res, BaseException) and not isinstance(res, asyncio.CancelledError):
+                                ledger.log(ACTOR, "error",
+                                           f"{it.id}: dispatcher: {type(res).__name__}: {res}", it.task_id)
+                finally:
+                    watcher.cancel()
                 if not drain:
                     break
 
