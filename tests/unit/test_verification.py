@@ -299,12 +299,12 @@ class TestPerformanceCapture:
 
     @pytest.mark.asyncio
     async def test_capture_without_lcp_observe(self):
-        """LCP is 0.0 when observe_lcp=False (default)."""
+        """LCP is None (unmeasured) when observe_lcp=False — issue #16."""
         page = _make_page()
         page.evaluate = AsyncMock(return_value=_perf_raw())
         capture = PerformanceCapture(observe_lcp=False)
         metrics = await capture.capture(page)
-        assert metrics.lcp_ms == 0.0
+        assert metrics.lcp_ms is None
 
 
 # ── VisualDiff ────────────────────────────────────────────────────────────────
@@ -345,14 +345,16 @@ class TestVisualDiff:
 # ── VisualChecker ─────────────────────────────────────────────────────────────
 
 class TestVisualChecker:
-    def _make_checker(self, threshold: float = 0.02) -> tuple[VisualChecker, Path]:
+    def _make_checker(self, threshold: float = 0.02, allow_new: bool = False) -> tuple[VisualChecker, Path]:
         tmpdir = Path(tempfile.mkdtemp())
-        checker = VisualChecker(baselines_dir=tmpdir, threshold=threshold, use_llm=False)
+        checker = VisualChecker(baselines_dir=tmpdir, threshold=threshold, use_llm=False,
+                                allow_new_baseline=allow_new)
         return checker, tmpdir
 
     @pytest.mark.asyncio
     async def test_first_run_captures_baseline(self):
-        checker, tmpdir = self._make_checker()
+        # Issue #16: baseline creation is opt-in; without it a first run fails.
+        checker, tmpdir = self._make_checker(allow_new=True)
         page = _make_page()
 
         async def fake_screenshot(**kwargs):
@@ -369,7 +371,7 @@ class TestVisualChecker:
 
     @pytest.mark.asyncio
     async def test_compare_identical_screenshots_passes(self):
-        checker, tmpdir = self._make_checker()
+        checker, tmpdir = self._make_checker(allow_new=True)
         page = _make_page()
         # Write same dummy data for baseline and current
         dummy = b"PNG_IDENTICAL"

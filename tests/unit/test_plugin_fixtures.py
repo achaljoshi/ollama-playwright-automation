@@ -31,9 +31,14 @@ class TestAccessibilityChecker:
         assert checker._timeout_ms > 0
 
     def test_axe_url_is_http(self):
+        # Issue #16: default is the bundled axe copy (no CDN); an explicit
+        # URL override is still honoured.
+        from oapw.verification.accessibility import _AXE_BUNDLED
         checker = self._make()
         assert isinstance(checker._axe_url, str)
-        assert checker._axe_url.startswith("http")
+        assert _AXE_BUNDLED.exists()
+        from oapw.verification.accessibility import AccessibilityChecker
+        assert AccessibilityChecker(axe_url="https://cdn.example/axe.js")._axe_url.startswith("http")
 
     def test_two_instances_are_independent(self):
         assert self._make() is not self._make()
