@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import posixpath
 import re
 import socket
 from dataclasses import dataclass, field
@@ -40,7 +41,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from oapw.team import ledger
-from oapw.team.envs import EnvProfile, is_prod_host
+from oapw.team.envs import EnvProfile, canonical_host, is_prod_host
 from oapw.team.store import stop_file
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ def _ip_reason(ip_text: str, *, configured: bool) -> str:
 
 def unsafe_host_reason(host: str, *, configured: bool = False) -> str:
     """Why a host is unsafe to contact at all ("" = fine). ``configured`` = an owner-set env service."""
-    host = (host or "").lower()
+    host = canonical_host(host)
     if not host:
         return "the URL has no host"
     if host in METADATA_HOSTS:
@@ -156,7 +157,7 @@ def check_destination(url: str, *, first_host: str = "") -> Decision:
     host for a private or loopback destination is refused too.
     """
     parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
+    host = canonical_host(parsed.hostname)
     if parsed.scheme not in ("http", "https"):
         return Decision(False, f"scheme {parsed.scheme or '(none)'} is not fetched")
     if is_prod_host(host):
@@ -291,7 +292,10 @@ class Policy:
               body: str | bytes | None = None) -> Decision:
         method = method.upper()
         parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
+        # Issue #18: canonical host (trailing dot / IDNA) and a dot-segment
+        # normalized path, so checks see the path the server will resolve.
+        host = canonical_host(parsed.hostname)
+        path = posixpath.normpath("/" + (parsed.path or "/").lstrip("/"))
 
         if parsed.scheme in ("data", "blob", "about"):
             return Decision(True)               # no network involved
@@ -310,10 +314,10 @@ class Policy:
         if stop_file().exists():
             return Decision(False, "STOP is set: every write is refused")
 
-        is_login = self._is_login(parsed.path or "/", method, body)
+        is_login = self._is_login(path, method, body)
         in_env = self._in_env(parsed)
         if not in_env and self._is_idp(host):
-            return self._idp_sign_in(host, parsed.path or "/", headers, body)
+            return self._idp_sign_in(host, path, headers, body)
         if not in_env and host not in self._extra_write_hosts():
             return Decision(False, f"write to {host}, which is outside the {self.env.name} environment")
 
@@ -324,9 +328,9 @@ class Policy:
         if self.mode == "full":
             return Decision(True)
         allowed_paths = (*self.allow_write_paths, *self.env.allow_write_paths)
-        if self.mode == "allowlist" and any(re.search(p, parsed.path or "/") for p in allowed_paths):
+        if self.mode == "allowlist" and any(re.search(p, path) for p in allowed_paths):
             return Decision(True)
-        return Decision(False, f"{self.env.name} is '{self.mode}': {method} {parsed.path} is not allowed")
+        return Decision(False, f"{self.env.name} is '{self.mode}': {method} {path} is not allowed")
 
     def enforce(self, method: str, url: str, headers: dict[str, str] | None = None,
                 body: str | bytes | None = None) -> Decision:
@@ -359,6 +363,20 @@ class Policy:
                 await route.abort("blockedbyclient")
 
         await context.route("**/*", _handler)
+
+        async def _ws_handler(ws_route) -> None:  # type: ignore[no-untyped-def]
+            # Issue #18: WebSocket traffic goes through the same check;
+            # service workers are blocked at context creation (browser.py).
+            url = ws_route.url
+            if self.enforce("GET", url).allowed:
+                await ws_route.connect_to_server()
+            else:
+                await ws_route.close(code=4403, reason="blocked by policy")
+
+        try:
+            await context.route_web_socket("**/*", _ws_handler)
+        except Exception:
+            pass  # older Playwright without route_web_socket: HTTP routing still applies
 
 
 class PolicyViolation(PermissionError):

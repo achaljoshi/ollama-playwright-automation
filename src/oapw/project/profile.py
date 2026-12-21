@@ -52,7 +52,15 @@ class Environment:
 
     @property
     def is_production(self) -> bool:
-        return self.mode == "denied" or self.name.lower() in PRODUCTION_NAMES
+        if self.mode == "denied":
+            return True
+        name = self.name.lower()
+        if name in PRODUCTION_NAMES:
+            return True
+        # Issue #18: an env *named* with a production token (prod-eu,
+        # live_2) is production even if its mode was left permissive.
+        tokens = [t for t in re.split(r"[-_\s]+", name) if t]
+        return any(t in PRODUCTION_NAMES for t in tokens)
 
 
 @dataclass

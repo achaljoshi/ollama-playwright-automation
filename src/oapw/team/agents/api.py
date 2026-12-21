@@ -39,7 +39,10 @@ def fill_placeholders(path: str, values: dict[str, str]) -> tuple[str, list[str]
         if value is None:
             missing.append(name)
             return m.group(0)
-        return ("/" if m.group(1) else "") + value
+        # Issue #18: values are data, not path syntax — a value containing
+        # ../../admin must arrive percent-encoded, never as traversal.
+        from urllib.parse import quote
+        return ("/" if m.group(1) else "") + quote(value, safe="")
 
     return PLACEHOLDER.sub(sub, path), missing
 

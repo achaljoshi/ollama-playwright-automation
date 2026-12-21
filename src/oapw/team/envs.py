@@ -22,6 +22,19 @@ ENV_ALIASES = {"release": "rc", "staging": "stg", "production": "prod", "prd": "
 FALLBACK_MODES = {"dev": "full", "qa": "full", "rc": "allowlist", "stg": "read_mostly"}
 
 
+def canonical_host(host: str | None) -> str:
+    """Canonical hostname for comparisons (issue #18): lowercase, no
+    trailing dot, IDNA/punycode-normalized — so ``prod.example.com.`` and
+    ``xn--`` variants cannot slip past exact/suffix production checks."""
+    h = (host or "").strip().lower().rstrip(".")
+    if not h:
+        return ""
+    try:
+        return h.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        return h
+
+
 class EnvError(ValueError):
     pass
 
@@ -171,13 +184,14 @@ def prod_hosts() -> frozenset[str]:
     _load_dotenv()
     for name in PRODUCTION_NAMES:
         urls.extend(_dotenv_services(name).values())
-    return frozenset(h for h in (urlparse(u).hostname for u in urls) if h)
+    return frozenset(h for h in (canonical_host(urlparse(u).hostname) for u in urls) if h)
 
 
 def is_prod_host(host: str | None) -> bool:
     if not host:
         return False
-    host = host.lower()
+    host = canonical_host(host)
     if host in prod_hosts():
         return True
-    return any(host == s or host.endswith("." + s) for s in _production_suffixes())
+    return any(host == s or host.endswith("." + s)
+               for s in (canonical_host(s) for s in _production_suffixes()))
