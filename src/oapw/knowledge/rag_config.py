@@ -72,16 +72,29 @@ def _coerce(name: str, value: Any) -> Any:
 def get() -> RagConfig:
     names = {f.name for f in fields(RagConfig)}
     values: dict[str, Any] = {}
+    # Issue #22: one bad value must neither raise on every search nor
+    # discard the whole section — coerce per key, warn, and skip the bad one.
+    import logging
+    log = logging.getLogger("oapw.rag_config")
     try:
         from oapw.project import home
         saved = json.loads((home() / "settings.json").read_text()).get("rag") or {}
-        values.update({k: _coerce(k, v) for k, v in saved.items() if k in names})
-    except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError, AttributeError):
-        pass
+    except (FileNotFoundError, json.JSONDecodeError, OSError, AttributeError):
+        saved = {}
+    for k, v in saved.items():
+        if k not in names:
+            continue
+        try:
+            values[k] = _coerce(k, v)
+        except (ValueError, TypeError):
+            log.warning("ignoring invalid rag setting %s=%r in settings.json", k, v)
     for name in names:
         env = os.environ.get(f"OAPW_RAG_{name.upper()}")
         if env is not None:
-            values[name] = _coerce(name, env)
+            try:
+                values[name] = _coerce(name, env)
+            except (ValueError, TypeError):
+                log.warning("ignoring invalid env value OAPW_RAG_%s=%r", name.upper(), env)
     values.update(_overrides)
     return replace(RagConfig(), **values)
 
