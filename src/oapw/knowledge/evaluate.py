@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 CATEGORIES = ("factual", "multi-hop", "exact-term", "out-of-scope")
-METRICS = ("hit_rate", "precision", "recall", "mrr", "ndcg")
+METRICS = ("hit_rate", "precision", "source_precision", "recall", "mrr", "ndcg")
 
 
 @dataclass
@@ -53,6 +53,9 @@ class Question:
     expected_sources: list[str] = field(default_factory=list)
     source: str = ""
     notes: str = ""
+    # Issue #23: held-out questions are reported separately and must never
+    # be used for tuning — the split is part of the question record.
+    held_out: bool = False
 
 
 @dataclass
@@ -108,17 +111,38 @@ def score_question(q: Question, hits: list[Hit], k: int) -> dict[str, Any]:
         relevant_ranks.append(rank)
         new = [e for e in which if e not in found]
         if new:
-            found.add(new[0])
-            dcg += 1.0 / math.log2(rank + 1)
+            # Issue #23: credit EVERY expected source this entry matches —
+            # overlapping prefixes (a folder and a file inside it) are both
+            # found by the one entry. Crediting only new[0] undercounted
+            # recall (0.5 where 1.0 was correct).
+            found.update(new)
+            dcg += len(new) / math.log2(rank + 1)
     ideal = sum(1.0 / math.log2(r + 1) for r in range(1, min(k, len(q.expected_sources)) + 1))
+    retrieved_kinds = {h.source for h in top if h.source}
+    expected_kinds = {e.split(":")[0] for e in q.expected_sources}
     return {
         "hit_rate": 1.0 if relevant_ranks else 0.0,
         "precision": len(relevant_ranks) / k,
+        # Source-level precision: of the distinct sources retrieved, how
+        # many were expected at all (chunk counting inflates chunked setups).
+        "source_precision": (len(retrieved_kinds & expected_kinds) / len(retrieved_kinds)
+                             if retrieved_kinds else 0.0),
         "recall": len(found) / len(q.expected_sources),
         "mrr": 1.0 / relevant_ranks[0] if relevant_ranks else 0.0,
-        "ndcg": dcg / ideal if ideal else 0.0,
+        "ndcg": min(1.0, dcg / ideal) if ideal else 0.0,
         "missing": [e for e in q.expected_sources if e not in found],
     }
+
+
+def _bootstrap_ci(values: list[float], seed: int = 42, rounds: int = 1000) -> tuple[float, float]:
+    """95% bootstrap confidence interval for a mean (issue #23)."""
+    import random
+    if not values:
+        return (0.0, 0.0)
+    rng = random.Random(seed)
+    n = len(values)
+    means = sorted(sum(values[rng.randrange(n)] for _ in range(n)) / n for _ in range(rounds))
+    return (means[int(0.025 * rounds)], means[min(rounds - 1, int(0.975 * rounds))])
 
 
 def summarise(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
@@ -127,6 +151,9 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
     groups: dict[str, list[dict[str, Any]]] = {"all": [r for r in rows if r["category"] != "out-of-scope"]}
     for c in CATEGORIES:
         groups[c] = [r for r in rows if r["category"] == c]
+    held = [r for r in rows if r.get("held_out") and r["category"] != "out-of-scope"]
+    if held:
+        groups["held_out"] = held   # reported separately, never tuned on (issue #23)
     for name, group in groups.items():
         if not group:
             continue
@@ -135,6 +162,10 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
         else:
             out[name] = {m: sum(r["metrics"][m] for r in group) / len(group) for m in METRICS}
             out[name]["n"] = len(group)
+            if name == "all":
+                for m in METRICS:
+                    lo, hi = _bootstrap_ci([r["metrics"][m] for r in group])
+                    out[name][f"{m}_ci95"] = (round(lo, 4), round(hi, 4))  # type: ignore[assignment]
     return out
 
 
@@ -142,7 +173,7 @@ async def run(questions: list[Question], retrieve: Retriever, k: int = 5) -> dic
     rows = []
     for q in questions:
         hits = await retrieve(q, k)
-        rows.append({"id": q.id, "category": q.category, "question": q.question,
+        rows.append({"id": q.id, "category": q.category, "question": q.question, "held_out": q.held_out,
                      "retrieved": [asdict(h) for h in hits[:k]], "metrics": score_question(q, hits, k)})
     return {"k": k, "summary": summarise(rows), "questions": rows}
 
@@ -180,5 +211,7 @@ def compare(base: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str, f
         for m, v in metrics.items():
             if m == "n" or m not in other:
                 continue
+            if not isinstance(v, (int, float)) or not isinstance(other[m], (int, float)):
+                continue   # e.g. *_ci95 interval tuples are reported, not diffed
             rows.append((group, m, v, other[m], other[m] - v))
     return rows

@@ -90,8 +90,18 @@ def _inline(node: Any) -> str:
     kind = node.get("type")
     if kind == "text":
         text = node.get("text", "")
-        marks = {m.get("type") for m in node.get("marks") or []}
-        return f"`{text}`" if "code" in marks else text
+        marks = node.get("marks") or []
+        mark_types = {m.get("type") for m in marks}
+        if "code" in mark_types:
+            return f"`{text}`"
+        # Issue #24: link marks keep their destination — dropping the href
+        # silently loses the reference the ticket was pointing at.
+        for m in marks:
+            if m.get("type") == "link":
+                href = (m.get("attrs") or {}).get("href") or ""
+                if href and href != text:
+                    return f"[{text}]({href})"
+        return text
     if kind == "hardBreak":
         return "\n"
     if kind in ("mention", "emoji", "inlineCard", "status", "date"):
@@ -117,7 +127,8 @@ def _adf(node: Any, depth: int) -> str:
         return f"{text}\n\n" if text else ""
     if kind in ("bulletList", "orderedList"):
         lines = []
-        for i, item in enumerate(content, 1):
+        start = int((node.get("attrs") or {}).get("start") or 1) if kind == "orderedList" else 1
+        for i, item in enumerate(content, start):
             body = _adf(item.get("content") or [], depth + 1).strip()
             mark = f"{i}." if kind == "orderedList" else "-"
             first, *rest = body.split("\n") if body else [""]
@@ -125,13 +136,15 @@ def _adf(node: Any, depth: int) -> str:
             lines += ["  " * (depth + 1) + r for r in rest if r.strip()]
         return "\n".join(lines) + "\n\n"
     if kind == "codeBlock":
-        return f"```\n{_inline(content)}\n```\n\n"
+        lang = (node.get("attrs") or {}).get("language") or ""
+        return f"```{lang}\n{_inline(content)}\n```\n\n"
     if kind == "blockquote":
         return "".join(f"> {line}\n" for line in _adf(content, depth).strip().split("\n")) + "\n"
     if kind == "table":
         rows = []
         for row in content:
-            cells = [_adf(c.get("content") or [], depth).strip().replace("\n", " ") for c in row.get("content") or []]
+            cells = [_adf(c.get("content") or [], depth).strip().replace("\n", " ").replace("|", "\\|")
+                     for c in row.get("content") or []]
             rows.append("| " + " | ".join(cells) + " |")
             if len(rows) == 1:
                 rows.append("|" + " --- |" * len(cells))

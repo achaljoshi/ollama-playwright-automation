@@ -174,7 +174,8 @@ class TestRAGRetriever:
         retriever = self._make_retriever([base])
         results = await retriever.retrieve("q", linked_jira=["PROJ-1"], min_score=0.1)
         assert len(results) == 1
-        assert results[0].score >= 0.7 * 1.2  # boosted (distance=0.3 → 0.7 × 1.2 = 0.84)
+        # boosted (0.7 × 1.2) × 0.95 undated-staleness factor (issue #22)
+        assert results[0].score >= 0.7 * 1.2 * 0.95 - 0.001
 
     @pytest.mark.asyncio
     async def test_retrieve_returns_top_k(self):
