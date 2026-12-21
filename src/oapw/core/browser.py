@@ -30,9 +30,23 @@ class BrowserManager:
         self._playwright = await async_playwright().start()
         try:
             launcher = getattr(self._playwright, cfg.browser_type)
+            launch_args: list[str] = []
+            if os.environ.get("OAPW_FAKE_MEDIA") == "1" and cfg.browser_type == "chromium":
+                # Synthetic camera/mic so flows that require a photo capture can
+                # run headless (worker onboarding photo + ID image steps).
+                launch_args += [
+                    "--use-fake-device-for-media-stream",
+                    "--use-fake-ui-for-media-stream",
+                ]
+                _vf = os.environ.get("OAPW_FAKE_VIDEO_FILE")
+                if _vf:
+                    # Feed a real face image as the fake camera so client-side
+                    # face-detection checks (MediaPipe) can pass headless.
+                    launch_args.append(f"--use-file-for-fake-video-capture={_vf}")
             self._browser = await launcher.launch(
                 headless=cfg.browser_headless if headless is None else headless,
                 slow_mo=cfg.browser_slow_mo,
+                args=launch_args or None,
             )
         except Exception:
             # Launch failed: do not leak the Playwright driver process (#13).

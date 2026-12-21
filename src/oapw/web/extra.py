@@ -351,15 +351,33 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
 
     @app.post("/api/ask")
     async def ask(body: dict = Body(...)) -> dict:
-        h.need_project()
+        """Enqueue a question for the Ask bridge (answered externally by Muse).
+
+        No model is called here: the question lands in the ask_questions table
+        as ``pending`` and the Ask page polls until an answerer writes the
+        answer back. See oapw.team.ask_queue and scripts/muse/ask_bridge.py.
+        """
+        p = h.need_project()
         q = (body.get("question") or "").strip()
         if not q:
             raise HTTPException(400, "Ask a question")
-        from oapw.team.ask import ask as run_ask
-        try:
-            return await run_ask(q, body.get("source") or None)
-        except Exception as exc:
-            raise HTTPException(503, f"Could not answer (is Ollama running?): {exc}") from exc
+        from oapw.team import ask_queue
+        return await asyncio.to_thread(ask_queue.enqueue, p.slug, q, body.get("source") or None)
+
+    @app.get("/api/ask")
+    async def ask_list() -> dict:
+        p = h.need_project()
+        from oapw.team import ask_queue
+        return {"questions": await asyncio.to_thread(ask_queue.list_questions, p.slug)}
+
+    @app.get("/api/ask/{qid}")
+    async def ask_detail(qid: str) -> dict:
+        p = h.need_project()
+        from oapw.team import ask_queue
+        row = await asyncio.to_thread(ask_queue.get_question, qid)
+        if row is None or row["project"] != p.slug:
+            raise HTTPException(404, "No such question")
+        return row
 
     @app.post("/api/item/{item_id}/requeue")
     async def requeue(item_id: str) -> dict:
