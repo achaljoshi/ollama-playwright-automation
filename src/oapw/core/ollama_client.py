@@ -24,6 +24,36 @@ class OllamaError(RuntimeError):
     pass
 
 
+class _TransientStatus(Exception):
+    """A retryable HTTP status from the model server (429 / 5xx), pre-stream."""
+
+    def __init__(self, status: int, body: str, retry_after: float = 0.0) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.body = body
+        self.retry_after = retry_after
+
+
+def _repair_json(raw: str) -> object:
+    """Best-effort parse of a model answer that is not quite JSON (issue #14):
+    strip code fences, then fall back to the outermost {...} / [...] span."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start, end = text.find(opener), text.rfind(closer)
+        if 0 <= start < end:
+            return json.loads(text[start:end + 1])
+    return json.loads(text)  # raises the original-style error for the caller
+
+
 class OllamaClient:
     # Set by the team layer: called after every successful generate with
     # (model, input_tokens, output_tokens) so legacy stepping calls are
@@ -107,28 +137,44 @@ class OllamaClient:
         # the prompt, which takes minutes on small machines. An overall cap stops a runaway answer.
         silence = max(self._timeout, FIRST_TOKEN_TIMEOUT)
         timeout = httpx.Timeout(connect=10, read=silence, write=60, pool=10)
-        parts: list[str] = []
-        try:
-            async with asyncio.timeout(MAX_ANSWER_SECONDS), httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream("POST", f"{self._base_url}/api/generate", json=payload) as r:
-                    if r.status_code != 200:
-                        body = (await r.aread()).decode(errors="replace")
-                        raise OllamaError(f"Ollama generate failed {r.status_code}: {body[:200]}")
-                    async for line in r.aiter_lines():
-                        if not line.strip():
-                            continue
-                        chunk = json.loads(line)
-                        if chunk.get("error"):
-                            raise OllamaError(f"Ollama generate failed: {chunk['error']}")
-                        parts.append(chunk.get("response", ""))
-                        if chunk.get("done"):
-                            self.last_usage = (int(chunk.get("prompt_eval_count") or 0),
-                                               int(chunk.get("eval_count") or 0))
-                            break
-        except httpx.ReadTimeout as exc:
-            raise OllamaError(f"the model sent nothing for {silence} s (is Ollama overloaded?)") from exc
-        except TimeoutError as exc:
-            raise OllamaError(f"the model's answer took longer than {MAX_ANSWER_SECONDS // 60} minutes") from exc
+        # Bounded retry on transient HTTP failures (issue #14): a 429/5xx
+        # before the first token is retried in place (honouring Retry-After)
+        # instead of failing the whole item.
+        for attempt in range(3):
+            parts: list[str] = []
+            retry_after = 0.0
+            try:
+                async with asyncio.timeout(MAX_ANSWER_SECONDS), httpx.AsyncClient(timeout=timeout) as client:
+                    async with client.stream("POST", f"{self._base_url}/api/generate", json=payload) as r:
+                        if r.status_code != 200:
+                            body = (await r.aread()).decode(errors="replace")
+                            if r.status_code == 429 or r.status_code >= 500:
+                                try:
+                                    retry_after = float(r.headers.get("retry-after") or 0)
+                                except ValueError:
+                                    retry_after = 0.0
+                                raise _TransientStatus(r.status_code, body[:200], retry_after)
+                            raise OllamaError(f"Ollama generate failed {r.status_code}: {body[:200]}")
+                        async for line in r.aiter_lines():
+                            if not line.strip():
+                                continue
+                            chunk = json.loads(line)
+                            if chunk.get("error"):
+                                raise OllamaError(f"Ollama generate failed: {chunk['error']}")
+                            parts.append(chunk.get("response", ""))
+                            if chunk.get("done"):
+                                self.last_usage = (int(chunk.get("prompt_eval_count") or 0),
+                                                   int(chunk.get("eval_count") or 0))
+                                break
+                break
+            except _TransientStatus as exc:
+                if attempt == 2:
+                    raise OllamaError(f"Ollama generate failed {exc.status}: {exc.body}") from exc
+                await asyncio.sleep(min(exc.retry_after or (2.0 * (attempt + 1)), 30.0))
+            except httpx.ReadTimeout as exc:
+                raise OllamaError(f"the model sent nothing for {silence} s (is Ollama overloaded?)") from exc
+            except TimeoutError as exc:
+                raise OllamaError(f"the model's answer took longer than {MAX_ANSWER_SECONDS // 60} minutes") from exc
         if self.record_hook is not None and not self.suppress_record_hook:
             try:
                 self.record_hook(payload["model"], self.last_usage[0], self.last_usage[1])
@@ -196,8 +242,11 @@ class OllamaClient:
         )
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError as e:
-            raise OllamaError(f"LLM returned invalid JSON: {e}\nRaw: {raw[:300]}") from e
+        except json.JSONDecodeError:
+            try:
+                data = _repair_json(raw)   # fenced or prose-wrapped JSON
+            except json.JSONDecodeError as e:
+                raise OllamaError(f"LLM returned invalid JSON: {e}\nRaw: {raw[:300]}") from e
         return schema.model_validate(data)
 
     # ── Embeddings ────────────────────────────────────────────────────────────

@@ -1,11 +1,18 @@
-"""Central configuration — reads from env / .oapw/config.toml with sane defaults."""
+"""Central configuration — environment variables (OAPW_*) and an optional .env file.
+
+Precedence: process environment > .env file > field defaults. There is no
+config.toml loader; the team-level agents.toml is validated separately by
+oapw.team.config. Relative paths (data_dir) are anchored to OAPW_HOME so the
+same command run from two directories sees the same state (issue #14).
+"""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +23,13 @@ class OapwConfig(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def _anchor_relative_paths(self) -> OapwConfig:
+        if not self.data_dir.is_absolute():
+            home = Path(os.environ.get("OAPW_HOME", "~/.oapw")).expanduser()
+            self.data_dir = home / self.data_dir
+        return self
 
     # ── Project ──────────────────────────────────────────────────────────────
     project_name: str = Field(default="default", description="Project name for cache namespacing")

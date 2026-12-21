@@ -123,7 +123,8 @@ class Functional(QaAgent):
         for r in run.steps_executed:
             mark = "ok " if r.success else "ERR"
             lines.append(f"{mark} {r.step.action.value:<8} {r.step.description or r.step.target or ''}"
-                         + (f"  — {r.error}" if r.error else ""))
+                         + (f"  — {r.error}" if r.error else "")
+                         + (f"  — observed: {r.extracted_value}" if getattr(r, "extracted_value", None) else ""))
             shot = getattr(r, "screenshot", None)
             if shot and Path(shot).exists():
                 ctx.evidence.add_file(Path(shot), "shots")
@@ -149,8 +150,14 @@ class Functional(QaAgent):
         for criterion in criteria:
             before = len(ctx.kb_used)
             kb = await ctx.kb(criterion, top_k=3)
+            # Judge against the whole run, not only the final snapshot
+            # (issue #14): transient states (a toast that appeared and
+            # dismissed, an intermediate page) live in the step transcript
+            # and its per-step observations, not in the last page text.
             j = await judge(ctx, criterion,
-                            f"URL: {ctx.page.url}\nSteps: {steps_summary}\n\nPage text:\n{text}",  # type: ignore[union-attr]
+                            f"URL: {ctx.page.url}\nSteps: {steps_summary}\n\nStep transcript:\n"  # type: ignore[union-attr]
+                            + "\n".join(lines)
+                            + f"\n\nFinal page text:\n{text}",
                             kb=kb, context=case.title)
             ctx.evidence.record(criterion, j.verdict, [*refs, steps_ref], j.explanation,
                                 kb_refs=ctx.kb_used[before:] or ctx.kb_used[-3:])

@@ -352,6 +352,10 @@ async def judge(ctx: AgentContext, criterion: str, observed: str, kb: str = "",
         result = await ctx.llm.structured(prompt, CriterionJudgment, intent="evaluate")
     except Exception as exc:
         return CriterionJudgment(verdict="unverified", explanation=f"model could not judge: {exc}")
+    result = result.model_copy(update={
+        "model": getattr(ctx.llm, "last_model", ""),
+        "downgraded": bool(getattr(ctx.llm, "last_downgraded", False)),
+    })
     if result.verdict != "unverified" and result.confidence < CONFIDENCE_FLOOR:
         result = result.model_copy(update={
             "verdict": "unverified",
