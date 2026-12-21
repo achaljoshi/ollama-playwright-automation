@@ -444,7 +444,7 @@ The integration job is disabled by default — enable it by setting `OAPW_RUN_IN
 
 ```toml
 [tool.poetry.extras]
-knowledge = ["chromadb"]
+knowledge = ["docling"]
 visual    = ["Pillow"]
 allure    = ["allure-pytest"]
 full      = ["chromadb", "Pillow", "allure-pytest"]

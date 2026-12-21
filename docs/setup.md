@@ -223,8 +223,10 @@ If you're starting a new test project (rather than running this repo's own tests
 
 ```bash
 mkdir my-qa-tests && cd my-qa-tests
+# oapw is not published to PyPI — install it from a clone of this repo:
+git clone https://github.com/achaljoshi/ollama-playwright-automation.git oapw-src
 poetry init --no-interaction
-poetry add oapw --extras knowledge
+poetry add ./oapw-src --extras knowledge
 poetry run qa-team init
 ```
 

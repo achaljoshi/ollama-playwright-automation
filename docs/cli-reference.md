@@ -1,6 +1,10 @@
 # CLI Reference
 
-Complete reference for all `qa-team` commands.
+Reference for the main `qa-team` commands. The `team`, `project` and
+`kb` groups and the top-level `serve`, `mcp` and `tick` commands are
+summarised at the end; `qa-team <group> --help` is the authoritative,
+always-current list. Global options: `--project/-p` (or `OAPW_PROJECT`)
+selects the project; `--version` prints the version.
 
 ---
 
@@ -607,3 +611,22 @@ oapw ships with a ready-made GitHub Actions workflow at `.github/workflows/oapw.
 - name: Run tests
   run: poetry run pytest tests/
 ```
+
+
+---
+
+## Groups and commands summarised (see `--help` for full detail)
+
+- `qa-team team …` — the QA Agent Team: board, story intake, design,
+  execution runs, review and filing approvals (`qa-team team --help`
+  lists the commands).
+- `qa-team project …` — create, list and activate projects; each
+  project has its own data folder and environments.
+- `qa-team serve` — run the team's web console locally.
+- `qa-team mcp` — run the MCP server exposing the knowledge base,
+  runs and approval cards to MCP clients.
+- `qa-team tick` — run due schedules and the story watcher once
+  (designed for cron/launchd).
+- `qa-team kb eval` / `kb eval-compare` / `kb refresh-index` —
+  retrieval evaluation against a labelled set, comparison of two
+  eval runs, and a rebuild of the keyword index.
