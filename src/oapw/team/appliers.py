@@ -66,8 +66,12 @@ def _automation_pr(card: approvals.Card) -> str:
     project_dir = Path(p["project_dir"])
     label = card.answer_label
     if label == "Discard":
+        root = project_dir.resolve()
         for rel in p["files"]:
-            (project_dir / rel).unlink(missing_ok=True)
+            # Issue #19: payload paths stay inside the automation project.
+            target_file = (root / rel).resolve()
+            if target_file.is_relative_to(root):
+                target_file.unlink(missing_ok=True)
         automation.record(p["case_id"] or p["title"], next(iter(p["files"])), "discarded")
         return "discarded"
     spec_rel = next((f for f in p["files"] if f.startswith("specs/")), next(iter(p["files"])))
@@ -128,9 +132,15 @@ def _baseline(card: approvals.Card) -> str:
         return "rejected"
     p = card.payload
     if p.get("kind") == "visual":
-        target = Path(p["baseline_path"])
+        from oapw.team.store import team_dir
+        root = team_dir().resolve()
+        target = Path(p["baseline_path"]).resolve()
+        candidate = Path(p["candidate_path"]).resolve()
+        # Issue #19: baseline copy stays inside the team workspace.
+        if not target.is_relative_to(root) or not candidate.is_relative_to(root):
+            raise RuntimeError("visual baseline paths must stay inside the team workspace")
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(p["candidate_path"], target)
+        shutil.copyfile(candidate, target)
         return f"visual baseline set for {p['key']}"
     conn = connect()
     try:

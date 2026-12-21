@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import re
 import sys
 import uuid
 from dataclasses import asdict
@@ -133,8 +134,20 @@ def _save_sources(d: _Design) -> None:
     (_folder() / f"{d.key}.sources.json").write_text(json.dumps(data))
 
 
+_STORY_KEY = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
+
+
+def _story_key(story: str) -> str:
+    """Validate a story key before it is ever used in a path (issue #19):
+    ``../../x`` must not become a filename outside the designs folder."""
+    key = (story or "").strip().upper()
+    if not _STORY_KEY.match(key):
+        raise ToolError(f"'{story}' is not a story key (expected e.g. CH-1234).")
+    return key
+
+
 def _load_design(key: str) -> _Design:
-    key = key.strip().upper()
+    key = _story_key(key)
     if key in _designs:
         return _designs[key]
     path = _folder() / f"{key}.sources.json"
@@ -171,7 +184,7 @@ async def story_context(story: str, environment: str = "") -> str:
     from oapw.project import current
     from oapw.team import case_data, design_sources
     from oapw.team.agents.orchestrator import fetch_ticket
-    key = story.strip().upper()
+    key = _story_key(story)
     ticket = await fetch_ticket(key)
     if not ticket:
         raise ToolError(f"{key} is not in the knowledge base and could not be fetched from Jira.")

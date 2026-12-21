@@ -29,6 +29,23 @@ from oapw.mcp_server import ToolError
 
 ACTOR = "claude-code"
 EXTERNAL = "claude-code"
+
+# Issue #19: items this MCP server process tested itself. review_save
+# refuses them — a verdict must be finalized by a *distinct* reviewer
+# session (a separate MCP process), not by the session that ran the test.
+_TESTED_HERE: set[str] = set()
+
+
+def _confined_refs(base: Path, refs: Any) -> list[str]:
+    """Evidence refs that resolve inside ``base`` only (issue #19): a ref
+    like ``../../secret.txt`` is dropped, never recorded or embedded."""
+    out: list[str] = []
+    root = Path(base).resolve()
+    for r in refs or []:
+        p = (root / str(r)).resolve()
+        if p.is_relative_to(root) and p.exists():
+            out.append(str(r))
+    return out
 APP_CHECKS = ("access", "accessibility", "security", "performance", "visual", "data_access", "contract",
               "load", "responsive", "localization", "coverage")
 TEXT_LIMIT = 6_000                       # characters of page text an action returns
@@ -431,7 +448,7 @@ async def test_finish(session: str, criteria: list[dict[str, Any]], summary: str
         # Only evidence the tester actually cited counts. Auto-attaching the final
         # screenshot/text would manufacture support the tester never claimed, so a
         # passed/failed criterion with no cited evidence is recorded unverified.
-        refs = [r for r in (c.get("evidence") or []) if (s.evidence.dir / r).exists()]
+        refs = _confined_refs(Path(s.evidence.dir), c.get("evidence"))
         explanation = str(c.get("explanation", ""))[:1500]
         if verdict in ("passed", "failed") and not refs:
             verdict = "unverified"
@@ -443,6 +460,7 @@ async def test_finish(session: str, criteria: list[dict[str, Any]], summary: str
     s.evidence.note(f"run by Claude Code; {len(s.steps)} steps")
     s.evidence.blocked_requests = list(s.policy.blocked)
     s.evidence.save()
+    _TESTED_HERE.add(s.item.id)   # this session tested it: it cannot review it (issue #19)
     await s.stack.aclose()
     _sessions.pop(s.id, None)
     gate = gates.check(Path(s.evidence.dir), s.task.env)
@@ -486,6 +504,10 @@ async def review_save(run: str, item: str, criteria: list[dict[str, Any]], summa
     target = _item(item)
     if target.task_id != task.id or not target.evidence_dir:
         raise ToolError(f"{target.id} is not a tested item of {task.id}.")
+    if target.id in _TESTED_HERE:
+        raise ToolError(
+            f"{target.id} was tested by this session: a verdict must be finalized by a "
+            "distinct reviewer session, not by the session that ran the test (issue #19).")
     from oapw.team import gates
     tester_gate = gates.check(Path(target.evidence_dir), task.env)
     if not tester_gate.ok:
@@ -517,10 +539,9 @@ async def review_save(run: str, item: str, criteria: list[dict[str, Any]], summa
         # The reviewer's bundle cites the tester's actual evidence (copied in),
         # not only the review file itself, so the gate can verify every verdict.
         refs = [ref]
-        for tester_ref in r["evidence"]:
+        for tester_ref in _confined_refs(Path(target.evidence_dir), r["evidence"]):
             src = Path(target.evidence_dir) / tester_ref
-            if src.exists():
-                refs.append(bundle.add_file(src, subdir="tester_evidence"))
+            refs.append(bundle.add_file(src, subdir="tester_evidence"))
         expected, actual = str(tester[r["criterion"]].get("expected") or ""), str(tester[r["criterion"]].get("actual") or "")
         method = r["method"] if expected and actual else "llm"
         bundle.record(r["criterion"], r["verdict"], refs, r["explanation"] or "kept",
