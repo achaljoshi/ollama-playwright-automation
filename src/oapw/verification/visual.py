@@ -58,6 +58,7 @@ class VisualDiff:
     diff_image_path: Path | None = None
     llm_description: str = ""
     duration_ms: float = 0.0
+    note: str = ""
 
     def assert_within_threshold(self) -> None:
         """Raise :class:`AssertionError` if the diff exceeds the threshold."""
@@ -94,6 +95,7 @@ class VisualChecker:
         full_page: bool = True,
         use_llm: bool = False,
         llm_model: str = "llava:7b",
+        allow_new_baseline: bool = False,
     ) -> None:
         cfg = get_config()
         self._baselines_dir = baselines_dir or (cfg.data_dir / "baselines")
@@ -102,6 +104,9 @@ class VisualChecker:
         self._full_page = full_page
         self._use_llm = use_llm
         self._llm_model = llm_model
+        # Issue #16: a first run must not silently pass by creating its own
+        # baseline; creation is an explicit opt-in.
+        self._allow_new_baseline = allow_new_baseline
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -119,19 +124,33 @@ class VisualChecker:
         page: Page,
         name: str,
         threshold: float | None = None,
+        allow_new_baseline: bool | None = None,
     ) -> VisualDiff:
         """Compare the current page against the *name* baseline.
 
-        If no baseline exists, captures one and returns a passed diff
-        with ``diff_ratio=0.0``.
+        Issue #16: a missing baseline is NOT a pass. Unless baseline
+        creation is explicitly opted into (constructor flag or per-call),
+        this returns ``passed=False`` with a "no baseline" note and does
+        not write a baseline.
         """
         start = time.monotonic()
         effective_threshold = threshold if threshold is not None else self._threshold
         baseline = self._baseline_path(name)
+        allow_new = self._allow_new_baseline if allow_new_baseline is None else allow_new_baseline
 
-        # First run: auto-capture baseline
         if not baseline.exists():
             current = await self._capture_current(page, name)
+            if not allow_new:
+                return VisualDiff(
+                    name=name,
+                    diff_ratio=1.0,
+                    passed=False,
+                    threshold=effective_threshold,
+                    baseline_path=baseline,
+                    current_path=current,
+                    duration_ms=(time.monotonic() - start) * 1000,
+                    note="no baseline: visual check not verified (baseline creation not opted in)",
+                )
             await page.screenshot(path=str(baseline), full_page=self._full_page)
             return VisualDiff(
                 name=name,
@@ -141,6 +160,7 @@ class VisualChecker:
                 baseline_path=baseline,
                 current_path=current,
                 duration_ms=(time.monotonic() - start) * 1000,
+                note="baseline created on this run (opted in); nothing was compared",
             )
 
         # Compare against existing baseline
@@ -222,9 +242,11 @@ def _compute_diff(
         img_a = Image.open(baseline).convert("RGB")
         img_b = Image.open(current).convert("RGB")
 
-        # Resize current to match baseline if dimensions differ
+        # Issue #26: a dimension change IS a visual change (layout moved).
+        # Resizing it away with LANCZOS used to wash the difference out and
+        # pass; report a complete diff instead.
         if img_a.size != img_b.size:
-            img_b = img_b.resize(img_a.size, Image.Resampling.LANCZOS)
+            return 1.0, None
 
         arr_a = np.array(img_a, dtype=np.int32)
         arr_b = np.array(img_b, dtype=np.int32)

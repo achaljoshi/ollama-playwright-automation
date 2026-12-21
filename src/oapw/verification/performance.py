@@ -45,7 +45,9 @@ _PERF_JS = """
     }
 
     return {
-        ttfb_ms: (nav.responseStart || 0) - (nav.requestStart || 0),
+        // Standard TTFB: fetchStart (time origin) → responseStart, so DNS,
+        // connect, TLS, redirects and queueing are included (issue #16).
+        ttfb_ms: nav.responseStart || 0,
         dom_interactive_ms: nav.domInteractive || 0,
         dom_complete_ms: nav.domComplete || 0,
         load_event_ms: nav.loadEventEnd || 0,
@@ -77,8 +79,10 @@ class PerformanceMetrics:
     dom_complete_ms: float = 0.0
     load_event_ms: float = 0.0
     fcp_ms: float = 0.0
-    lcp_ms: float = 0.0  # requires PerformanceObserver — may be 0 if unavailable
-    cls_score: float = 0.0  # Cumulative Layout Shift
+    # None means NOT MEASURED (issue #16) — distinct from a genuine 0 and
+    # never treated as "within budget" by the assert helpers.
+    lcp_ms: float | None = None
+    cls_score: float | None = None  # Cumulative Layout Shift
     js: ResourceSummary = field(default_factory=ResourceSummary)
     css: ResourceSummary = field(default_factory=ResourceSummary)
     img: ResourceSummary = field(default_factory=ResourceSummary)
@@ -91,9 +95,19 @@ class PerformanceMetrics:
             )
 
     def assert_lcp_under(self, threshold_ms: float) -> None:
-        if self.lcp_ms > 0 and self.lcp_ms > threshold_ms:
+        if self.lcp_ms is None:
+            raise AssertionError(f"unverified: LCP was not measured on {self.url}")
+        if self.lcp_ms > threshold_ms:
             raise AssertionError(
                 f"LCP {self.lcp_ms:.0f}ms exceeds threshold {threshold_ms:.0f}ms on {self.url}"
+            )
+
+    def assert_cls_under(self, threshold: float) -> None:
+        if self.cls_score is None:
+            raise AssertionError(f"unverified: CLS was not measured on {self.url}")
+        if self.cls_score > threshold:
+            raise AssertionError(
+                f"CLS {self.cls_score:.3f} exceeds threshold {threshold:.3f} on {self.url}"
             )
 
     def assert_fcp_under(self, threshold_ms: float) -> None:
@@ -106,7 +120,7 @@ class PerformanceMetrics:
         parts = [
             f"TTFB={self.ttfb_ms:.0f}ms",
             f"FCP={self.fcp_ms:.0f}ms",
-            f"LCP={self.lcp_ms:.0f}ms",
+            f"LCP={self.lcp_ms:.0f}ms" if self.lcp_ms is not None else "LCP=n/a",
             f"DOM={self.dom_complete_ms:.0f}ms",
             f"JS={self.js.kb:.0f}KB",
             f"CSS={self.css.kb:.0f}KB",
@@ -129,7 +143,7 @@ class PerformanceCapture:
 
     def __init__(
         self,
-        observe_lcp: bool = False,
+        observe_lcp: bool = True,
         lcp_wait_ms: int = 2000,
     ) -> None:
         self._observe_lcp = observe_lcp
@@ -158,10 +172,57 @@ class PerformanceCapture:
 
         if self._observe_lcp:
             metrics.lcp_ms = await self._measure_lcp(page)
+        metrics.cls_score = await self._measure_cls(page)
 
         return metrics
 
-    async def _measure_lcp(self, page: Page) -> float:
+    async def capture_median(self, page: Page, loads: int = 3) -> PerformanceMetrics:
+        """Median of ``loads`` captures (issue #16): a single load is too
+        noisy to budget against. Reloads between captures; the returned
+        metrics carry the median of every numeric field."""
+        import statistics
+        runs = [await self.capture(page)]
+        for _ in range(max(1, loads) - 1):
+            await page.reload()
+            runs.append(await self.capture(page))
+        base = runs[-1]
+
+        def med(attr: str) -> float:
+            return float(statistics.median(getattr(r, attr) for r in runs))
+
+        base.ttfb_ms, base.dom_interactive_ms = med("ttfb_ms"), med("dom_interactive_ms")
+        base.dom_complete_ms, base.load_event_ms, base.fcp_ms = (
+            med("dom_complete_ms"), med("load_event_ms"), med("fcp_ms"))
+        lcps = [r.lcp_ms for r in runs if r.lcp_ms is not None]
+        base.lcp_ms = float(statistics.median(lcps)) if lcps else None
+        clss = [r.cls_score for r in runs if r.cls_score is not None]
+        base.cls_score = float(statistics.median(clss)) if clss else None
+        return base
+
+    async def _measure_cls(self, page: Page) -> float | None:
+        """CLS from buffered layout-shift entries (no observer pre-install
+        needed); None when the browser exposes no layout-shift entries."""
+        _cls_js = """
+        () => new Promise((resolve) => {
+            let cls = 0; let seen = false;
+            const obs = new PerformanceObserver((list) => {
+                for (const e of list.getEntries()) {
+                    seen = true;
+                    if (!e.hadRecentInput) cls += e.value;
+                }
+            });
+            try { obs.observe({ type: 'layout-shift', buffered: true }); }
+            catch (e) { resolve(null); return; }
+            setTimeout(() => { obs.disconnect(); resolve(seen ? cls : null); }, 300);
+        })
+        """
+        try:
+            value = await asyncio.wait_for(page.evaluate(_cls_js), timeout=5)
+            return None if value is None else float(value)
+        except Exception:
+            return None
+
+    async def _measure_lcp(self, page: Page) -> float | None:
         """Install a PerformanceObserver and wait for LCP entry."""
         _lcp_js = """
         new Promise((resolve) => {
@@ -181,6 +242,7 @@ class PerformanceCapture:
 
         try:
             lcp = await asyncio.wait_for(page.evaluate(_lcp_js), timeout=(self._lcp_wait_ms + 5000) / 1000)
-            return float(lcp or 0)
+            # No LCP entry observed → unmeasured (None), not a 0ms pass.
+            return float(lcp) if lcp else None
         except Exception:
-            return 0.0
+            return None

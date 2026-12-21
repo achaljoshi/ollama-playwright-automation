@@ -61,11 +61,21 @@ class Accessibility(QaAgent):
             data = [{"id": v.id, "impact": v.impact, "description": v.description, "help": v.help_url,
                      "nodes": v.nodes_affected, "targets": v.target_selectors} for v in report.violations]
             refs = [ctx.evidence.json(f"axe_{label}", data), (await snapshot(ctx, f"a11y_{label}"))[0][0]]
-            severe = [v for v in report.violations if v.impact in ("critical", "serious")]
+            # Issue #16: pass/fail on WCAG level tags (2.0/2.1/2.2 A+AA),
+            # not axe impact labels; incomplete checks are unverified.
+            failures = report.wcag_failures()
+            if failures:
+                status, why = "failed", "; ".join(
+                    f"{v.impact} {v.id} ({v.nodes_affected} elements)" for v in failures[:6])
+            elif report.incomplete:
+                status, why = "unverified", (
+                    f"{len(report.incomplete)} check(s) incomplete "
+                    f"(e.g. {report.incomplete[0].id}); no WCAG-tagged violations found")
+            else:
+                status, why = "passed", "no WCAG A/AA violations"
             ctx.evidence.record(
-                f"{label}: no critical or serious accessibility violations", "failed" if severe else "passed", refs,
-                "; ".join(f"{v.impact} {v.id} ({v.nodes_affected} elements)" for v in severe[:6])
-                or f"{len(report.violations)} minor/moderate issue(s)", method="deterministic")
+                f"{label}: no WCAG A/AA accessibility violations", status, refs, why,
+                method="deterministic")
         return AgentResult(verdict=ctx.evidence.overall, summary=f"{len(page_urls(ctx))} page(s) audited")
 
 
@@ -92,13 +102,19 @@ class Performance(QaAgent):
                 ctx.evidence.record(f"{label}: within performance budget", "unverified",
                                     explanation=f"page did not load ({why})", method="deterministic")
                 continue
-            m = await capture.capture(ctx.page)  # type: ignore[arg-type]
-            values = {"ttfb_ms": round(m.ttfb_ms), "fcp_ms": round(m.fcp_ms), "lcp_ms": round(m.lcp_ms),
-                      "dom_complete_ms": round(m.dom_complete_ms), "cls": round(m.cls_score, 3)}
+            m = await capture.capture_median(ctx.page)  # type: ignore[arg-type]
+            values = {"ttfb_ms": round(m.ttfb_ms), "fcp_ms": round(m.fcp_ms),
+                      "lcp_ms": round(m.lcp_ms) if m.lcp_ms is not None else None,
+                      "dom_complete_ms": round(m.dom_complete_ms),
+                      "cls": round(m.cls_score, 3) if m.cls_score is not None else None}
             ref = ctx.evidence.json(f"vitals_{label}", values)
             over = [f"{k} {values[k]} > {limit}" for k, limit in BUDGET_MS.items() if values[k] and values[k] > limit]
-            ctx.evidence.record(f"{label}: within performance budget", "failed" if over else "passed", [ref],
-                                "; ".join(over) or ", ".join(f"{k}={v}" for k, v in values.items()),
+            unmeasured = [k for k in BUDGET_MS if values[k] is None]
+            status = "failed" if over else ("unverified" if unmeasured else "passed")
+            ctx.evidence.record(f"{label}: within performance budget", status, [ref],
+                                "; ".join(over)
+                                or (f"unmeasured: {', '.join(unmeasured)}" if unmeasured else "")
+                                or ", ".join(f"{k}={v}" for k, v in values.items()),
                                 method="deterministic")
             base = baseline("performance", ctx.env.name, label)
             if base is None:
