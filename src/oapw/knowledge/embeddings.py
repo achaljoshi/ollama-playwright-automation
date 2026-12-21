@@ -213,7 +213,7 @@ class VoyageEmbeddings:
                               ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
                               if os.environ.get(name)), None)
                 if proxy:
-                    setattr(voyageai, "proxy", proxy)   # SDK types it as None; it is read per request
+                    voyageai.proxy = proxy   # SDK types it as None; it is read per request
             self._client = voyageai.AsyncClient(api_key=key, max_retries=0, timeout=120)
         return self._client
 

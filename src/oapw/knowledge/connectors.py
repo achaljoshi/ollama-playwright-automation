@@ -167,6 +167,12 @@ def parse_repo(line: str, provider: str, base_url: str) -> tuple[str, str]:
 def auth_url(provider: str, url: str, token: str, username: str = "") -> str:
     if not token or not url.startswith("https://"):
         return url
+    # Issue #18: never embed a credential into a URL whose destination the
+    # policy guard would refuse (production, metadata, private/loopback) —
+    # a mistyped or bundle-imported repo URL must not receive the token.
+    from oapw.team.policy import check_destination
+    if not check_destination(url).allowed:
+        return url
     if provider == "bitbucket":
         from oapw.enterprise.connectors.bitbucket import build_auth_url
         return build_auth_url(url, username, token)

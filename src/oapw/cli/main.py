@@ -46,11 +46,22 @@ app.command("serve")(serve)
 app.command("tick")(team_tick)   # `qa-team tick`: due schedules + story watcher (cron/launchd)
 
 
+def _version_callback(value: bool) -> None:
+    if value:
+        from oapw import __version__
+        console.print(__version__)
+        raise typer.Exit()
+
+
 @app.callback()
 def _select_project(
     project: str | None = typer.Option(
         None, "--project", "-p", envvar="OAPW_PROJECT",
         help="Project to work on (default: the active one, see `qa-team project list`)",
+    ),
+    version: bool = typer.Option(
+        False, "--version", callback=_version_callback, is_eager=True,
+        help="Show version and exit",
     ),
 ) -> None:
     """Point every command at a project's data folder and environments."""
@@ -800,6 +811,17 @@ def run_goal(
         console.print(env_line)
     elif not resolved_url:
         resolved_url = os.environ.get("OAPW_APP_BASE_URL", "http://localhost:3000")
+
+    # Issue #18: legacy run modes obey the same production refusal as team
+    # runs — a --url pointing at a production host is refused in both step
+    # and script mode, however the env was resolved.
+    from urllib.parse import urlparse as _urlparse
+
+    from oapw.team.envs import canonical_host, is_prod_host
+    if resolved_url and is_prod_host(canonical_host(_urlparse(resolved_url).hostname)):
+        console.print(f"[red]Refusing to run against production host "
+                      f"{_urlparse(resolved_url).hostname}. Production is never tested.[/]")
+        raise typer.Exit(2)
 
     if mode not in ("step", "script"):
         console.print(f"[red]Unknown --mode '{mode}'. Use 'step' or 'script'.[/]")

@@ -57,7 +57,7 @@ class ConfluencePage:
     body_md: str = ""                 # the page as Markdown (headings, lists, tables kept)
 
 
-_JIRA_FIELDS = "summary,description,status,issuetype,priority,components,labels,updated"
+_JIRA_FIELDS = "summary,description,status,issuetype,priority,components,labels,updated,comment,issuelinks,subtasks,parent"
 _CONF_EXPAND = "body.storage,version,metadata.labels,history"
 _ATLASSIAN_TTL = 24 * 3600  # 1 day
 
@@ -75,6 +75,15 @@ class AtlassianClient:
         from oapw.core.config import get_config
         cfg = get_config()
         self._base_url = (base_url or getattr(cfg, "atlassian_url", "") or "").rstrip("/")
+        # Issue #18: Basic-auth credentials must only ever go over HTTPS
+        # (plain HTTP allowed solely for a local stub on loopback).
+        if self._base_url:
+            from urllib.parse import urlparse
+            _p = urlparse(self._base_url)
+            if _p.scheme != "https" and _p.hostname not in ("localhost", "127.0.0.1", "::1"):
+                raise ValueError(
+                    f"Atlassian site URL must be https (got {self._base_url!r}): "
+                    "refusing to send Basic-auth credentials over plain HTTP")
         self._email = email or getattr(cfg, "atlassian_email", "") or ""
         self._api_token = api_token or self._load_token()
         self._cache = cache
@@ -116,8 +125,34 @@ class AtlassianClient:
         return self._cache
 
     def _cache_key(self, path: str, params: dict | None = None) -> str:
-        raw = f"atlassian:{path}:{params or {}}"
+        # Issue #24: the instance belongs in the key — two Atlassian sites
+        # (or a re-pointed config) must never serve each other's content.
+        raw = f"atlassian:{self._base_url}:{path}:{params or {}}"
         return hashlib.blake2b(raw.encode(), digest_size=16).hexdigest()
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        """One HTTP call with bounded retry (issue #24): 429/5xx and
+        transport errors retry with backoff honouring Retry-After; other
+        statuses raise at once."""
+        import asyncio as _asyncio
+        http = self._get_http()
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = await http.request(method, path, **kwargs)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                    delay = float(resp.headers.get("Retry-After") or 0) or 0.5 * (2 ** attempt)
+                    await _asyncio.sleep(min(delay, 5.0))
+                    continue
+                resp.raise_for_status()
+                return resp.json()
+            except (httpx.TransportError, httpx.TimeoutException) as exc:
+                last = exc
+                if attempt < 2:
+                    await _asyncio.sleep(0.5 * (2 ** attempt))
+                    continue
+                raise
+        raise RuntimeError(f"Atlassian request failed after retries: {last}")
 
     def _assert_configured(self) -> None:
         if not self._base_url or not self._api_token:
@@ -134,18 +169,14 @@ class AtlassianClient:
             return cached
 
         self._assert_configured()
-        resp = await self._get_http().get(path, params=params)
-        resp.raise_for_status()
-        data = resp.json()
+        data = await self._request("GET", path, params=params)
         self._get_cache().set("confluence", key, data, ttl=_ATLASSIAN_TTL)
         return data
 
     async def _post(self, path: str, body: dict) -> Any:
         """POST request (not cached — used for search endpoints)."""
         self._assert_configured()
-        resp = await self._get_http().post(path, json=body)
-        resp.raise_for_status()
-        return resp.json()
+        return await self._request("POST", path, json=body)
 
     async def close(self) -> None:
         if self._http:
@@ -159,22 +190,9 @@ class AtlassianClient:
             f"/rest/api/3/issue/{issue_key}",
             params={"fields": _JIRA_FIELDS},
         )
-        fields = data.get("fields", {})
-        raw_desc = fields.get("description") or {}
-        desc = _adf_to_text(raw_desc)
-        return JiraTicket(
-            id=data["id"],
-            key=data["key"],
-            summary=fields.get("summary", ""),
-            description=desc,
-            status=(fields.get("status") or {}).get("name", ""),
-            issue_type=(fields.get("issuetype") or {}).get("name", ""),
-            priority=(fields.get("priority") or {}).get("name", ""),
-            components=[c["name"] for c in (fields.get("components") or [])],
-            labels=fields.get("labels") or [],
-            acceptance_criteria=_extract_ac(desc),
-            url=f"{self._base_url}/browse/{data['key']}",
-        )
+        # Issue #24: one shared parser — single-ticket ingest must produce
+        # exactly what bulk sync produces (description_md, updated, ...).
+        return self._parse_jira_issue(data)
 
     async def search_jira(self, jql: str, max_results: int = 50) -> list[JiraTicket]:
         """Search Jira using JQL.
@@ -235,7 +253,11 @@ class AtlassianClient:
                         return
                     continue
                 except Exception as exc:
-                    if _use_new_api is None:
+                    # Issue #24: fall back to the legacy endpoint only when
+                    # the new one is genuinely gone (404/410) — a 401/429/500
+                    # must surface, not silently downgrade the sync.
+                    status = getattr(getattr(exc, "response", None), "status_code", None)
+                    if _use_new_api is None and status in (404, 410):
                         logger.debug("New Jira search API unavailable (%s), falling back", exc)
                         _use_new_api = False
                     else:
@@ -427,7 +449,10 @@ def _adf_to_text(adf: dict | list | str) -> str:
                 _walk(item)
         elif isinstance(node, dict):
             if node.get("type") == "text":
-                parts.append(node.get("text", ""))
+                text = node.get("text", "")
+                href = next(((m.get("attrs") or {}).get("href") for m in node.get("marks") or []
+                             if m.get("type") == "link"), "")
+                parts.append(f"{text} ({href})" if href and href != text else text)
             elif "content" in node:
                 _walk(node["content"])
                 if node.get("type") in ("paragraph", "heading", "listItem", "bulletList"):
@@ -438,13 +463,23 @@ def _adf_to_text(adf: dict | list | str) -> str:
 
 
 def _extract_ac(text: str) -> str:
-    """Extract acceptance criteria section from an issue description."""
+    """Extract the acceptance-criteria section from an issue description.
+
+    Issue #24: only a headed section counts — the old pattern matched the
+    word "given" anywhere in prose and harvested 1,500 chars of narrative
+    as if they were criteria.
+    """
     m = re.search(
-        r"(acceptance criteria|ac:|given|when|then)(.{0,1500})",
+        r"(acceptance criteria|ac:)(.{0,1500})",
         text,
         re.IGNORECASE | re.DOTALL,
     )
-    return m.group(0).strip()[:1500] if m else ""
+    if m:
+        return m.group(0).strip()[:1500]
+    # A structured Given/When/Then statement is criteria even without a
+    # heading — but it takes the full when…then shape, not a stray "given".
+    gwt = re.search(r"\bwhen\b.{0,1200}?\bthen\b.{0,300}", text, re.IGNORECASE | re.DOTALL)
+    return gwt.group(0).strip()[:1500] if gwt else ""
 
 
 _client: AtlassianClient | None = None
