@@ -302,8 +302,10 @@ _COLORS = {"passed": "#15803d", "failed": "#b91c1c", "unverified": "#a16207", ""
 
 
 def _img(base: str, ref: str) -> str:
-    path = evidence_root() / base / ref
-    if not path.exists() or path.stat().st_size > 1_500_000:
+    root = evidence_root().resolve()
+    path = (root / base / ref).resolve()
+    # Issue #19: a crafted ref must not embed files outside the evidence root.
+    if not path.is_relative_to(root) or not path.exists() or path.stat().st_size > 1_500_000:
         return ""
     b64 = base64.b64encode(path.read_bytes()).decode()
     return f'<img src="data:image/png;base64,{b64}" alt="{html.escape(ref)}">'

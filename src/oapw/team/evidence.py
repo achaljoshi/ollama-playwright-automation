@@ -89,7 +89,13 @@ class EvidenceBundle:
     def add_file(self, src: Path, subdir: str = "files") -> str:
         (self.dir / subdir).mkdir(exist_ok=True)
         rel = f"{subdir}/{src.name}"
-        shutil.copyfile(src, self.dir / rel)
+        # Issue #20: text evidence passes through the same redactor as every
+        # other sink; only binary payloads are copied byte-for-byte.
+        if src.suffix.lower() in (".json", ".txt", ".md", ".log", ".html", ".xml", ".csv", ".tsv"):
+            content = src.read_text(encoding="utf-8", errors="ignore")
+            (self.dir / rel).write_text(_mask_pii(mask_keep_lines(content)), encoding="utf-8")
+        else:
+            shutil.copyfile(src, self.dir / rel)
         return rel
 
     def http(
@@ -130,7 +136,8 @@ class EvidenceBundle:
     def json(self, name: str, data: Any) -> str:
         (self.dir / "data").mkdir(exist_ok=True)
         rel = f"data/{_safe_name(name)}.json"
-        (self.dir / rel).write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+        (self.dir / rel).write_text(
+            _mask_pii(mask_keep_lines(json.dumps(data, indent=1, default=str))), encoding="utf-8")
         return rel
 
     def console(self, line: str) -> None:

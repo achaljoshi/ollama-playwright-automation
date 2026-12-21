@@ -66,10 +66,32 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
         re.compile(r'\bAKIA[0-9A-Z]{16}\b'),
         "[AWS_KEY]",
     ),
-    # AWS Secret Access Key (40 chars of base64ish)
+    # AWS Secret Access Key (40 chars of base64ish). The lookahead requires
+    # at least one character outside the hex alphabet so a 40-char git SHA
+    # is NOT redacted (issue #20: the old pattern masked commit SHAs).
     (
-        re.compile(r'\b[A-Za-z0-9/+]{40}\b'),
+        re.compile(r'\b(?=[A-Za-z0-9/+]*[g-zG-Z/+])[A-Za-z0-9/+]{40}\b'),
         "[AWS_SECRET]",
+    ),
+    # PEM private key blocks
+    (
+        re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----'),
+        "[PRIVATE_KEY]",
+    ),
+    # IBAN (2 letters, 2 check digits, then 4-char blocks + short tail)
+    (
+        re.compile(r'\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,6}(?:\s?[A-Z0-9]{1,3})?\b'),
+        "[IBAN]",
+    ),
+    # Credentials embedded in a URL (scheme://user:pass@host)
+    (
+        re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)'),
+        r"\1[REDACTED]\3",
+    ),
+    # Signed-URL / session query parameters
+    (
+        re.compile(r'([?&](?:sig|signature|x-amz-signature|session|sessionid|access_token)=)([^&\s"\']+)', re.IGNORECASE),
+        r"\1[REDACTED]",
     ),
     # Email addresses
     (
@@ -113,18 +135,25 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     # Matches: "password": "...", 'secret': '...'
     (
         re.compile(
-            r'(["\']?(?:password|passwd|pwd|secret|api_?key|auth_?token|access_?token|private_?key)["\']?'
+            r'(["\']?(?:password|passwd|pwd|secret|api_?key|auth_?token|access_?token|refresh_?token|'
+            r'client_?secret|session_?id|private_?key|otp|one_?time_?(?:code|password))["\']?'
             r'\s*[:=]\s*["\']?)([^"\'&\s,}{]{4,})(["\']?)',
             re.IGNORECASE,
         ),
         r"\1[REDACTED]\3",
     ),
+    # Authorization headers with any scheme (Basic, Bearer, Digest, ...)
+    (
+        re.compile(r'((?:Authorization["\']?\s*[:=]\s*)[A-Za-z]+\s+)[A-Za-z0-9+/=_.\-]+', re.IGNORECASE),
+        r"\1[TOKEN]",
+    ),
 ]
 
 # Canonical label for detect() output — maps regex index to type name
 _PATTERN_TYPES = [
-    "JWT", "BEARER_TOKEN", "AWS_KEY", "AWS_SECRET",
-    "EMAIL", "PHONE", "CARD", "SSN", "NI", "PASSWORD",
+    "JWT", "BEARER_TOKEN", "AWS_KEY", "AWS_SECRET", "PRIVATE_KEY", "IBAN",
+    "URL_CREDENTIALS", "SIGNED_URL", "EMAIL", "PHONE", "CARD", "SSN", "NI",
+    "PASSWORD", "AUTH_HEADER",
 ]
 
 
