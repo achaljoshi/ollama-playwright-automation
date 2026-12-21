@@ -70,6 +70,21 @@ class L2Cache:
         with self._connect() as conn:
             conn.execute("DELETE FROM cache WHERE key = ?", (key,))
 
+    def delete_prefix(self, prefix: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM cache WHERE key LIKE ? ESCAPE '\\'",
+                               (prefix.replace("\\", "\\\\").replace("%", "\\%")
+                                .replace("_", "\\_") + "%",))
+            return cur.rowcount
+
+    def ttl_remaining(self, key: str) -> float | None:
+        """Seconds until the entry expires; None when it never expires or is absent."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT expires_at FROM cache WHERE key = ?", (key,)).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return max(0.0, float(row[0]) - time.time())
+
     def prune(self) -> int:
         with self._connect() as conn:
             cur = conn.execute(

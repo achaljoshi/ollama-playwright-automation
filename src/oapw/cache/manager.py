@@ -34,30 +34,44 @@ class CacheManager:
         root = (data_dir or cfg.cache_dir)
         self._l1 = L1Cache(max_size=cfg.cache_l1_max_size)
         self._l2 = L2Cache(db_path=root / "cache.db")
+        # Issue #15: keys are namespaced by project so two projects with
+        # identical page skeletons/APIs never share entries in one process.
+        self._namespace = cfg.project_name or "default"
+
+    def _full(self, bucket: str, key: str) -> str:
+        return f"{self._namespace}:{bucket}:{key}"
 
     # ── Core ops ──────────────────────────────────────────────────────────────
 
     def get(self, bucket: str, key: str) -> Any | None:
-        full_key = f"{bucket}:{key}"
+        full_key = self._full(bucket, key)
         v = self._l1.get(full_key)
         if v is not None:
             return v
         v = self._l2.get(full_key)
         if v is not None:
-            # Warm L1 (no TTL — will naturally expire via LRU eviction)
-            self._l1.set(full_key, v)
+            # Warm L1 with the entry's *remaining* TTL (issue #15): warming
+            # without a TTL made short-lived entries effectively immortal
+            # in the long-lived web process.
+            remaining = self._l2.ttl_remaining(full_key)
+            self._l1.set(full_key, v, ttl=int(remaining) if remaining is not None else None)
         return v
 
     def set(self, bucket: str, key: str, value: Any, ttl: int | None = None) -> None:
-        full_key = f"{bucket}:{key}"
+        full_key = self._full(bucket, key)
         effective_ttl = ttl if ttl is not None else self._BUCKET_TTL.get(bucket)
         self._l1.set(full_key, value, ttl=effective_ttl)
         self._l2.set(full_key, value, ttl=effective_ttl)
 
     def delete(self, bucket: str, key: str) -> None:
-        full_key = f"{bucket}:{key}"
+        full_key = self._full(bucket, key)
         self._l1.delete(full_key)
         self._l2.delete(full_key)
+
+    def delete_prefix(self, bucket: str, key_prefix: str) -> int:
+        """Delete every entry in a bucket whose key starts with key_prefix."""
+        full_prefix = self._full(bucket, key_prefix)
+        return self._l1.delete_prefix(full_prefix) + self._l2.delete_prefix(full_prefix)
 
     # ── Convenience wrappers with config-driven TTLs ──────────────────────────
 
