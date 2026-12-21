@@ -373,26 +373,73 @@ async function insightsPage(view) {
 }
 
 // ── Ask the knowledge base ───────────────────────────────────────────────────
+// Questions are queued (POST /api/ask) and answered by Muse through the Ask
+// bridge; this page lists them in a table and polls so a status change to
+// "answered" appears without a reload. Clicking a row opens the full outcome.
 async function askPage(view) {
   const q = h("textarea", { placeholder: "e.g. What should happen when a worker's licence has expired? Which roles can delete a job?", style: "min-height:70px" });
   const src = h("select", {}, h("option", { value: "", text: "All sources" }), ...Object.entries(SOURCE_LABEL).map(([v, t]) => h("option", { value: v, text: t })));
-  const out = h("div", {});
+  const detail = h("div", {});
+  const listBox = h("div", {});
+  let selected = null;
+
+  const sourcePanels = (sources) => sources && sources.length ? panel(h("h2", { text: "Sources" }), ...sources.map((s) => h("div", { class: "crit" },
+    h("div", {}, h("b", { text: `[${s.n}]` }), " ", h("span", { class: "chip", text: SOURCE_LABEL[s.source] || s.source })),
+    h("div", {}, s.url ? h("a", { href: s.url, target: "_blank", rel: "noopener", text: s.title }) : h("b", { text: s.title }),
+      s.file ? h("div", { class: "mono muted", text: s.file }) : null, h("div", { class: "muted", style: "font-size:12px;white-space:pre-wrap", text: s.text || "" }))))) : null;
+
+  const showDetail = (r) => {
+    selected = r.id;
+    if (r.status === "answered") {
+      fill(detail, panel(h("h2", { text: "Answer" }), h("p", { class: "muted", text: r.question }),
+        h("div", { style: "white-space:pre-wrap", text: r.answer })), sourcePanels(r.sources));
+    } else if (r.status === "failed") {
+      fill(detail, panel(h("h2", { text: "Could not answer" }), h("p", { class: "muted", text: r.question }),
+        h("p", { text: r.answer || "No answer could be produced." })));
+    } else {
+      fill(detail, panel(h("h2", { text: "Waiting for an answer…" }), h("p", { class: "muted", text: r.question }),
+        h("p", { class: "muted", text: "Muse answers queued questions from the knowledge base; this updates on its own when the answer lands." })));
+    }
+  };
+
+  const openRow = async (id) => {
+    try { showDetail(await api("GET", `/api/ask/${id}`)); } catch (e) { fill(detail, panel(h("p", { text: e.message }))); }
+  };
+
+  const renderList = (rows) => {
+    fill(listBox, rows.length ? h("table", {},
+      h("tr", {}, ...["Question", "Asked", "Status"].map((t) => h("th", { text: t }))),
+      ...rows.map((r) => h("tr", { style: "cursor:pointer" + (r.id === selected ? ";font-weight:600" : ""), onclick: () => openRow(r.id) },
+        h("td", { text: r.question.length > 140 ? r.question.slice(0, 140) + "…" : r.question }),
+        h("td", { class: "muted", text: r.asked_at.replace("T", " ") }),
+        h("td", {}, h("span", { class: "chip", text: r.status }))))) : h("p", { class: "muted", text: "No questions yet — ask one above." }));
+  };
+
+  const refresh = async () => {
+    try {
+      const r = await api("GET", "/api/ask");
+      renderList(r.questions);
+      if (selected) { const cur = r.questions.find((x) => x.id === selected); if (cur && cur.status !== "pending") openRow(selected); }
+    } catch (e) { /* keep the last render; the next poll retries */ }
+  };
+
   const go = async () => {
     if (!q.value.trim()) return;
-    fill(out, panel(h("p", { class: "muted", text: "Thinking… (local model, can take a little while)" })));
     try {
       const r = await api("POST", "/api/ask", { question: q.value, source: src.value });
-      fill(out, panel(h("h2", { text: "Answer" }), h("div", { style: "white-space:pre-wrap", text: r.answer })),
-        r.sources.length ? panel(h("h2", { text: "Sources" }), ...r.sources.map((s) => h("div", { class: "crit" },
-          h("div", {}, h("b", { text: `[${s.n}]` }), " ", h("span", { class: "chip", text: SOURCE_LABEL[s.source] || s.source })),
-          h("div", {}, s.url ? h("a", { href: s.url, target: "_blank", rel: "noopener", text: s.title }) : h("b", { text: s.title }),
-            s.file ? h("div", { class: "mono muted", text: s.file }) : null, h("div", { class: "muted", style: "font-size:12px;white-space:pre-wrap", text: s.text }))))) : null);
-    } catch (e) { fill(out, panel(h("p", { text: e.message }))); }
+      q.value = "";
+      showDetail(r);
+      refresh();
+    } catch (e) { fill(detail, panel(h("p", { text: e.message }))); }
   };
   q.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go(); });
   fill(view, h("h1", { text: "Ask the knowledge base" }),
-    h("p", { class: "sub", text: "Answers come only from this project's knowledge base, with numbered sources. Nothing leaves this machine." }),
-    panel(q, h("div", { class: "row", style: "margin-top:8px" }, src, h("button", { class: "primary", text: "Ask (⌘↵)", onclick: go }))), out);
+    h("p", { class: "sub", text: "Questions are answered by Muse from this project's knowledge base, with numbered sources. Ask, then watch the table — the answer appears here when it's ready." }),
+    panel(q, h("div", { class: "row", style: "margin-top:8px" }, src, h("button", { class: "primary", text: "Ask (⌘↵)", onclick: go }))),
+    detail, h("h2", { text: "Asked questions", style: "margin-top:18px" }), listBox);
+  refresh();
+  // Poll while this page is open; stop once the router has replaced the view.
+  const timer = setInterval(() => { if (!document.contains(listBox)) { clearInterval(timer); return; } refresh(); }, 15000);
 }
 
 Object.assign(VIEWS, { connections, knowledge: knowledgeExplorer, stories: (v) => stories(v), suite: suitePage,
