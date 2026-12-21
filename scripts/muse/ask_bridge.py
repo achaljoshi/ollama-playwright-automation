@@ -8,6 +8,7 @@ script is how the external answerer (Muse, on a schedule) works the queue:
     python scripts/muse/ask_bridge.py --project freedom list [--status pending]
     python scripts/muse/ask_bridge.py --project freedom answer A1 --answer-file ans.txt --sources-file src.json
     python scripts/muse/ask_bridge.py --project freedom fail A1 --reason "Nothing in the KB covers this."
+    python scripts/muse/ask_bridge.py --project freedom requeue A1   # reset a finished row to pending (regenerate its answer)
 
 ``list`` prints JSON (all questions, or one status). ``answer`` expects the
 sources file to be a JSON list in the same shape the Ask page renders:
@@ -41,6 +42,8 @@ def main() -> int:
     p_fail = sub.add_parser("fail", help="mark a pending question failed with a short reason")
     p_fail.add_argument("id")
     p_fail.add_argument("--reason", required=True)
+    p_req = sub.add_parser("requeue", help="reset a finished question back to pending")
+    p_req.add_argument("id")
     args = ap.parse_args()
 
     slug = args.project or profile.active_slug()
@@ -63,6 +66,8 @@ def main() -> int:
             print(json.dumps(row, indent=2))
         elif args.cmd == "fail":
             print(json.dumps(ask_queue.fail_question(args.id, args.reason), indent=2))
+        elif args.cmd == "requeue":
+            print(json.dumps(ask_queue.requeue_question(args.id), indent=2))
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f"ask_bridge: {exc}", file=sys.stderr)
         return 1

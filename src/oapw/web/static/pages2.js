@@ -372,6 +372,53 @@ async function insightsPage(view) {
       : h("p", { class: "muted", text: "No Jira stories tested yet." })));
 }
 
+/* MDHTML:BEGIN — safe markdown subset → HTML, used for Ask answers.
+   The input is escaped FIRST, so no markup from the answer text itself can
+   reach the page; the only tags in the output are the ones generated here
+   (p, ul, ol, li, strong, em, code, h3–h5). This is the one place the app
+   sets innerHTML, and it is safe precisely because of that escaping.
+   Keep this function free of DOM and app globals: the unit tests extract
+   it and run it under node. */
+function mdHtml(md) {
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const inline = (s) => {
+    const codes = [];
+    let out = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    return out.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + codes[Number(i)] + "</code>");
+  };
+  const blocks = [];
+  let list = null; // {tag, items} — the list currently being collected
+  let para = [];   // paragraph lines currently being collected
+  const flushPara = () => { if (para.length) { blocks.push("<p>" + inline(esc(para.join(" "))) + "</p>"); para = []; } };
+  const flushList = () => {
+    if (list) {
+      blocks.push("<" + list.tag + ">" + list.items.map((i) => "<li>" + inline(esc(i)) + "</li>").join("") + "</" + list.tag + ">");
+      list = null;
+    }
+  };
+  for (const raw of String(md || "").split("\n")) {
+    const line = raw.trim();
+    const head = line.match(/^(#{1,3})\s+(.*)$/);
+    const bullet = line.match(/^[-*]\s+(.*)$/);
+    const numbered = line.match(/^\d{1,2}[.)]\s+(.*)$/);
+    if (!line) { flushPara(); flushList(); }
+    else if (head) {
+      flushPara(); flushList();
+      const lvl = head[1].length + 2;
+      blocks.push("<h" + lvl + ">" + inline(esc(head[2])) + "</h" + lvl + ">");
+    } else if (bullet || numbered) {
+      flushPara();
+      const tag = bullet ? "ul" : "ol";
+      if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+      list.items.push((bullet || numbered)[1]);
+    } else { flushList(); para.push(line); }
+  }
+  flushPara(); flushList();
+  return blocks.join("\n");
+}
+/* MDHTML:END */
+
 // ── Ask the knowledge base ───────────────────────────────────────────────────
 // Questions are queued (POST /api/ask) and answered by Muse through the Ask
 // bridge; this page lists them in a table and polls so a status change to
@@ -391,8 +438,10 @@ async function askPage(view) {
   const showDetail = (r) => {
     selected = r.id;
     if (r.status === "answered") {
+      const ansBox = h("div", { class: "answer-md" });
+      ansBox.innerHTML = mdHtml(r.answer); // mdHtml escapes its input first; only renderer tags are emitted
       fill(detail, panel(h("h2", { text: "Answer" }), h("p", { class: "muted", text: r.question }),
-        h("div", { style: "white-space:pre-wrap", text: r.answer })), sourcePanels(r.sources));
+        ansBox), sourcePanels(r.sources));
     } else if (r.status === "failed") {
       fill(detail, panel(h("h2", { text: "Could not answer" }), h("p", { class: "muted", text: r.question }),
         h("p", { text: r.answer || "No answer could be produced." })));

@@ -123,3 +123,23 @@ def fail_question(qid: str, reason: str) -> dict[str, Any]:
     """Mark a pending question failed, with a short human reason shown in the app."""
     reason = (reason or "").strip() or "No answer could be produced."
     return _finish(qid, "failed", reason, [])
+
+
+def requeue_question(qid: str) -> dict[str, Any]:
+    """Reset a finished question back to pending, clearing its answer and sources.
+
+    This is the supported path for regenerating an answer — e.g. rewriting it
+    in a clearer style — since a finished row cannot be answered twice."""
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT * FROM ask_questions WHERE id = ?", (qid,)).fetchone()
+        if row is None:
+            raise ValueError(f"No such question: {qid}")
+        if row["status"] == "pending":
+            raise ValueError(f"Question {qid} is already pending")
+        conn.execute(
+            "UPDATE ask_questions SET status = 'pending', answer = '', sources = '[]',"
+            " answered_at = '' WHERE id = ?", (qid,))
+        return _view(conn.execute("SELECT * FROM ask_questions WHERE id = ?", (qid,)).fetchone())
+    finally:
+        conn.close()

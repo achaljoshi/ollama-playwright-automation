@@ -53,6 +53,25 @@ def test_fail_marks_failed_with_reason():
     assert done["answered_at"]
 
 
+def test_requeue_resets_a_finished_row_so_it_can_be_answered_again():
+    row = ask_queue.enqueue("freedom", "q?")
+    ask_queue.answer_question(row["id"], "old answer", [{"n": 1, "title": "T", "source": "jira",
+                                                         "url": "", "file": "", "text": "x"}])
+    back = ask_queue.requeue_question(row["id"])
+    assert back["status"] == "pending"
+    assert back["answer"] == "" and back["sources"] == [] and back["answered_at"] == ""
+    done = ask_queue.answer_question(row["id"], "new answer")
+    assert done["status"] == "answered" and done["answer"] == "new answer"
+
+
+def test_requeue_rejects_pending_and_unknown_rows():
+    row = ask_queue.enqueue("freedom", "q?")
+    with pytest.raises(ValueError, match="already pending"):
+        ask_queue.requeue_question(row["id"])
+    with pytest.raises(ValueError, match="No such question"):
+        ask_queue.requeue_question("A9999")
+
+
 def test_cannot_answer_twice_or_unknown_id():
     row = ask_queue.enqueue("freedom", "q?")
     ask_queue.answer_question(row["id"], "done")

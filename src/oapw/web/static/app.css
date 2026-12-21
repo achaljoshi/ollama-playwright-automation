@@ -133,3 +133,11 @@ video { display: block; margin: 8px 0; }
 .data-line.missing { color: var(--fail); font-weight: 600; }
 .need-box { border: 1px solid var(--warn); border-radius: 10px; padding: 10px 14px; margin: 8px 0 12px; }
 .need-box .row { align-items: flex-end; }
+
+/* Ask answers, rendered from markdown by mdHtml() (pages2.js) */
+.answer-md { line-height: 1.55; }
+.answer-md p { margin: 0 0 10px; }
+.answer-md ul, .answer-md ol { margin: 0 0 10px; padding-left: 22px; }
+.answer-md li { margin: 4px 0; }
+.answer-md h3, .answer-md h4, .answer-md h5 { margin: 14px 0 6px; }
+.answer-md code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--soft); padding: 0 4px; border-radius: 4px; }

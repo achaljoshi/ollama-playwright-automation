@@ -1,6 +1,8 @@
 /* QA Agent Team — single-page app. No framework, no build step.
    Everything from tickets, the KB or the application under test is inserted as TEXT (h() never sets
-   innerHTML), so hostile content cannot run script in this page. */
+   innerHTML), so hostile content cannot run script in this page. The one exception is the Ask
+   answer view, which sets innerHTML only from mdHtml() (pages2.js) — a renderer that escapes its
+   input before generating any tags, so answer text still cannot inject markup. */
 "use strict";
 
 const S = { state: null, refresh: null, selItem: null, showBrowser: false, jobWatch: null };
