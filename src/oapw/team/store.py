@@ -193,12 +193,20 @@ def now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+_SCHEMA_DONE: set[str] = set()
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(team_dir() / "team.db", timeout=10, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
-    conn.executescript(_SCHEMA)
+    # The DDL is idempotent but not free (issue #14): run it once per process
+    # per database instead of on every connection.
+    key = str(team_dir() / "team.db")
+    if key not in _SCHEMA_DONE:
+        conn.executescript(_SCHEMA)
+        _SCHEMA_DONE.add(key)
     return conn
 
 

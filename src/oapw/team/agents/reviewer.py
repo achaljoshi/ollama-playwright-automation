@@ -65,8 +65,15 @@ class Reviewer(QaAgent):
             j = await ctx.llm.structured(prompt, ReviewJudgment)
         except Exception as exc:
             return ReviewJudgment(verdict="unverified", classification="unclear", explanation=f"review failed: {exc}")
+        j = j.model_copy(update={
+            "model": getattr(ctx.llm, "last_model", ""),
+            "downgraded": bool(getattr(ctx.llm, "last_downgraded", False)),
+        })
         if j.verdict != "unverified" and j.confidence < CONFIDENCE_FLOOR:
-            j = j.model_copy(update={"verdict": "unverified", "explanation": f"low confidence: {j.explanation}"})
+            # The classification falls with the verdict (issue #14): a
+            # low-confidence "real_bug" must not survive as a bug claim.
+            j = j.model_copy(update={"verdict": "unverified", "classification": "unclear",
+                                     "explanation": f"low confidence: {j.explanation}"})
         return j
 
     async def run(self, ctx: AgentContext) -> AgentResult:
@@ -100,6 +107,13 @@ class Reviewer(QaAgent):
             elif not evidence:
                 entry.update(verdict="unverified", classification="unclear",
                              explanation=c.get("explanation", "") or "no readable evidence")
+            elif refs and not any((directory / r).suffix in _TEXT_SUFFIXES and (directory / r).exists()
+                                  for r in refs) and not (directory / "console.txt").exists():
+                # Screenshot-only evidence (issue #14): a text judge cannot
+                # read images; passing or failing from them is blind judging.
+                entry.update(verdict="unverified", classification="unclear",
+                             explanation="screenshot-only evidence: not readable as text, "
+                                         "so this criterion cannot be re-judged from evidence")
             else:
                 kb = await ctx.kb(criterion, top_k=3)
                 j = await self._ask(ctx, criterion, evidence, kb)
@@ -116,6 +130,15 @@ class Reviewer(QaAgent):
                         entry.update(verdict="unverified", classification="unclear",
                                      explanation="can-fail check: the same evidence also 'supports' the opposite "
                                                  f"claim, so this pass cannot be trusted. ({j.explanation})")
+                elif j.verdict == "failed":
+                    # Symmetric probe (issue #14): if the evidence supports
+                    # neither the claim nor its opposite, the failure is as
+                    # untrustworthy as a vacuous pass.
+                    neg = await self._ask(ctx, f"The opposite is true: it is NOT the case that {criterion}", evidence, kb)
+                    if neg.verdict == "failed":
+                        entry.update(verdict="unverified", classification="unclear",
+                                     explanation="can-fail check: the evidence supports neither the claim nor "
+                                                 f"its opposite, so this failure cannot be trusted. ({j.explanation})")
             reviewed.append(entry)
 
         review_ref = ctx.evidence.json("review", {"target": target.id if target else "", "criteria": reviewed})

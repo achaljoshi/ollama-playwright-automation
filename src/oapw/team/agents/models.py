@@ -177,6 +177,10 @@ class CriterionJudgment(BaseModel):
     verdict: Literal["passed", "failed", "unverified"] = "unverified"
     confidence: float = 0.0
     explanation: str = ""
+    # Issue #14: which model actually judged this, and whether it was a
+    # silent downgrade from the tier the intent asked for.
+    model: str = ""
+    downgraded: bool = False
 
     @field_validator("verdict", mode="before")
     @classmethod

@@ -56,7 +56,10 @@ def _sem() -> asyncio.Semaphore:
 
 
 def as_data(label: str, text: str, limit: int = 6000) -> str:
-    text = (text or "").replace("</data>", "</ data>")[:limit]
+    # Issue #19: neutralize every closing-tag variant (case, spacing), not
+    # only the exact lowercase string, so fenced content cannot break out.
+    import re as _re
+    text = _re.sub(r"</\s*data\s*>", "< /data>", text or "", flags=_re.IGNORECASE)[:limit]
     return f'<data source="{label}">\n{text}\n</data>'
 
 
@@ -72,6 +75,10 @@ class TeamLLM:
         self._legacy = {JUDGE: "evaluate", CODER: "code"}.get(model, "")
         self._ollama = ollama
         self.last_usd = 0.0
+        self.last_model = ""
+        self.last_downgraded = False
+        self._routed_wanted = ""
+        self._routed_actual = ""
 
     def intent(self, intent: str = "") -> str:
         return intent or self._legacy or model_router.intent_for_agent(self.agent)
@@ -109,6 +116,7 @@ class TeamLLM:
             if not r.model:
                 raise ProviderError(f"no {r.tier} model is set for {registry.PROVIDERS[r.provider].label} "
                                     "(System page → Model provider)")
+            self._routed_wanted, self._routed_actual = r.model, r.model
             return r.model, r
         if self._fixed:
             return self._fixed, r
@@ -119,6 +127,7 @@ class TeamLLM:
             ledger.log(self.agent, "model-fallback",
                        f"{r.model} ({r.tier} model for '{r.intent}') is not downloaded; using {model}. "
                        f"Download it on the System page.")
+        self._routed_wanted, self._routed_actual = r.model, model
         return model, r
 
     @property
@@ -132,6 +141,10 @@ class TeamLLM:
                            temperature=temperature, num_ctx=r.num_ctx, keep_alive=r.keep_alive)
 
     def _record(self, result: Completion, model: str, intent: str, provider: str) -> None:
+        # Issue #14: judgments must name the model that actually made them,
+        # including silent tier fallbacks (strong → fast).
+        self.last_model = result.model or model
+        self.last_downgraded = bool(self._routed_actual and self._routed_actual != self._routed_wanted)
         u = result.usage
         usd = usage.record(task=self.task_id, agent=self.agent, provider=provider, model=result.model or model,
                            intent=intent, usage=u)
