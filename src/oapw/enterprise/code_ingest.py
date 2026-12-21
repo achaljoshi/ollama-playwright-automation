@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -174,13 +175,21 @@ class CodeIngestor:
         else:
             logger.info("Cloning %s → %s ...", repo.url, local)
             auth_url = self._auth_url(repo)
-            self._run_git([
-                "clone", "--branch", repo.branch,
-                "--depth", "500",        # shallow clone for speed
-                "--no-single-branch",    # fetch all remote branches (allows switching later)
-                "--quiet",
-                auth_url, str(local),
-            ])
+            try:
+                self._run_git([
+                    "clone", "--branch", repo.branch,
+                    "--depth", "500",        # shallow clone for speed
+                    "--no-single-branch",    # fetch all remote branches (allows switching later)
+                    "--quiet",
+                    auth_url, str(local),
+                ])
+            except Exception:
+                # Issue #20: a failed clone must not leave a .git/config
+                # holding the credential-bearing URL behind.
+                shutil.rmtree(local, ignore_errors=True)
+                raise
+            # No token at rest: origin goes back to the clean URL at once.
+            self._run_git(["remote", "set-url", "origin", repo.url], cwd=local)
         return local
 
     def _current_sha(self, local: Path, repo: RepoConfig | None = None) -> str:

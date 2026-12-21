@@ -43,7 +43,10 @@ def _target(expr: str) -> tuple[str, bool]:
     name, args = calls[-1]
     strings = re.findall(_STR, args)
     first = strings[0] if strings else args.strip()
-    secret = "pass" in (args.lower())
+    # Issue #20: detect password fields by input type as well as by label
+    # text — codegen for a password input is locator("input[type=password]")
+    # whose visible label may say nothing about passwords.
+    secret = "pass" in (args.lower()) or "password" in expr.lower()
     if name == "get_by_role":
         label = re.search(r"name=" + _STR, args)
         role = strings[0] if strings else "element"

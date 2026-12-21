@@ -11,7 +11,8 @@ import re
 from oapw.team.store import ledger_dir, now
 
 _SECRET = re.compile(
-    r"(?i)(token|password|passwd|secret|authorization|api[_-]?key|bearer)([=:\s\"']+)([^\s&\"',;]+)"
+    r"(?i)(token|password|passwd|secret|authorization|api[_-]?key|bearer)"
+    r"([=:\s\"']+(?:basic|bearer|digest)\s+|[=:\s\"']+)([^\s&\"',;]+)"
 )
 
 

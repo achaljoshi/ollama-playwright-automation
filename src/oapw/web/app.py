@@ -94,7 +94,7 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
             return RedirectResponse("/setup", status_code=302)
         # 3) CSRF token for mutations (login/setup posts are exempt: no page token exists yet).
         if (request.method not in ("GET", "HEAD") and path not in ("/login", "/setup")
-                and request.headers.get("x-oapw-token") != token):
+                and not secrets.compare_digest(request.headers.get("x-oapw-token") or "", token)):
             return JSONResponse({"detail": "missing or wrong token"}, status_code=403)
         return await call_next(request)
 
