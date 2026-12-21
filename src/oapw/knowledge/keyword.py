@@ -32,10 +32,20 @@ _lock = threading.Lock()
 
 
 def words(text: str) -> list[str]:
+    """Tokenize for keyword search (issue #21): camelCase and snake_case are
+    split on both the document and query side, and a ticket key like
+    ``ABC-123`` also yields the merged token ``abc123``."""
+    split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text or "")
     out: list[str] = []
-    for w in _WORD.findall(text.lower()):
+    # Whole tokens first (the FTS index stores raw text, whose tokenizer
+    # keeps camelCase words whole), then the split parts for coverage/IDF.
+    for w in _WORD.findall((text or "").lower()) + _WORD.findall(split.lower()):
         if len(w) >= 2 and w not in _STOP and w not in out:
             out.append(w)
+    for m in re.finditer(r"([A-Za-z]{2,})-(\d+)", text or ""):
+        merged = (m.group(1) + m.group(2)).lower()
+        if merged not in out:
+            out.append(merged)
     return out
 
 
@@ -57,8 +67,20 @@ def matches_where(meta: dict[str, Any], where: dict | None) -> bool:
         elif isinstance(cond, dict):
             value = meta.get(key)
             for op, want in cond.items():
-                ok = {"$eq": value == want, "$ne": value != want,
-                      "$in": value in (want or []), "$nin": value not in (want or [])}.get(op, True)
+                # Fail closed on unknown operators (issue #21): an
+                # unsupported $gt must not silently match everything.
+                # (Computed per-op: an eager dict literal would evaluate
+                # $in against a scalar operand and raise.)
+                if op == "$eq":
+                    ok = value == want
+                elif op == "$ne":
+                    ok = value != want
+                elif op == "$in":
+                    ok = value in (want or [])
+                elif op == "$nin":
+                    ok = value not in (want or [])
+                else:
+                    ok = False
                 if not ok:
                     return False
         elif meta.get(key) != cond:
@@ -109,21 +131,28 @@ class KeywordIndex:
         """Index every entry of a Chroma collection again (replaces what the table held)."""
         self.ensure(collection)
         t = _table(collection)
-        with _lock, self._conn() as c:
-            c.execute(f'DELETE FROM "{t}"')
+        # Issue #21: one transaction for the whole rebuild — a crash mid-way
+        # must not leave a half-replaced index behind.
         total, offset = 0, 0
-        while True:
-            got = chroma_collection.get(include=["documents"], limit=page, offset=offset)
-            ids = got.get("ids") or []
-            if not ids:
-                break
-            with _lock, self._conn() as c:
-                c.executemany(f'INSERT INTO "{t}" (id, body) VALUES (?, ?)',
-                              [(i, d or "") for i, d in zip(ids, got["documents"], strict=False)])
-            total += len(ids)
-            offset += len(ids)
-            if log:
-                log(f"  keyword index {collection}: {total}")
+        with _lock, self._conn() as c:
+            try:
+                c.execute("BEGIN")
+                c.execute(f'DELETE FROM "{t}"')
+                while True:
+                    got = chroma_collection.get(include=["documents"], limit=page, offset=offset)
+                    ids = got.get("ids") or []
+                    if not ids:
+                        break
+                    c.executemany(f'INSERT INTO "{t}" (id, body) VALUES (?, ?)',
+                                  [(i, d or "") for i, d in zip(ids, got["documents"], strict=False)])
+                    total += len(ids)
+                    offset += len(ids)
+                    if log:
+                        log(f"  keyword index {collection}: {total}")
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
         return total
 
     def idf(self, collection: str, terms: list[str]) -> dict[str, float]:

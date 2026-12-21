@@ -27,6 +27,8 @@ def source_weights() -> dict[str, float]:
 def staleness(metadata: dict[str, Any], today: dt.date | None = None) -> float:
     """1.0 for documents edited recently; 0.9 after a year, 0.8 after two (only for dated documents)."""
     when = str(metadata.get("last_modified") or metadata.get("modified") or "")[:10]
+    if not when:
+        return 0.95   # undated is not fully trusted (issue #22)
     try:
         age = ((today or dt.date.today()) - dt.date.fromisoformat(when)).days
     except ValueError:
@@ -117,6 +119,7 @@ class RAGRetriever:
                 if r.id not in results or r.score > results[r.id].score:
                     results[r.id] = r
         found = [r for r in results.values() if not (r.metadata.get("superseded_by") or r.metadata.get("retired"))]
+        reranked = False
         if cfg.rerank and found:
             found, reranked = await rerank(query, found, cfg)
             if reranked and not explicit_min_score:
@@ -145,6 +148,11 @@ class RAGRetriever:
                 metadata=r.metadata,
             ))
 
+        # Snippet scores here are the *weighted* scores (source weights,
+        # staleness, boosts applied in weighted_score) — the calibrated,
+        # comparable scale — so ordering by them is correct at this level.
+        # The incomparable-raw-score problem lives one level down, in the
+        # store's fusion, which now carries rank_score (issue #21).
         snippets.sort(key=lambda s: s.score, reverse=True)
         if cfg.one_per_parent:
             seen: set[str] = set()

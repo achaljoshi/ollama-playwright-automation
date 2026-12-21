@@ -16,6 +16,7 @@ ChromaDB is optional; a helpful error is raised if it is not installed.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -42,6 +43,10 @@ class SearchResult:
     metadata: dict[str, Any]
     distance: float
     score: float = field(init=False)
+    # Fusion/rank score (issue #21): comparable across rankings, unlike raw
+    # per-model distances. Set by fuse(); retrieval orders by it whenever
+    # the reranker did not run.
+    rank_score: float = 0.0
 
     def __post_init__(self) -> None:
         self.score = max(0.0, min(1.0, 1.0 - self.distance))
@@ -220,6 +225,7 @@ class KnowledgeStore:
         if space not in self._parts:
             self._parts[space] = self._get_client().get_or_create_collection(
                 name=collection_name(space), metadata=dict(HNSW))
+            self._guard_embedding_space(self._parts[space])
         return self._parts[space]
 
     def _get_collection(self):
@@ -229,9 +235,37 @@ class KnowledgeStore:
         if self._collection is None:
             self._collection = self._get_client().get_or_create_collection(
                 name=_COLLECTION,
-                metadata={"hnsw:space": "cosine"},
+                metadata=dict(HNSW),
             )
+            self._guard_embedding_space(self._collection)
         return self._collection
+
+    def _embedding_identity(self) -> str:
+        """Current embedding model identity, when it can be known cheaply."""
+        svc = self._embedding_service
+        if svc is not None:
+            return str(getattr(svc, "model", "") or getattr(svc, "model_name", "") or "")
+        if self._voyage is not None:
+            return str(getattr(self._voyage, "model", "") or "")
+        return ""
+
+    def _guard_embedding_space(self, collection: Any) -> None:
+        """Issue #21: a collection records the embedding model that built
+        it; opening it with a different model configured is an error naming
+        both, never a silent mix of two vector spaces."""
+        identity = self._embedding_identity()
+        if not identity:
+            return
+        stored = (getattr(collection, "metadata", None) or {}).get("embedding_model", "")
+        if stored and stored != identity:
+            raise KnowledgeStoreUnavailable(
+                f"collection '{collection.name}' was embedded with '{stored}' but the "
+                f"configured embedding model is '{identity}': rebuild the knowledge "
+                "base (kb sync / refresh-index) before searching it")
+        if not stored:
+            with contextlib.suppress(Exception):
+                collection.modify(metadata={**(collection.metadata or {}),
+                                            "embedding_model": identity})
 
     def legacy_collection(self):
         """The single nomic-embed-text collection (read by the rebuild), or None when there is none."""
@@ -454,16 +488,18 @@ class KnowledgeStore:
             return 0
         try:
             self._get_collection().delete(ids=ids)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Issue #25: a failed delete must be visible — silent swallowing
+            # makes a corrupt collection look like an empty one.
+            logger.warning("vector delete of %d ids failed: %s", len(ids), exc)
         try:
             from oapw.knowledge import keyword
             index = keyword.get_index()
             names = [collection_name(s) for s in VOYAGE_COLLECTIONS] if self.split else [_COLLECTION]
             for name in names:
                 index.delete(name, ids)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("keyword-index delete of %d ids failed: %s", len(ids), exc)
         return len(ids)
 
     def count(self) -> int:
@@ -516,7 +552,11 @@ def fuse(rankings: list[list[SearchResult]], top_k: int) -> list[SearchResult]:
             if r.id not in best or r.distance < best[r.id].distance:
                 best[r.id] = r
     order = sorted(score, key=lambda i: -score[i])
-    return [best[i] for i in order[:top_k]]
+    out = []
+    for i in order[:top_k]:
+        best[i].rank_score = score[i]   # keep the RRF order machine-readable (issue #21)
+        out.append(best[i])
+    return out
 
 
 _store: KnowledgeStore | None = None

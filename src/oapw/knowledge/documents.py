@@ -21,6 +21,18 @@ from typing import Any
 SUPPORTED = (".pdf", ".docx", ".pptx", ".xlsx", ".md", ".markdown", ".txt", ".html", ".htm", ".csv",
              ".json", ".feature", ".rst", ".adoc", ".yaml", ".yml")
 MAX_BYTES = 25 * 1024 * 1024
+# Issue #29: a small zip can decompress to gigabytes (zip bomb). Cap each
+# member's *decompressed* size, checked from the header before any read.
+MAX_MEMBER_BYTES = 32 * 1024 * 1024
+
+
+def _read_member(z: zipfile.ZipFile, member: str) -> bytes:
+    info = z.getinfo(member)
+    if info.file_size > MAX_MEMBER_BYTES:
+        raise DocumentError(
+            f"{member}: decompresses to {info.file_size // 1024 // 1024} MB "
+            f"(cap {MAX_MEMBER_BYTES // 1024 // 1024} MB)")
+    return z.read(member)
 CHUNK_CHARS = 1500
 OVERLAP = 200
 
@@ -96,17 +108,17 @@ def extract_text(name: str, data: bytes, ext: str | None = None, rich: bool = Tr
             return "\n\n".join(f"[page {i}]\n{p.extract_text() or ''}" for i, p in enumerate(reader.pages, 1))
         if ext == ".docx":
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                return _xml_text(z.read("word/document.xml"), "w:p")
+                return _xml_text(_read_member(z, "word/document.xml"), "w:p")
         if ext == ".pptx":
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 slides = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
                                 key=lambda n: int(re.sub(r"\D", "", n) or 0))
-                return "\n\n".join(f"[slide {i}]\n{_xml_text(z.read(s), 'a:p')}" for i, s in enumerate(slides, 1))
+                return "\n\n".join(f"[slide {i}]\n{_xml_text(_read_member(z, s), 'a:p')}" for i, s in enumerate(slides, 1))
         if ext == ".xlsx":
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 if "xl/sharedStrings.xml" not in z.namelist():
                     return ""
-                return _xml_text(z.read("xl/sharedStrings.xml"), "si")
+                return _xml_text(_read_member(z, "xl/sharedStrings.xml"), "si")
         if ext in (".html", ".htm"):
             text = data.decode("utf-8", errors="replace")
             text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", text)
@@ -135,8 +147,12 @@ def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = OVERLAP) -> li
             if cur:
                 chunks.append(cur)
                 cur = ""
-            chunks.append(p[:size])
-            p = p[size - overlap:]
+            # Issue #22: cut on a line/word boundary, never mid-word.
+            cut = max(p.rfind("\n", 0, size), p.rfind(" ", 0, size))
+            if cut < size // 2:
+                cut = size
+            chunks.append(p[:cut])
+            p = p[max(cut - overlap, 1):]
         if len(cur) + len(p) + 2 > size and cur:
             chunks.append(cur)
             cur = cur[-overlap:] + "\n\n" + p if overlap else p
