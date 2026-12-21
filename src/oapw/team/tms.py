@@ -29,21 +29,27 @@ class TmsError(RuntimeError):
     pass
 
 
-def mapped(title: str) -> str:
+def mapped(identity: str) -> str:
     conn = connect()
     try:
-        row = conn.execute("SELECT tms_key FROM tms_map WHERE case_title=?", (title,)).fetchone()
+        row = conn.execute("SELECT tms_key FROM tms_map WHERE case_title=?", (identity,)).fetchone()
         return row["tms_key"] if row else ""
     finally:
         conn.close()
 
 
-def remember(title: str, key: str) -> None:
+def remember(identity: str, key: str) -> None:
     conn = connect()
     try:
-        conn.execute("INSERT OR REPLACE INTO tms_map (case_title, tms_key) VALUES (?,?)", (title, key))
+        conn.execute("INSERT OR REPLACE INTO tms_map (case_title, tms_key) VALUES (?,?)", (identity, key))
     finally:
         conn.close()
+
+
+def _identity(tm: Any, row: dict[str, Any]) -> str:
+    """Stable TMS identity (issue #25): (project, run-item id) — two cases
+    that share a title in different projects/runs are different tests."""
+    return f"{tm.project_key}:{row.get('item') or row['title']}"
 
 
 def results(task_id: str) -> list[dict[str, Any]]:
@@ -80,7 +86,7 @@ def _xray(project, task, rows, secret: str) -> str:
     site, auth = _connect(project)
     with httpx.Client(timeout=60) as c:
         for r in rows:                                     # make sure every case has its Test issue
-            if mapped(r["title"]):
+            if mapped(_identity(tm, r)):
                 continue
             desc = "Steps:\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(r["steps"], 1)) + "\n\nExpected:\n" + \
                 "\n".join(f"- {x}" for x in r["criteria"])
@@ -90,13 +96,13 @@ def _xray(project, task, rows, secret: str) -> str:
                                            "labels": ["qa-agent-team"]}})
             if resp.status_code not in (200, 201):
                 raise TmsError(f"Jira refused the Test issue ({resp.status_code}): {resp.text[:200]}")
-            remember(r["title"], resp.json()["key"])
+            remember(_identity(tm, r), resp.json()["key"])
         token = c.post(f"{XRAY}/authenticate", json={"client_id": tm.client_id, "client_secret": secret})
         if token.status_code != 200:
             raise TmsError(f"Xray authentication failed ({token.status_code})")
         body = {"info": {"summary": f"QA Agent Team {task.id}: {task.title}"[:250], "project": tm.project_key,
                          "description": f"Environment {task.env}"},
-                "tests": [{"testKey": mapped(r["title"]), "status": _XRAY_STATUS.get(r["verdict"], "TODO"),
+                "tests": [{"testKey": mapped(_identity(tm, r)), "status": _XRAY_STATUS.get(r["verdict"], "TODO"),
                            "comment": r["summary"][:900]} for r in rows]}
         resp = c.post(f"{XRAY}/import/execution", headers={"Authorization": f"Bearer {token.json()}"}, json=body)
         if resp.status_code >= 300:
@@ -113,7 +119,7 @@ def _zephyr(project, task, rows, secret: str) -> str:
     h = {"Authorization": f"Bearer {secret}", "Content-Type": "application/json"}
     with httpx.Client(timeout=60, headers=h) as c:
         for r in rows:
-            if mapped(r["title"]):
+            if mapped(_identity(tm, r)):
                 continue
             resp = c.post(f"{ZEPHYR}/testcases", json={"projectKey": tm.project_key, "name": r["title"][:250],
                                                       "objective": "\n".join(r["criteria"])[:2000],
@@ -122,18 +128,27 @@ def _zephyr(project, task, rows, secret: str) -> str:
                 raise TmsError(f"Zephyr Scale refused the test case ({resp.status_code}): {resp.text[:200]}")
             key = resp.json()["key"]
             if r["steps"]:
-                c.post(f"{ZEPHYR}/testcases/{key}/teststeps",
-                       json={"mode": "OVERWRITE", "items": [{"inline": {"description": s}} for s in r["steps"][:50]]})
-            remember(r["title"], key)
-        cycle = c.post(f"{ZEPHYR}/testcycles", json={"projectKey": tm.project_key,
-                                                     "name": f"QA Agent Team {task.id}: {task.title}"[:250]})
-        if cycle.status_code >= 300:
-            raise TmsError(f"Zephyr Scale refused the test cycle ({cycle.status_code}): {cycle.text[:200]}")
-        cycle_key = cycle.json()["key"]
+                steps_resp = c.post(f"{ZEPHYR}/testcases/{key}/teststeps",
+                                    json={"mode": "OVERWRITE", "items": [{"inline": {"description": s}} for s in r["steps"][:50]]})
+                if steps_resp.status_code >= 300:
+                    raise TmsError(f"Zephyr Scale refused the test steps ({steps_resp.status_code}): {steps_resp.text[:200]}")
+            remember(_identity(tm, r), key)
+        # Issue #25: re-publishing a task reuses its cycle instead of
+        # creating a duplicate one on every retry.
+        cycle_key = mapped(f"cycle:{task.id}")
+        if not cycle_key:
+            cycle = c.post(f"{ZEPHYR}/testcycles", json={"projectKey": tm.project_key,
+                                                         "name": f"QA Agent Team {task.id}: {task.title}"[:250]})
+            if cycle.status_code >= 300:
+                raise TmsError(f"Zephyr Scale refused the test cycle ({cycle.status_code}): {cycle.text[:200]}")
+            cycle_key = cycle.json()["key"]
+            remember(f"cycle:{task.id}", cycle_key)
         for r in rows:
-            c.post(f"{ZEPHYR}/testexecutions", json={"projectKey": tm.project_key, "testCaseKey": mapped(r["title"]),
+            ex = c.post(f"{ZEPHYR}/testexecutions", json={"projectKey": tm.project_key, "testCaseKey": mapped(_identity(tm, r)),
                                                     "testCycleKey": cycle_key,
                                                     "statusName": _ZEPHYR_STATUS.get(r["verdict"], "Not Executed"),
                                                     "comment": r["summary"][:900]})
+            if ex.status_code >= 300:
+                raise TmsError(f"Zephyr Scale refused a test execution ({ex.status_code}): {ex.text[:200]}")
     ledger.log("tms", "published", f"zephyr {cycle_key}: {len(rows)} result(s)", task.id)
     return f"Zephyr Scale test cycle {cycle_key} with {len(rows)} result(s)"

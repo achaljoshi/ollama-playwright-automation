@@ -514,7 +514,7 @@ def test_jira_and_code_outrank_wiki_pages_and_old_pages_count_less(monkeypatch):
     assert order.index("ticket") < order.index("wiki") and order.index("code") < order.index("wiki")
     assert order.index("fact") < order.index("wiki") and order[-1] == "old-wiki"
     assert rag.staleness({"last_modified": "2024-12-01"}, dt.date(2026, 12, 16)) == 0.8
-    assert rag.staleness({}, dt.date(2026, 12, 16)) == 1.0
+    assert rag.staleness({}, dt.date(2026, 12, 16)) == 0.95   # undated is not fully trusted (issue #22)
     text = rag.RAGRetriever(Store()).format_context(got)
     assert "CODE, JIRA > DOCUMENT > CONFLUENCE, SHAREPOINT, WEBPAGE" in text and "last edited 2026-12-01" in text
 
