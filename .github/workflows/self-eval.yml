@@ -1,9 +1,17 @@
 name: Framework Self-Eval
 
+permissions:
+  contents: read
+
 on:
   push:
     paths:
-      - "prompts/**"
+      - "src/oapw/prompts/**"
+      - "src/oapw/core/ollama_client.py"
+      - "src/oapw/agents/**"
+  pull_request:
+    paths:
+      - "src/oapw/prompts/**"
       - "src/oapw/core/ollama_client.py"
       - "src/oapw/agents/**"
 
