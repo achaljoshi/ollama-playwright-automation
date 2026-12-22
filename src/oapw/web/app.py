@@ -639,11 +639,8 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
 def _credential_status(p: projects.Project) -> dict[str, Any]:
     out: dict[str, Any] = {}
     email = p.knowledge.atlassian_email
-    try:
-        import keyring
-        out["atlassian"] = bool(email and keyring.get_password("oapw:atlassian", email))
-    except Exception:
-        out["atlassian"] = False
+    from oapw.project import secrets
+    out["atlassian"] = bool(email and secrets.get_secret("oapw:atlassian", email))
     try:
         from oapw.enterprise.connectors.bitbucket import load_credential
         out["bitbucket"] = bool(p.knowledge.bitbucket_username and load_credential(p.knowledge.bitbucket_username))

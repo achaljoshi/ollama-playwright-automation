@@ -90,17 +90,14 @@ class AtlassianClient:
         self._http: httpx.AsyncClient | None = None
 
     def _load_token(self) -> str:
-        try:
-            import keyring
-            return keyring.get_password("oapw:atlassian", self._email or "default") or ""
-        except Exception:
-            return ""
+        from oapw.project import secrets
+        return secrets.get_secret("oapw:atlassian", self._email or "default")
 
     @classmethod
     def save_token(cls, email: str, token: str) -> None:
-        """Persist an API token to the OS keyring."""
-        import keyring
-        keyring.set_password("oapw:atlassian", email, token)
+        """Persist an API token through the secret backend (OS keyring by default)."""
+        from oapw.project import secrets
+        secrets.set_secret("oapw:atlassian", email, token)
 
     def _get_http(self) -> httpx.AsyncClient:
         if self._http is None:

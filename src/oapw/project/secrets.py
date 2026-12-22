@@ -17,8 +17,13 @@ depends on where the tool runs:
   writes). For headless hosts without a Secret Service backend (e.g. Muse's
   Linux workspace), where the host's own secret manager owns and protects the
   file. The file is never part of a project bundle or the repository.
+- ``env+file``: both. Reads the environment variable first, then the file;
+  writes go to the file. For hosts whose secret manager injects some secrets
+  at start (e.g. Azure Key Vault on the VM) while the app still stores its own
+  (the web login's password hash, keys typed on the System page). A secret
+  that comes from the environment cannot be changed or removed from the app.
 
-Select with ``OAPW_SECRET_BACKEND=keyring|env|file``. Service names and keys
+Select with ``OAPW_SECRET_BACKEND=keyring|env|file|env+file``. Service names and keys
 are identical across backends, so existing keyring entries keep working when
 the backend is left at the default.
 """
@@ -32,7 +37,7 @@ import tempfile
 from pathlib import Path
 
 BACKEND_ENV = "OAPW_SECRET_BACKEND"
-_BACKENDS = ("keyring", "env", "file")
+_BACKENDS = ("keyring", "env", "file", "env+file")
 
 
 class SecretBackendError(RuntimeError):
@@ -61,6 +66,8 @@ def get_secret(service: str, key: str) -> str:
         return os.environ.get(env_var_name(service, key), "")
     if name == "file":
         return _file_read().get(_file_key(service, key), "")
+    if name == "env+file":
+        return os.environ.get(env_var_name(service, key), "") or _file_read().get(_file_key(service, key), "")
     try:
         import keyring
 
@@ -80,7 +87,9 @@ def set_secret(service: str, key: str, value: str) -> None:
             f"the env secret backend is read-only: set {env_var_name(service, key)} "
             "in the host's secret store instead"
         )
-    if name == "file":
+    if name == "env+file":
+        _refuse_if_from_env(service, key)
+    if name in ("file", "env+file"):
         data = _file_read()
         data[_file_key(service, key)] = value
         _file_write(data)
@@ -97,7 +106,9 @@ def delete_secret(service: str, key: str) -> None:
             f"the env secret backend is read-only: remove {env_var_name(service, key)} "
             "from the host's secret store instead"
         )
-    if name == "file":
+    if name == "env+file":
+        _refuse_if_from_env(service, key)
+    if name in ("file", "env+file"):
         data = _file_read()
         if data.pop(_file_key(service, key), None) is not None:
             _file_write(data)
@@ -108,6 +119,14 @@ def delete_secret(service: str, key: str) -> None:
         keyring.delete_password(service, key)
     except Exception:
         pass
+
+
+def _refuse_if_from_env(service: str, key: str) -> None:
+    var = env_var_name(service, key)
+    if os.environ.get(var):
+        raise SecretBackendError(
+            f"this secret comes from the host's secret store ({var}): change it there instead"
+        )
 
 
 # ── File backend ──────────────────────────────────────────────────────────────

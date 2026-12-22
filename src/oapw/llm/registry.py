@@ -145,11 +145,8 @@ def secret(name: str) -> str:
     info = PROVIDERS.get(name)
     if not info or not info.secret:
         return ""
-    try:
-        import keyring
-        value = keyring.get_password(KEYRING_SERVICE, name) or ""
-    except Exception:
-        value = ""
+    from oapw.project import secrets
+    value = secrets.get_secret(KEYRING_SERVICE, name)
     return value or (os.environ.get(info.env_secret, "") if info.env_secret else "")
 
 
@@ -157,15 +154,8 @@ def set_secret(name: str, value: str) -> None:
     info = PROVIDERS.get(name)
     if not info or not info.secret:
         raise ValueError(f"{name} has no secret to store")
-    import keyring
-    value = (value or "").strip()
-    if value:
-        keyring.set_password(KEYRING_SERVICE, name, value)
-    else:
-        try:
-            keyring.delete_password(KEYRING_SERVICE, name)
-        except Exception:
-            pass
+    from oapw.project import secrets
+    secrets.set_secret(KEYRING_SERVICE, name, (value or "").strip())
 
 
 # ── Providers ─────────────────────────────────────────────────────────────────

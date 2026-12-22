@@ -544,6 +544,7 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
         """Store a provider key or token (or the Voyage AI key) in the OS keyring. Never echoed back."""
         from oapw.knowledge import embeddings
         from oapw.llm import registry
+        from oapw.project.secrets import SecretBackendError
         name, value = str(body.get("name") or ""), str(body.get("value") or "")
         if len(value) > 4000 or any(c in value for c in "\r\n"):
             raise HTTPException(400, "paste the key on one line")
@@ -553,6 +554,8 @@ def register_system(app: FastAPI, h, port: int, workdir) -> None:
                 embeddings.reset_embedding_service()
             else:
                 await asyncio.to_thread(registry.set_secret, name, value)
+        except SecretBackendError as exc:  # hosted: the key comes from the host's secret store
+            raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         _provider_changed()

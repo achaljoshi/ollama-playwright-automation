@@ -1,0 +1,131 @@
+# Azure infra — create or update the QA Agent Team's Azure resources (infra/azure/main.bicep).
+#
+# Run "what-if" first, read the summary, then run "deploy". Every run waits for your
+# approval on the "azure" GitHub Environment, which only admits the Azure branch.
+#
+# GitHub Environment "azure" variables (set by infra/azure/scripts/github-oidc-setup.sh):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP,
+#   AZURE_LOCATION, AZURE_DNS_LABEL, OPERATOR_OBJECT_IDS, ALERT_EMAIL (optional)
+# No secrets are stored in GitHub: the deploy identity signs in with OIDC, and the only
+# generated secret (the Azure OpenAI key) goes from Azure OpenAI straight into Key Vault.
+name: Azure infra
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: what-if (preview) or deploy (apply)
+        type: choice
+        options: [what-if, deploy]
+        required: true
+        default: what-if
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azure-infra
+  cancel-in-progress: false
+
+jobs:
+  infra:
+    name: infra (${{ inputs.action }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    environment: azure
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      ACTION: ${{ inputs.action }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'uksouth' }}
+      AZURE_DNS_LABEL: ${{ vars.AZURE_DNS_LABEL }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      OPERATOR_OBJECT_IDS: ${{ vars.OPERATOR_OBJECT_IDS }}
+      ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+    steps:
+      - name: Check required variables
+        run: |
+          set -euo pipefail
+          missing=0
+          for v in RESOURCE_GROUP AZURE_CLIENT_ID AZURE_DNS_LABEL; do
+            if [[ -z "${!v}" ]]; then
+              echo "::error::GitHub Environment 'azure' variable for $v is empty: run infra/azure/scripts/github-oidc-setup.sh."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Bicep CLI
+        run: az bicep install && az bicep version
+
+      - name: Lint Bicep
+        run: az bicep build --file infra/azure/main.bicep --stdout >/dev/null
+
+      - name: Ensure resource group
+        id: rg
+        run: |
+          set -euo pipefail
+          if [[ "$(az group exists --name "$RESOURCE_GROUP")" == "true" ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$ACTION" == "deploy" ]]; then
+            az group create --name "$RESOURCE_GROUP" --location "$AZURE_LOCATION" \
+              --tags app=qa-agent-team managedBy=bicep -o none
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Resource group $RESOURCE_GROUP does not exist: what-if skipped. Run 'deploy' to create everything."
+          fi
+
+      - name: ${{ inputs.action }}
+        if: steps.rg.outputs.exists == 'true'
+        run: |
+          set -euo pipefail
+          # Deploy identity's object ID (the token's oid claim; no Graph permission needed).
+          DEPLOYER_OID="$(az account get-access-token --query accessToken -o tsv | python3 -c '
+          import base64, json, sys
+          payload = sys.stdin.read().strip().split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+          print(json.loads(base64.urlsafe_b64decode(payload))["oid"])')"
+          export DEPLOYER_OID
+          export OPERATOR_OBJECT_IDS_JSON="$(python3 -c 'import json,os; print(json.dumps([x.strip() for x in os.environ.get("OPERATOR_OBJECT_IDS","").split(",") if x.strip()]))')"
+          # The image the VM starts with until the "Azure deploy" workflow sets a specific one.
+          export IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          # Throwaway SSH key: Azure requires one for Linux VMs; the private half is discarded,
+          # so nobody can sign in over SSH (port 22 is closed anyway). Admin = az vm run-command.
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/throwaway" -C qa-team-no-login
+          export ADMIN_SSH_PUBLIC_KEY="$(cat "$RUNNER_TEMP/throwaway.pub")"
+          rm -f "$RUNNER_TEMP/throwaway" "$RUNNER_TEMP/throwaway.pub"
+
+          name="qateam-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          args=(--resource-group "$RESOURCE_GROUP" --name "$name"
+                --template-file infra/azure/main.bicep --parameters infra/azure/main.bicepparam)
+          if [[ "$ACTION" == "what-if" ]]; then
+            az deployment group what-if "${args[@]}" --exclude-change-types NoChange Ignore | tee "$RUNNER_TEMP/whatif.txt"
+            {
+              echo "## What-if"
+              echo '```'
+              tail -n 200 "$RUNNER_TEMP/whatif.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            outputs="$(az deployment group create "${args[@]}" --query properties.outputs -o json)"
+            {
+              echo "## Deployed"
+              echo "| Output | Value |"
+              echo "|---|---|"
+              python3 -c 'import json,sys; [print(f"| {k} | {v[\"value\"]} |") for k,v in json.load(sys.stdin).items()]' <<<"$outputs"
+              echo
+              echo "Next: run **Azure deploy** to build the image and start the app."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
