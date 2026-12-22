@@ -636,22 +636,49 @@ def _login_output() -> tuple[str, str]:
     return (url.group(0) if url else "", code.group(1) if code else "")
 
 
+def _login_env() -> dict[str, str]:
+    """Environment for the `aws sso login` child process.
+
+    botocore cannot use this VM's egress proxy: with the service's
+    HTTPS_PROXY set it dies instantly with "Failed to connect to proxy
+    URL" before printing any device code (reproduced 2026-12-22 in a
+    service-identical environment; that is why the Database page's
+    Re-login button showed no URL or code). The manual logins that
+    worked from this VM ran without the proxy variables, so strip
+    every *_PROXY variable for the child and keep the rest."""
+    env_vars = {k: v for k, v in os.environ.items()
+                if not k.lower().endswith("_proxy")}
+    env_vars["HOME"] = str(_aws_home())
+    return env_vars
+
+
+def _login_error() -> str:
+    """Last meaningful line of the login log, for surfacing failures."""
+    try:
+        tail = [ln.strip() for ln in _LOGIN_LOG.read_text(errors="replace")
+                .splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    return tail[-1] if tail else ""
+
+
 def sso_login_start() -> dict[str, Any]:
     """Start (or report) the detached `aws sso login` device-code flow.
 
-    The CLI's own HTTP works for login; it prints a verification URL and a
-    short code, which the page shows to Achal. The process polls AWS until
-    he approves or the code expires."""
+    The CLI prints a verification URL and a short code, which the page
+    shows to Achal. The process polls AWS until he approves or the code
+    expires. If the CLI exits before printing a code, the failure is
+    returned in "error" immediately instead of leaving the page on a
+    "waiting for the login link" panel."""
     with _login_lock:
         proc = _login["proc"]
         if proc is not None and proc.poll() is None:
             url, code = _login_output()
-            return {"running": True, "url": url, "code": code}
+            return {"running": True, "url": url, "code": code, "error": ""}
         if not AWS_CLI.exists():
             raise DbError("The AWS CLI is not installed on this host "
                           "(expected in ~/workspace/db-access).")
-        env_vars = dict(os.environ)
-        env_vars["HOME"] = str(_aws_home())
+        env_vars = _login_env()
         with open(_LOGIN_LOG, "w") as log:
             _login["proc"] = subprocess.Popen(
                 [str(AWS_CLI), "sso", "login", "--profile", "qa", "--use-device-code"],
@@ -665,7 +692,11 @@ def sso_login_start() -> dict[str, Any]:
         if _login["proc"].poll() is not None:
             break
         time.sleep(0.5)
-    return {"running": _login["proc"].poll() is None, "url": url, "code": code}
+    running = _login["proc"].poll() is None
+    error = ""
+    if not running and not (url and code):
+        error = _login_error() or "The AWS SSO login did not start."
+    return {"running": running, "url": url, "code": code, "error": error}
 
 
 def sso_login_status() -> dict[str, Any]:
@@ -683,12 +714,7 @@ def sso_login_status() -> dict[str, Any]:
     done = rc == 0 and session["present"] and not session["expired"]
     error = ""
     if rc != 0:
-        try:
-            tail = [ln.strip() for ln in _LOGIN_LOG.read_text(errors="replace")
-                    .splitlines() if ln.strip()]
-            error = tail[-1] if tail else "The login did not complete."
-        except OSError:
-            error = "The login did not complete."
+        error = _login_error() or "The login did not complete."
         if started and time.time() - started > 900 and "expired" not in error.lower():
             error = "The device code expired before it was approved — start the login again."
     return {"running": False, "done": done, "url": url, "code": code,

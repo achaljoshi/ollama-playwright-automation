@@ -560,7 +560,7 @@ async function dbPage(view) {
 
   const startLogin = async () => {
     try {
-      renderLogin({ ...(await api("POST", "/api/db/sso/start")), done: false, error: "" });
+      renderLogin({ done: false, error: "", ...(await api("POST", "/api/db/sso/start")) });
       if (loginTimer) clearInterval(loginTimer);
       loginTimer = setInterval(() => { if (!document.contains(ssoBox)) { clearInterval(loginTimer); return; } pollLogin(); }, 4000);
     } catch (e) { fill(ssoBox, panel(h("p", { text: e.message }))); }
