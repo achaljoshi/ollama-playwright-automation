@@ -639,15 +639,14 @@ def _login_output() -> tuple[str, str]:
 def _login_env() -> dict[str, str]:
     """Environment for the `aws sso login` child process.
 
-    botocore cannot use this VM's egress proxy: with the service's
-    HTTPS_PROXY set it dies instantly with "Failed to connect to proxy
-    URL" before printing any device code (reproduced 2026-12-22 in a
-    service-identical environment; that is why the Database page's
-    Re-login button showed no URL or code). The manual logins that
-    worked from this VM ran without the proxy variables, so strip
-    every *_PROXY variable for the child and keep the rest."""
-    env_vars = {k: v for k, v in os.environ.items()
-                if not k.lower().endswith("_proxy")}
+    Keep the service environment as-is (only HOME is pinned): on this
+    VM the AWS CLI can only reach AWS through the egress proxy in
+    HTTPS_PROXY — verified 2026-12-22 by direct experiment (with the
+    proxy variables the CLI prints a device code; without them it dies
+    with an SSL WRONG_VERSION_NUMBER error because direct egress is
+    intercepted). An earlier hypothesis that the proxy variables should
+    be stripped was tested and disproven the same day."""
+    env_vars = dict(os.environ)
     env_vars["HOME"] = str(_aws_home())
     return env_vars
 
