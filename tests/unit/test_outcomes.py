@@ -139,7 +139,7 @@ def test_orphan_case_work_counts_and_outdated_orphans_do_not():
 
 
 def test_t68_shape_partial_record_derives_unverified_not_the_external_pass():
-    """CH-4802's in-app record: one unverified check finished, one blocked with
+    """ABC-4802's in-app record: one unverified check finished, one blocked with
     no verdict, a queued smoke check. The story's real PASS lives outside the
     app — the derivation must not invent it (the owner sets it by hand)."""
     rec = record(others=[other("exploratory", "done", "unverified"),

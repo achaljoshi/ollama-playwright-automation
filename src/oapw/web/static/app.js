@@ -448,7 +448,7 @@ function agoText(iso) {
   return `${days} day${days === 1 ? "" : "s"} ago`;
 }
 
-// Story-first heading (R6): "CH-5185 — <title>" when the run's source is a story key
+// Story-first heading (R6): "ABC-123 — <title>" when the run's source is a story key
 // and its title is more than the key itself; otherwise the title as it stands.
 function storyLead(t) {
   const key = (t.source_ref || "").trim();
@@ -1098,7 +1098,8 @@ async function setup(view) {
   const pages = listEditor(p.key_pages || [], "/workers  (a path the page-level checks visit)");
   const b = p.bugs || {};
   const bugs = { project_key: inp(b.project_key, "QA"), issue_type: inp(b.issue_type || "Bug", "Bug"),
-    labels: inp((b.labels || []).join(", "), "qa-agent-team"), attach: h("input", { type: "checkbox", checked: b.attach_screenshots !== false }) };
+    labels: inp((b.labels || []).join(", "), "qa-agent-team"), attach: h("input", { type: "checkbox", checked: b.attach_screenshots !== false }),
+    staging_key: inp(b.staging_key || "", "e.g. QAS (optional)"), private_terms: inp((b.private_terms || []).join(", "), "e.g. your own name") };
   const csv = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
   const save = async () => {
     const environments = {};
@@ -1111,7 +1112,8 @@ async function setup(view) {
         password_selector: login.password_selector.value.trim(), submit_selector: login.submit_selector.value.trim(),
         denied_texts: csv(login.denied_texts.value) },
       bugs: { project_key: bugs.project_key.value.trim(), issue_type: bugs.issue_type.value.trim() || "Bug",
-        labels: csv(bugs.labels.value), attach_screenshots: bugs.attach.checked } };
+        labels: csv(bugs.labels.value), attach_screenshots: bugs.attach.checked,
+        staging_key: bugs.staging_key.value.trim().toUpperCase(), private_terms: csv(bugs.private_terms.value) } };
     await act(() => api("PUT", "/api/project", body), "Project saved");
     await loadState(); setup(view);
   };
@@ -1139,7 +1141,9 @@ async function setup(view) {
     panel(h("h2", { text: "Bug filing (Jira)" }),
       h("p", { class: "muted", text: "Approved bug drafts are filed with the first Jira connector into this project. Nothing is filed without your approval." }),
       h("div", { class: "row" }, field("Jira project key", bugs.project_key), field("Issue type", bugs.issue_type), field("Labels", bugs.labels)),
-      h("label", { class: "row", style: "margin-top:8px" }, bugs.attach, "Attach screenshots")),
+      h("label", { class: "row", style: "margin-top:8px" }, bugs.attach, "Attach screenshots"),
+      h("div", { class: "row" }, field("Staging board key", bugs.staging_key), field("Never in Jira-ready reports", bugs.private_terms)),
+      h("p", { class: "muted", text: "Jira-ready reports scrub the staging board's issue keys (e.g. QAS-12) and these words (comma-separated), and are refused if any remain." })),
     h("div", { class: "row" }, h("button", { class: "primary", text: "Save project", onclick: save })),
   );
 }

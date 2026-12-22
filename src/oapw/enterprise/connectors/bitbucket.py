@@ -13,8 +13,8 @@ Credentials stored in OS keyring:
   keyring.get_password("oapw:bitbucket", username)  → API token or App Password
 
 Usage:
-  oapw auth bitbucket --username ajoshi
-  oapw kb sync --repo https://bitbucket.org/workspace/repo --username ajoshi
+  oapw auth bitbucket --username jdoe
+  oapw kb sync --repo https://bitbucket.org/workspace/repo --username jdoe
 """
 
 from __future__ import annotations

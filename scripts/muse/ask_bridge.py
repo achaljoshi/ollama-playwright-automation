@@ -5,10 +5,10 @@ The web app's Ask page no longer calls a model: posting a question enqueues
 it in the project's ``ask_questions`` table (see oapw.team.ask_queue). This
 script is how the external answerer (Muse, on a schedule) works the queue:
 
-    python scripts/muse/ask_bridge.py --project freedom list [--status pending]
-    python scripts/muse/ask_bridge.py --project freedom answer A1 --answer-file ans.txt --sources-file src.json
-    python scripts/muse/ask_bridge.py --project freedom fail A1 --reason "Nothing in the KB covers this."
-    python scripts/muse/ask_bridge.py --project freedom requeue A1   # reset a finished row to pending (regenerate its answer)
+    python scripts/muse/ask_bridge.py --project acme-portal list [--status pending]
+    python scripts/muse/ask_bridge.py --project acme-portal answer A1 --answer-file ans.txt --sources-file src.json
+    python scripts/muse/ask_bridge.py --project acme-portal fail A1 --reason "Nothing in the KB covers this."
+    python scripts/muse/ask_bridge.py --project acme-portal requeue A1   # reset a finished row to pending (regenerate its answer)
 
 ``list`` prints JSON (all questions, or one status). ``answer`` expects the
 sources file to be a JSON list in the same shape the Ask page renders:

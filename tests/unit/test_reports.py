@@ -19,7 +19,7 @@ from oapw.team import reports
 # ── Fabricated run data ───────────────────────────────────────────────────────
 
 def task(**kw):
-    base = {"id": "T10", "title": "CH-5185", "source_ref": "CH-5185", "env": "qa",
+    base = {"id": "T10", "title": "ABC-5185", "source_ref": "ABC-5185", "env": "qa",
             "status": "failed", "created_at": "2026-12-18T10:00:00", "plan": {}}
     base.update(kw)
     return base
@@ -95,11 +95,11 @@ def test_case_view_shots_in_step_order_and_expected_actual(tmp_path):
 
 def test_design_only_run_labels_cases_not_recorded():
     """T68 shape: a design saved in the app, execution recorded only as other checks."""
-    design = {"story": "CH-4802", "title": "source maps", "saved": "20261222",
+    design = {"story": "ABC-4802", "title": "source maps", "saved": "20261222",
               "cases": [{"id": "TC1", "title": "build config", "steps": ["grep the repo"],
                          "criteria": ["no maps"]}]}
     s = summary(items=[item("W928", agent="exploratory", verdict="unverified")],
-                id="T68", title="CH-4802", source_ref="CH-4802")
+                id="T68", title="ABC-4802", source_ref="ABC-4802")
     rec = record(others=[{"item": "W928", "agent": "exploratory", "stage": "done",
                           "verdict": "unverified", "summary": "ran the charter", "checks": []}])
     data = reports.build_test_report(s, rec, None, design, [])
@@ -164,10 +164,10 @@ def test_build_defect_report_from_card(tmp_path):
 
 
 def test_run_defects_filed_stub_when_card_is_gone():
-    filed = [{"key": "AJ-9", "card_id": "Q99", "task_id": "T10", "filed_at": "2026-12-19T09:00:00",
+    filed = [{"key": "QAS-9", "card_id": "Q99", "task_id": "T10", "filed_at": "2026-12-19T09:00:00",
               "env": "qa"}]
     defects = reports.run_defects(summary(), filed)
-    assert len(defects) == 1 and defects[0]["filed_key"] == "AJ-9"
+    assert len(defects) == 1 and defects[0]["filed_key"] == "QAS-9"
     assert "Only the filing record is held" in defects[0]["details"]
 
 
@@ -185,37 +185,44 @@ def test_collect_shots_falls_back_to_cited_order(tmp_path):
 # ── The scan ──────────────────────────────────────────────────────────────────
 
 CONTAMINATED = ("Found by the QA Agent Team (Claude Code) in run T10, item W60. "
-                "Card Q4 was filed as AJ-3 by Achal; see /home/hatch/workspace/app/sync_kb.py, "
-                "the orchestrator, the dispatcher, db_query and the ngrok link. AJ project staging.")
+                "Card Q4 was filed as QAS-3 by Jordan; see /home/runner/workspace/app/sync_kb.py, "
+                "the orchestrator, the dispatcher, db_query and the ngrok link. QAS project staging.")
+
+PRIVACY = {"staging_key": "QAS", "private_terms": ["Jordan"]}   # a project's own bug settings
 
 LEGIT = ("TC8: Acceptance cannot be completed while an unsigned form remains. "
-         "GET /Workers/ConsentAgreements shows seq3 type2 and seq5 type3 isAccepted=false. "
+         "GET /Customers/Agreements shows seq3 type2 and seq5 type3 isAccepted=false. "
          "Pentest finding W3; package.json lists react-scripts 5.0.1; template type 3 (Visitor).")
 
 
 def test_scan_catches_deliberately_contaminated_sample():
-    rules = {h["rule"] for h in reports.scan_text(CONTAMINATED)}
+    rules = {h["rule"] for h in reports.scan_text(CONTAMINATED, **PRIVACY)}
     assert rules == {"run ID", "work-item ID", "card ID", "staging-project key", "“Claude”",
                      "“QA Agent Team”", "agent name", "tool internal", "internal path",
-                     "owner name", "AJ staging reference"}
+                     "private term", "staging-board reference"}
+
+
+def test_without_project_settings_no_staging_key_or_names_are_assumed():
+    rules = {h["rule"] for h in reports.scan_text(CONTAMINATED, staging_key="", private_terms=[])}
+    assert "staging-project key" not in rules and "private term" not in rules
 
 
 def test_scan_leaves_legitimate_qa_text_alone():
-    assert reports.scan_text(LEGIT) == []
+    assert reports.scan_text(LEGIT, **PRIVACY) == []
 
 
 def test_sanitize_makes_contaminated_text_scan_clean():
-    dirty = {"title": CONTAMINATED, "nested": [{"note": "run T10 · item W60 · card Q4 · AJ-3 · Achal · Claude"}]}
-    clean = reports.sanitize(dirty, {"T10", "W60", "Q4", "AJ-3"})
+    dirty = {"title": CONTAMINATED, "nested": [{"note": "run T10 · item W60 · card Q4 · QAS-3 · Jordan · Claude"}]}
+    clean = reports.sanitize(dirty, {"T10", "W60", "Q4", "QAS-3"}, **PRIVACY)
     blob = json.dumps(clean)
-    assert reports.scan_text(blob) == []
-    for gone in ("T10", "W60", "Q4", "AJ-3", "Achal", "Claude", "orchestrator", "/home/"):
+    assert reports.scan_text(blob, **PRIVACY) == []
+    for gone in ("T10", "W60", "Q4", "QAS-3", "Jordan", "Claude", "orchestrator", "/home/"):
         assert gone not in blob
 
 
 def test_sanitize_keeps_case_ids_and_story_keys():
-    clean = reports.sanitize({"t": "TC8 failed on CH-5185; see TC17 and TC19."}, {"T10"})
-    assert clean["t"] == "TC8 failed on CH-5185; see TC17 and TC19."
+    clean = reports.sanitize({"t": "TC8 failed on ABC-5185; see TC17 and TC19."}, {"T10"}, **PRIVACY)
+    assert clean["t"] == "TC8 failed on ABC-5185; see TC17 and TC19."
 
 
 # ── Rendering ─────────────────────────────────────────────────────────────────
@@ -280,7 +287,7 @@ def test_reports_endpoints_empty_run_and_404s(client):
     assert listing.status_code == 200
     body = listing.json()
     assert body["test_evidence"]["cases"] == 0
-    assert body["defects"] == [] and "AJ staging board" in body["defects_note"]
+    assert body["defects"] == [] and "staging board" in body["defects_note"]
     assert client.get("/api/tasks/T999/reports").status_code == 404
     assert client.get(f"/api/tasks/{tid}/reports/defect-Q99.pdf").status_code == 404
     assert client.get("/api/tasks/T999/reports/test-evidence.pdf").status_code == 404

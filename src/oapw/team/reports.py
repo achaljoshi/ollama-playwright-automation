@@ -8,8 +8,8 @@ Three artefacts per run, next to the run page's existing downloads:
   (run/item IDs kept) and a **Jira-ready** variant.
 * **Defect-evidence PDF per defect recorded for the run** — from the run's bug-draft
   cards and the filed-bugs ledger, in the proven defect format, plus its Jira-ready
-  variant. Defects filed outside the app (the AJ staging flow) are *not* in the app's
-  records; the listing says so plainly instead of inventing them (audit F5).
+  variant. Defects filed outside the app are *not* in the run's records; the
+  listing says so plainly instead of inventing them (audit F5).
 * **Evidence pack (.zip)** — the run's own evidence files, screenshots in step order
   per item, built to a temp file. Large binaries (videos, traces) follow the bug
   reporter's own 10 MB attach rule; anything left out is named in the manifest.
@@ -427,12 +427,14 @@ def run_defects(summary: dict, filed: list[dict]) -> list[dict[str, Any]]:
 
 # ── The Jira-ready sanitizer and the banned-term scan ─────────────────────────
 #
-# Achal's standing rules for anything posted to a real Jira story: no run/item/card
-# IDs, no agent or role names, no "Claude" / QA Agent Team / tool internals, no
-# internal paths, no AJ staging references, no owner's name; the tester is the
-# neutral "QA". The sanitizer scrubs the report data; the scan then checks the
-# *produced PDF's own text* — a Jira-ready file is only handed out when the scan
-# returns zero hits.
+# Rules for anything posted to a real Jira story: no run/item/card IDs, no agent
+# or role names, no "Claude" / QA Agent Team / tool internals, no internal paths;
+# the tester is the neutral "QA". Each project may add its own in its bug
+# settings: a private staging board's key (``bugs.staging_key``: its issue keys
+# and "<KEY> board" mentions are scrubbed) and private terms such as the
+# tester's own name (``bugs.private_terms``). The sanitizer scrubs the report
+# data; the scan then checks the *produced PDF's own text* — a Jira-ready file is
+# only handed out when the scan returns zero hits.
 
 _AGENT_NAMES = ("orchestrator", "dispatcher", "bug_reporter", "test_designer",
                 "story_reviewer", "tms_sync", "cross_browser", "subagent")
@@ -441,25 +443,64 @@ SCAN_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("run ID", re.compile(r"\bT\d{1,3}\b")),
     ("work-item ID", re.compile(r"\bW\d{2,4}\b")),          # 2+ digits: the pentest finding "W3" is not an item ID
     ("card ID", re.compile(r"\bQ\d{1,3}\b")),
-    ("staging-project key", re.compile(r"\bAJ-\d+\b")),
     ("“Claude”", re.compile(r"(?i)\bclaude\b")),
     ("“QA Agent Team”", re.compile(r"(?i)qa agent team")),
     ("agent name", re.compile(r"(?i)" + "|".join(_AGENT_NAMES))),
     ("tool internal", re.compile(r"(?i)\bmcp\b|db_query|ngrok|\boapw\b")),
     ("internal path", re.compile(r"/home/|oapw-home|[\w.-]+\.py\b")),
-    ("owner name", re.compile(r"(?i)\bachal\b")),
-    ("AJ staging reference", re.compile(r"(?i)\bAJ (project|staging|board)\b")),
 ]
 
+_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
 
-def scan_text(text: str) -> list[dict[str, str]]:
+
+def _project_privacy() -> tuple[str, list[str]]:
+    """(staging key, private terms) from the active project's bug settings."""
+    try:
+        from oapw import project as projects
+        p = projects.current()
+    except Exception:
+        return "", []
+    if not p:
+        return "", []
+    key = (p.bugs.staging_key or "").strip().upper()
+    terms = [t.strip() for t in (p.bugs.private_terms or []) if t and t.strip()]
+    return (key if _KEY_RE.match(key) else ""), terms
+
+
+def _privacy(staging_key: str | None, private_terms: list[str] | None) -> tuple[str, list[str]]:
+    if staging_key is None and private_terms is None:
+        return _project_privacy()
+    key = (staging_key or "").strip().upper()
+    return (key if _KEY_RE.match(key) else ""), [t.strip() for t in (private_terms or []) if t and t.strip()]
+
+
+def scan_rules(staging_key: str | None = None,
+               private_terms: list[str] | None = None) -> list[tuple[str, re.Pattern[str]]]:
+    """The built-in rules plus the project's own (staging key, private terms).
+    With neither argument given, the active project's bug settings are used."""
+    key, terms = _privacy(staging_key, private_terms)
+    rules = list(SCAN_RULES)
+    if key:
+        rules.append(("staging-project key", re.compile(rf"\b{key}-\d+\b")))
+        rules.append(("staging-board reference", re.compile(rf"(?i)\b{key} (project|staging|board)\b")))
+    for term in terms:
+        rules.append(("private term", re.compile(rf"(?i)(?<!\w){re.escape(term)}(?!\w)")))
+    return rules
+
+
+def scan_text(text: str, staging_key: str | None = None,
+              private_terms: list[str] | None = None) -> list[dict[str, str]]:
     """Banned-term hits in a document's text: one entry per rule that matched,
     with the first offending sample. An empty list means the text is clean."""
     hits: list[dict[str, str]] = []
-    for name, rx in SCAN_RULES:
+    seen: set[str] = set()
+    for name, rx in scan_rules(staging_key, private_terms):
+        if name in seen:
+            continue
         m = rx.search(text or "")
         if m:
             hits.append({"rule": name, "sample": m.group(0)})
+            seen.add(name)
     return hits
 
 
@@ -473,7 +514,7 @@ def pdf_text(pdf_bytes: bytes) -> str:
     return "\n".join((page.extract_text() or "") for page in reader.pages)
 
 
-def _scrub(text: Any, ids: set[str]) -> str:
+def _scrub(text: Any, ids: set[str], staging_key: str = "", private_terms: tuple[str, ...] = ()) -> str:
     t = str(text or "")
     if not t:
         return ""
@@ -483,11 +524,13 @@ def _scrub(text: Any, ids: set[str]) -> str:
             t = re.sub(rf"\b{re.escape(i)}\b", "", t)
     t = re.sub(r"(?i)qa agent team", "QA", t)
     t = re.sub(r"(?i)\bclaude\b", "QA", t)
-    t = re.sub(r"\bAJ-\d+\b", "the related defect", t)
-    t = re.sub(r"(?i)\bAJ (project|staging|board)\b", "the staging board", t)
+    if staging_key:
+        t = re.sub(rf"\b{staging_key}-\d+\b", "the related defect", t)
+        t = re.sub(rf"(?i)\b{staging_key} (project|staging|board)\b", "the staging board", t)
     for name in _AGENT_NAMES:
         t = re.sub(rf"(?i)\b{name}\b", "QA", t)
-    t = re.sub(r"(?i)\bachal\b", "QA", t)
+    for term in sorted(private_terms, key=len, reverse=True):
+        t = re.sub(rf"(?i)(?<!\w){re.escape(term)}(?!\w)", "QA", t)
     t = re.sub(r"https?://\S*ngrok\S*", "", t)
     t = re.sub(r"(?i)\bmcp\b|db_query|\boapw\b", "", t)
     t = re.sub(r"[\w./~-]*oapw-home[\w./~-]*", "", t)
@@ -503,17 +546,23 @@ def _scrub(text: Any, ids: set[str]) -> str:
     return t.strip()
 
 
-def sanitize(obj: Any, ids: set[str] | None = None) -> Any:
+def sanitize(obj: Any, ids: set[str] | None = None, staging_key: str | None = None,
+             private_terms: list[str] | None = None) -> Any:
     """Deep-scrub every string in a report-data structure for the Jira-ready
     variant. Structure (counts, verdicts, image paths) is untouched — image
-    *paths* never reach the document; only the images themselves do."""
-    ids = ids or set()
+    *paths* never reach the document; only the images themselves do. Without
+    ``staging_key`` / ``private_terms`` the active project's bug settings apply."""
+    key, terms = _privacy(staging_key, private_terms)
+    return _sanitize(obj, ids or set(), key, tuple(terms))
+
+
+def _sanitize(obj: Any, ids: set[str], key: str, terms: tuple[str, ...]) -> Any:
     if isinstance(obj, str):
-        return _scrub(obj, ids)
+        return _scrub(obj, ids, key, terms)
     if isinstance(obj, list):
-        return [sanitize(x, ids) for x in obj]
+        return [_sanitize(x, ids, key, terms) for x in obj]
     if isinstance(obj, dict):
-        return {k: (v if k in ("path",) else sanitize(v, ids)) for k, v in obj.items()}
+        return {k: (v if k in ("path",) else _sanitize(v, ids, key, terms)) for k, v in obj.items()}
     return obj
 
 
@@ -866,7 +915,7 @@ def reports_listing(task_id: str) -> dict[str, Any]:
     note = ""
     if not defects:
         note = ("No defects are recorded in the app for this run. Defects filed outside the app "
-                "(for example on the AJ staging board) are not recorded here and cannot be "
+                "(for example on a staging board) are not recorded here and cannot be "
                 "downloaded from this page.")
     return {
         "task": task_id, "story": data["story"],

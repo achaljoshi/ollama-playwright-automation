@@ -9,12 +9,11 @@ Three sources that used to live apart are unified here (audit F5):
 - **the filed-bugs ledger** (``filed_bugs``) — defects the app itself filed.
   A ledger row joins its card when the card is still held; a row whose card is
   gone stands alone.
-- **defects filed outside the app** — the AJ staging-board filings made from
-  Muse sessions (AJ-1…AJ-4) and the held SCN-02 draft. They live as rows in
-  the ``defect_register`` table (see ``store``) and are seeded once, only into
-  the Freedom project they belong to; seeding is INSERT OR IGNORE, so re-running
-  it never duplicates a row and never overwrites a status the owner has since
-  changed on the Defects page.
+- **defects filed outside the app** — e.g. bugs filed by hand, or first to a
+  private staging board for verification. The owner records them with
+  :func:`add_external` (``POST /api/defects/external``); they live as rows in
+  the ``defect_register`` table (see ``store``) of the active project only.
+  Nothing is seeded: a new project's register starts empty.
 
 Lifecycle statuses the owner can set from the Defects page:
 
@@ -46,70 +45,6 @@ STATUS_LABELS = dict(STATUSES)
 _STATUS_RANK = {k: i for i, k in enumerate(STATUSES)}
 
 STORY_RE = re.compile(r"(?<![A-Z0-9-])([A-Z]{2,10}-\d+)(?![0-9-])")
-
-
-# ── Seed: defects filed outside the app (Freedom project only) ────────────────
-#
-# Filed from Muse sessions on 2026-12-22 under Achal's AJ staging rule: real
-# defects go only to his private AJ project; he verifies them there and moves
-# real ones to the dev board himself. These rows record those filings back into
-# the app. AJ-4's time is its recorded creation time; the others carry the date
-# (their exact times were not recorded).
-
-EXTERNAL_SEED: list[dict[str, str]] = [
-    {"id": "AJ-1", "story": "FN-7803", "jira_key": "AJ-1",
-     "jira_url": "https://fccs.atlassian.net/browse/AJ-1",
-     "title": "Badge template 'Notify on' changes are not recorded in the Audit Trail",
-     "severity": "Major", "status": "filed",
-     "note": "Filed in AJ — waiting for Achal's verification.",
-     "created_at": "2026-12-22T00:00:00"},
-    {"id": "AJ-2", "story": "FN-7803", "jira_key": "AJ-2",
-     "jira_url": "https://fccs.atlassian.net/browse/AJ-2",
-     "title": "VIP recipient changes (select/deselect, additional emails) are not recorded in the Audit Trail",
-     "severity": "Major", "status": "filed",
-     "note": "Filed in AJ — waiting for Achal's verification.",
-     "created_at": "2026-12-22T00:00:00"},
-    {"id": "AJ-3", "story": "CH-4802", "jira_key": "AJ-3",
-     "jira_url": "https://fccs.atlassian.net/browse/AJ-3",
-     "title": "Worker Onboarding Web: source maps still published — GENERATE_SOURCEMAP not disabled; RC and STG serve the full source map",
-     "severity": "Major", "status": "filed",
-     "note": "Filed in AJ — waiting for Achal's verification.",
-     "created_at": "2026-12-22T00:00:00"},
-    {"id": "AJ-4", "story": "FN-7802", "jira_key": "AJ-4",
-     "jira_url": "https://fccs.atlassian.net/browse/AJ-4",
-     "title": "VIP notifications never generated: check-in/check-out with 'Notify on' = Both creates no notification",
-     "severity": "Major", "status": "filed",
-     "note": "Filed in AJ — waiting for Achal's verification.",
-     "created_at": "2026-12-22T19:59:00"},
-    {"id": "SCN-02", "story": "", "jira_key": "", "jira_url": "",
-     "title": "Worker Status (Tablet Experience): duplicate-email record can be proceeded past the email step with the same email — no Matching Profile popup",
-     "severity": "Major", "status": "held",
-     "note": "Draft — held by Achal (not filed).",
-     "created_at": "2026-12-22T00:09:00"},
-]
-
-# The seed belongs to one project's register; other projects (and every test
-# project) must not grow Freedom's defects.
-SEED_PROJECT = "freedom"
-
-
-def seed_external(conn, project_slug: str) -> int:
-    """Insert the externally filed defects once. Returns how many were new.
-
-    INSERT OR IGNORE on the stable id: re-running never duplicates a row and
-    never resets a status the owner has since changed on the Defects page."""
-    if project_slug != SEED_PROJECT:
-        return 0
-    added = 0
-    for row in EXTERNAL_SEED:
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO defect_register (id, source, ref, story, title, severity,"
-            " jira_key, jira_url, status, note, task_id, created_at, updated_at)"
-            " VALUES (?, 'external', '', ?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
-            (row["id"], row["story"], row["title"], row["severity"], row["jira_key"],
-             row["jira_url"], row["status"], row["note"], row["created_at"], row["created_at"]))
-        added += cur.rowcount
-    return added
 
 
 def _stored_rows(conn) -> list[dict[str, Any]]:
@@ -174,7 +109,7 @@ def build_register(cards: list, tasks: list, filed: list[dict],
     """Unify the three sources into register entries. Pure given the inputs.
 
     ``stored`` is every ``defect_register`` row (external entries + overrides);
-    ``jira_base`` (e.g. https://fccs.atlassian.net) builds browse URLs for
+    ``jira_base`` (e.g. https://acme.atlassian.net) builds browse URLs for
     in-app filings, whose ledger rows hold only the key."""
     task_story = {t.id: (t.source_ref or t.title or t.id) for t in tasks}
     base = (jira_base or "").rstrip("/")
@@ -193,14 +128,14 @@ def build_register(cards: list, tasks: list, filed: list[dict],
                     key=lambda c: (getattr(c, "asked_at", "") or "",
                                    int(c.id[1:]) if c.id[1:].isdigit() else 0))
     # Duplicate signal the card data itself carries: two drafts raised from the
-    # same work item (Q9 and Q14 both came from W116) — the later one is flagged
+    # same work item (two drafts from one item) — the later one is flagged
     # as a likely duplicate of the earlier, never dropped.
     by_item: dict[str, list[str]] = {}
     for c in drafts:
         if getattr(c, "item_id", ""):
             by_item.setdefault(c.item_id, []).append(c.id)
     duplicate_of: dict[str, str] = {}
-    for item_id, ids in by_item.items():
+    for ids in by_item.values():
         for later in ids[1:]:
             duplicate_of[later] = ids[0]
     for c in drafts:
@@ -295,15 +230,6 @@ def build_register(cards: list, tasks: list, filed: list[dict],
 
 # ── Live wrappers ─────────────────────────────────────────────────────────────
 
-def _current_slug() -> str:
-    try:
-        from oapw import project as projects
-        p = projects.current()
-        return p.slug if p else ""
-    except Exception:
-        return ""
-
-
 def _jira_base() -> str:
     try:
         from oapw import project as projects
@@ -314,11 +240,10 @@ def _jira_base() -> str:
 
 
 def register() -> dict[str, Any]:
-    """The register for the active project, seeding the external filings first."""
+    """The register for the active project."""
     from oapw.team import approvals, board
     conn = connect()
     try:
-        seed_external(conn, _current_slug())
         stored = _stored_rows(conn)
         filed = _filed_rows(conn)
     finally:
@@ -358,11 +283,58 @@ def set_status(entry_id: str, status: str) -> dict[str, Any]:
     return entry
 
 
+_EXTERNAL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+
+
+def add_external(entry: dict[str, Any]) -> dict[str, Any]:
+    """Record a defect filed outside the app (by hand, or on another board).
+
+    ``entry``: ``id`` (the Jira key, or your own reference), ``title``, and
+    optionally ``story``, ``severity``, ``jira_key``, ``jira_url``, ``status``
+    (default ``filed`` when a Jira key is given, else ``draft``), ``note``.
+    An existing external entry with the same id is updated, not duplicated."""
+    entry_id = str(entry.get("id") or entry.get("jira_key") or "").strip()
+    title = " ".join(str(entry.get("title") or "").split())
+    if not _EXTERNAL_ID.match(entry_id):
+        raise ValueError("Give the defect an id: its Jira key or a short reference (letters, digits, . _ -).")
+    if not title:
+        raise ValueError("Give the defect a title.")
+    jira_key = str(entry.get("jira_key") or "").strip()
+    status = str(entry.get("status") or ("filed" if jira_key else "draft"))
+    if status not in STATUS_KEYS:
+        raise ValueError(f"Unknown status '{status}'. Use one of {', '.join(STATUS_KEYS)}.")
+    jira_url = str(entry.get("jira_url") or "").strip()
+    if jira_url and not jira_url.startswith(("https://", "http://")):
+        raise ValueError("The Jira link must start with https://")
+    story = str(entry.get("story") or "").strip()
+    if story and not STORY_RE.fullmatch(story):
+        raise ValueError("The story must be a Jira key such as ABC-123.")
+    ts = now()
+    created = str(entry.get("created_at") or ts)
+    conn = connect()
+    try:
+        clash = conn.execute("SELECT source FROM defect_register WHERE id=?", (entry_id,)).fetchone()
+        if clash and clash["source"] != "external":
+            raise ValueError(f"'{entry_id}' is already used in the register.")
+        conn.execute(
+            "INSERT INTO defect_register (id, source, ref, story, title, severity, jira_key, jira_url,"
+            " status, note, task_id, created_at, updated_at)"
+            " VALUES (?, 'external', '', ?, ?, ?, ?, ?, ?, ?, '', ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET story=excluded.story, title=excluded.title,"
+            " severity=excluded.severity, jira_key=excluded.jira_key, jira_url=excluded.jira_url,"
+            " status=excluded.status, note=excluded.note, updated_at=excluded.updated_at",
+            (entry_id, story, title[:300], str(entry.get("severity") or "")[:40], jira_key,
+             jira_url, status, str(entry.get("note") or "")[:500], created, ts))
+    finally:
+        conn.close()
+    return next(e for e in register()["entries"] if e["id"] == entry_id)
+
+
 # ── Dashboard panel shape (R2 panel, fed from the register) ──────────────────
 
 def dashboard_summary(reg: dict[str, Any]) -> dict[str, Any]:
     """The Dashboard 'Defects' panel, shaped as before but counted from the
-    register — so defects filed outside the app (the AJ filings) are in the
+    register — so defects filed outside the app are in the
     numbers now, and the panel links on to the full register."""
     entries = reg["entries"]
     waiting = [e for e in entries if e["source"] == "card" and e["status"] == "draft"]

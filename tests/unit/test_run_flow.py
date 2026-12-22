@@ -56,7 +56,7 @@ def test_empty_run_says_not_recorded_not_invented():
 
 
 def test_closed_story_run_with_held_bug_draft():
-    """T10/CH-5185 shape: design file, closure tally in the plan, one held bug draft."""
+    """T10/ABC-5185 shape: design file, closure tally in the plan, one held bug draft."""
     design = {"cases": 20, "saved": "2026-12-18", "readiness": "", "open_questions": 7}
     items = [item("functional", verdict="passed"), item("reviewer", verdict="passed"),
              item("reviewer", verdict="failed")]
@@ -81,22 +81,22 @@ def test_closed_story_run_with_held_bug_draft():
 
 
 def test_design_file_with_readiness_and_open_design_card():
-    """T68/CH-4802 shape: design saved after the fact, its approval card still open, no cases ran in-app."""
+    """T68/ABC-4802 shape: design saved after the fact, its approval card still open, no cases ran in-app."""
     design = {"cases": 6, "saved": "2026-12-22", "readiness": "ready with questions", "open_questions": 1}
-    cards = [{"id": "Q24", "kind": "question", "title": "Review test design for CH-4802", "status": "open",
+    cards = [{"id": "Q24", "kind": "question", "title": "Review test design for ABC-4802", "status": "open",
               "options": ["Approve", "Changes"], "answer": 0}]
     items = [item("exploratory", verdict="unverified"), item("reviewer", verdict="unverified"),
              item("smoke", stage="queued")]
     others = [{"item": "W1", "agent": "exploratory", "stage": "done", "verdict": "unverified"},
               {"item": "W2", "agent": "smoke", "stage": "queued", "verdict": ""}]
-    st = stages(flow.build_flow(task(source_ref="CH-4802"), items, cards, record(others=others), design, []))
+    st = stages(flow.build_flow(task(source_ref="ABC-4802"), items, cards, record(others=others), design, []))
     assert st["readiness"]["state"] == "done"
     assert "ready with questions" in st["readiness"]["summary"]
     assert st["design"]["counts"]["cases"] == 6
     assert st["approval"]["state"] == "waiting"
     assert st["execution"]["state"] == "in_progress"
     assert st["verdict"]["state"] == "in_progress"             # the PASS lives outside the app; not claimed
-    assert st["defects"]["state"] == "not_recorded"            # AJ-3 was filed outside the app; not claimed
+    assert st["defects"]["state"] == "not_recorded"            # QAS-3 was filed outside the app; not claimed
 
 
 def test_regression_leftovers_stay_in_progress_with_counts():
@@ -118,7 +118,7 @@ def test_no_reviewer_no_cards_run():
     rec = record(cases=[case("P1", "unverified"), case("P2", "unverified")],
                  others=[{"item": "W9", "agent": "smoke", "stage": "blocked", "verdict": ""}])
     design = {"cases": 2, "saved": "2026-12-21", "readiness": "", "open_questions": 0}
-    st = stages(flow.build_flow(task(source_ref="ACHAL-PENDING-20261221"), items, [], rec, design, []))
+    st = stages(flow.build_flow(task(source_ref="NIGHTLY-PENDING-20260101"), items, [], rec, design, []))
     assert st["evidence_review"]["state"] == "not_recorded"
     assert st["defects"]["state"] == "not_recorded"
     assert st["approval"]["state"] == "not_recorded"
@@ -130,12 +130,12 @@ def test_answered_design_card_and_filed_bug():
               "options": ["Approve the design", "Ask for changes"], "answer": 1},
              {"id": "Q2", "kind": "bug_draft", "title": "a bug", "status": "answered",
               "options": ["File it", "Hold"], "answer": 1}]
-    filed = [{"key": "AJ-9", "filed_at": "2026-12-22"}]
+    filed = [{"key": "QAS-9", "filed_at": "2026-12-22"}]
     design = {"cases": 3, "saved": "2026-12-22", "readiness": "", "open_questions": 0}
     st = stages(flow.build_flow(task(), [], cards, record(), design, filed))
     assert st["approval"]["state"] == "done"
     assert "Approve the design" in st["approval"]["summary"]
-    assert st["defects"]["state"] == "done" and "AJ-9" in st["defects"]["summary"]
+    assert st["defects"]["state"] == "done" and "QAS-9" in st["defects"]["summary"]
 
 
 def test_designer_items_without_design_file():
@@ -147,34 +147,34 @@ def test_designer_items_without_design_file():
 
 
 def test_load_design_matches_story_field_and_skips_sources(tmp_path):
-    (tmp_path / "CH-1-20260101-010101.json").write_text(json.dumps(
-        {"story": "CH-1", "cases": [1, 2], "saved": "20260101-010101",
+    (tmp_path / "ABC-1-20260101-010101.json").write_text(json.dumps(
+        {"story": "ABC-1", "cases": [1, 2], "saved": "20260101-010101",
          "summary": "Checks. Readiness: ready. More.", "open_questions": []}))
-    (tmp_path / "CH-1-20260202-020202.json").write_text(json.dumps(
-        {"story": "CH-1", "cases": [1, 2, 3], "saved": "20260202-020202",
+    (tmp_path / "ABC-1-20260202-020202.json").write_text(json.dumps(
+        {"story": "ABC-1", "cases": [1, 2, 3], "saved": "20260202-020202",
          "summary": "Newer.", "open_questions": [{"q": "x"}]}))
-    (tmp_path / "CH-1.sources.json").write_text(json.dumps({"story": "CH-1", "cases": [9]}))
-    (tmp_path / "CH-2-20260101-010101.json").write_text(json.dumps({"story": "CH-2", "cases": [1]}))
-    got = flow.load_design("CH-1", tmp_path)
+    (tmp_path / "ABC-1.sources.json").write_text(json.dumps({"story": "ABC-1", "cases": [9]}))
+    (tmp_path / "ABC-2-20260101-010101.json").write_text(json.dumps({"story": "ABC-2", "cases": [1]}))
+    got = flow.load_design("ABC-1", tmp_path)
     assert got is not None and got["cases"] == 3 and got["saved"] == "2026-02-02"
     assert flow._fmt_saved("20261220") == "2026-12-20"
     assert flow._fmt_saved("2026-12-21") == "2026-12-21"
     assert got["open_questions"] == 1
-    assert flow.load_design("CH-9", tmp_path) is None
+    assert flow.load_design("ABC-9", tmp_path) is None
     assert flow.load_design("", tmp_path) is None
 
 
 def test_run_flow_end_to_end_with_unlinked_design_card():
     """Through the real board: an unlinked 'review the design' card for the story is picked up."""
     from oapw.team import approvals, board
-    t = board.create_task("CH-9999 design review run", "qa", source="jira", source_ref="CH-9999")
+    t = board.create_task("ABC-9999 design review run", "qa", source="jira", source_ref="ABC-9999")
     it = board.add_item(t.id, "functional", "TC1 something", {"case": {"id": "TC1", "title": "something"}})
     board.claim(it.id, "tester")
     board.move(it.id, "done", "tester", "ran", verdict="passed")
-    approvals.ask("question", "designer", "Review test design for CH-9999", "6 cases.",
+    approvals.ask("question", "designer", "Review test design for ABC-9999", "6 cases.",
                   ["Approve", "Changes"], task_id="")
     out = flow.run_flow(t.id)
     st = stages(out)
     assert st["approval"]["state"] == "waiting"
     assert st["execution"]["counts"]["passed"] == 1
-    assert out["story"] == "CH-9999"
+    assert out["story"] == "ABC-9999"

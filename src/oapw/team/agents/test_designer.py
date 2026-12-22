@@ -53,6 +53,12 @@ def max_cases(llm: Any = None) -> int:
     return max(1, min(50, n or MAX_CASES[_scale(llm)]))
 
 
+def _db_check() -> bool:
+    """Whether the project has set up its test databases (the db_query tool is offered)."""
+    from oapw.team import dbquery
+    return bool(dbquery.enabled_envs() and dbquery.databases())
+
+
 def design_tools(book: design_sources.Book) -> list[Tool]:
     """The knowledge-base tools a cloud model may use while listing conditions."""
     async def search(args: dict[str, Any]) -> str:
@@ -69,13 +75,16 @@ def design_tools(book: design_sources.Book) -> list[Tool]:
         from oapw.team import dbquery
         try:
             result = await asyncio.to_thread(
-                dbquery.run_query, str(args.get("env", "qa")),
-                str(args.get("database", "freedom")), str(args.get("sql", "")))
+                dbquery.run_query, str(args.get("env", "") or (db_envs[0] if db_envs else "")),
+                str(args.get("database", "")), str(args.get("sql", "")))
         except Exception as exc:  # a failed check is information, not a crash
             return f"db_query failed: {exc}"
         return _json.dumps(result, default=str)
 
-    return [
+    from oapw.team import dbquery as _dbq
+    db_envs, db_names = _dbq.enabled_envs(), _dbq.databases()
+
+    tools = [
         Tool("kb_search",
              "Search the project's knowledge base (Jira tickets, source code with its validation/error/permission "
              "rules, Confluence pages, approved lessons, documents). Results come back tagged (JIRA-n, CODE-n, "
@@ -93,21 +102,25 @@ def design_tools(book: design_sources.Book) -> list[Tool]:
              {"type": "object", "additionalProperties": False, "required": ["ref"],
               "properties": {"ref": {"type": "string", "description": "A ticket key or a file path"}}},
              fetch),
-        Tool("db_query",
-             "Run ONE read-only SQL query (SELECT / WITH / EXPLAIN / SHOW) against the test environment's "
-             "database (env qa or rc, database freedom by default), signed in as a read-only user. This is "
-             "the designer's data check: before drafting cases, look for records already in the states the "
-             "story needs (fixtures by status, a precondition that must exist, counts for boundary cases) "
-             "instead of assuming everything must be created. It cannot write — data is created through "
-             "the app UI/API, never by SQL. Results come back as JSON (columns, rows, capped at 500).",
-             {"type": "object", "additionalProperties": False, "required": ["sql"],
-              "properties": {
-                  "sql": {"type": "string", "description": "One read-only SQL statement"},
-                  "env": {"type": "string", "enum": ["qa", "rc"], "description": "Environment (default qa)"},
-                  "database": {"type": "string", "enum": ["freedom", "hangfire", "fca-migration-shared"],
-                               "description": "Database (default freedom)"}}},
-             query_db),
     ]
+    if db_envs and db_names:   # only when the project has set up its test databases
+        tools.append(Tool(
+            "db_query",
+            "Run ONE read-only SQL query (SELECT / WITH / EXPLAIN / SHOW) against the test environment's "
+            f"database (env {' or '.join(db_envs)}; database {db_names[0]} by default), signed in as a "
+            "read-only user. This is the designer's data check: before drafting cases, look for records "
+            "already in the states the story needs (fixtures by status, a precondition that must exist, "
+            "counts for boundary cases) instead of assuming everything must be created. It cannot write — "
+            "data is created through the app UI/API, never by SQL. Results come back as JSON (columns, "
+            "rows, capped at 500).",
+            {"type": "object", "additionalProperties": False, "required": ["sql"],
+             "properties": {
+                 "sql": {"type": "string", "description": "One read-only SQL statement"},
+                 "env": {"type": "string", "enum": db_envs, "description": f"Environment (default {db_envs[0]})"},
+                 "database": {"type": "string", "enum": db_names,
+                              "description": f"Database (default {db_names[0]})"}}},
+            query_db))
+    return tools
 
 
 def _clean_conditions(raw: list[TestCondition], sources: list[design_sources.Source],
@@ -209,7 +222,7 @@ class TestDesigner(QaAgent):
             f"{', '.join(s['tag'] for s in c['sources']) or 'none'})" for c in conditions)
 
         prompt = prompts.render(
-            "team_design.j2", title=title, focus=focus, capable=capable,
+            "team_design.j2", title=title, focus=focus, capable=capable, db_check=_db_check(),
             ticket=as_data("ticket", ticket, 8000 if capable else 1500 if conditions else 4000) if ticket else "",
             conditions=as_data("conditions", cond_text, 20000 if capable else 5000) if conditions else "",
             # A large model sees the sources next to the conditions; a small one only when there are none.

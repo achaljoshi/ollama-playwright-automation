@@ -383,6 +383,16 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         from oapw.team import defects
         return await asyncio.to_thread(defects.register)
 
+    @app.post("/api/defects/external")
+    async def defects_add_external(body: dict = Body(...)) -> dict:
+        """Record a defect filed outside the app (by hand, or on another board)."""
+        h.need_project()
+        from oapw.team import defects
+        try:
+            return await asyncio.to_thread(defects.add_external, body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.post("/api/defects/{entry_id}/status")
     async def defects_set_status(entry_id: str, body: dict = Body(...)) -> dict:
         h.need_project()
@@ -441,7 +451,7 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
             raise HTTPException(404, "No such question")
         return row
 
-    # ── Database page: read-only SQL on the Freedom Aurora DBs (oapw.team.dbquery) ──
+    # ── Database page: read-only SQL on the project's test databases (oapw.team.dbquery) ──
 
     @app.get("/api/db/status")
     async def db_status() -> dict:
@@ -455,7 +465,7 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         from oapw.team import dbquery
         try:
             return await asyncio.to_thread(
-                dbquery.run_query, body.get("env") or "", body.get("database") or "freedom",
+                dbquery.run_query, body.get("env") or "", body.get("database") or "",
                 body.get("sql") or "")
         except dbquery.SsoExpiredError as exc:
             raise HTTPException(401, str(exc)) from exc

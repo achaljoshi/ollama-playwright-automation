@@ -9,7 +9,7 @@ nothing about where the *testing* stands. This module derives the user-facing fl
 design file saved for its story, and the filed-bugs ledger. Every stage is computed from what
 actually exists; a stage the app has no record of says so ("not recorded") instead of guessing.
 That matters for Muse-hosted runs, where parts of the journey (a readiness chat, a design
-agreed with the owner, defects filed to the AJ staging board) happen outside the app: the flow
+agreed with the owner, defects filed to a staging board by hand) happen outside the app: the flow
 shows the app's record, honestly labelled, never an invented state.
 
 Cheap by construction (audit F15): no KB loads, no evidence-file reads — just the run's rows,
@@ -73,7 +73,7 @@ def load_design(source_ref: str, folder: Path | None = None) -> dict[str, Any] |
     """The latest saved design for a story ref, from the project's designs folder.
 
     Design JSONs carry their story in a ``story`` field that matches the task's source_ref
-    (CH-4802, WP-REGRESSION, ACHAL-PENDING-20261221 all do). Returns None when the app holds
+    (ABC-123, SMOKE-REGRESSION, NIGHTLY-20260101 all do). Returns None when the app holds
     no design for the story — the flow then says exactly that.
     """
     if not source_ref:
@@ -118,7 +118,7 @@ def load_design(source_ref: str, folder: Path | None = None) -> dict[str, Any] |
 
 
 def filed_for(task_id: str) -> list[dict[str, Any]]:
-    """Bugs the app itself filed for this run (the AJ-staging flow files outside the app;
+    """Bugs the app itself filed for this run (defects filed by hand happen outside the app;
     those are not in this ledger and the flow does not claim them)."""
     conn = connect()
     try:

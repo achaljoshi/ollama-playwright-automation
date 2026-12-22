@@ -530,11 +530,12 @@ async function askPage(view) {
   const timer = setInterval(() => { if (!document.contains(listBox)) { clearInterval(timer); return; } refresh(); }, 15000);
 }
 
-// ── Database: read-only SQL on the Freedom Aurora databases ─────────────
+// ── Database: read-only SQL on the project's test databases ─────────────
 // Queries run through POST /api/db/query (SELECT/WITH/EXPLAIN/SHOW only, and
-// the database session itself is read-only). The status strip shows the two
-// things that can be down: the AWS SSO session (re-login here, device-code
-// flow) and the bridge through Achal's Mac (Tailscale → his forwarder → VPN).
+// the database session itself is read-only). The project sets its databases
+// up in databases.json in its own folder; without it the page says so. The
+// status strip shows what can be down: each environment's reachability and,
+// for AWS RDS IAM sign-in, the AWS SSO session (re-login here, device-code).
 async function dbPage(view) {
   const statusBox = h("div", {});
   const ssoBox = h("div", {});
@@ -547,8 +548,21 @@ async function dbPage(view) {
   let samples = [];
   let loginTimer = null;
 
+  const editor = h("div", {});
   const renderStatus = (st) => {
-    const sso = st.sso.present && !st.sso.expired
+    if (!st.configured) {
+      fill(statusBox, panel(h("h2", { text: "No databases are set up for this project" }),
+        st.error ? h("p", { text: st.error }) : null,
+        h("p", { text: "Add a databases.json file to the project's folder to query its test databases (read-only):" }),
+        h("p", { class: "mono", text: st.config_path || "$OAPW_HOME/projects/<project>/databases.json" }),
+        h("p", { class: "muted", text: "It names the database user, the databases and each test environment's endpoint. Passwords go to the secret store (service oapw:db, key = environment), never into the file. Production environments are always refused." })));
+      fill(editor);
+      return;
+    }
+    fill(editor, panel(h("div", { class: "row", style: "gap:6px" }, envSel, dbSel), samplesRow, sql,
+      h("div", { class: "row", style: "margin-top:8px" }, runBtn)));
+    const iam = st.auth === "rds_iam" && st.sso;
+    const sso = !iam ? null : st.sso.present && !st.sso.expired
       ? h("span", { class: "chip", text: `SSO session valid until ${st.sso.expires_at.replace("T", " ").slice(0, 19)} UTC` })
       : h("span", { class: "chip", text: "SSO session expired — re-login below" });
     fill(statusBox, panel(h("div", { class: "row", style: "flex-wrap:wrap;gap:6px" },
@@ -558,9 +572,9 @@ async function dbPage(view) {
         : `${e.label}: ${e.note}` }))),
       h("div", { class: "row", style: "margin-top:8px" },
         h("button", { text: "Refresh status", onclick: () => refreshStatus() }),
-        h("button", { text: "Re-login to AWS SSO", onclick: () => startLogin() }))));
+        iam ? h("button", { text: "Re-login to AWS SSO", onclick: () => startLogin() }) : null)));
     fill(envSel, ...st.envs.map((e) => h("option", { value: e.id, text: e.label, ...(e.enabled ? {} : { disabled: "disabled" }) })));
-    fill(dbSel, ...st.databases.map((d) => h("option", { value: d, text: d })));
+    fill(dbSel, ...st.databases.map((d) => h("option", { value: d, text: d, ...(d === st.default_database ? { selected: "selected" } : {}) })));
     samples = st.samples || [];
     fill(samplesRow, h("span", { class: "muted", text: "Samples:" }),
       ...samples.map((s, i) => h("button", { text: s.name, onclick: () => { sql.value = samples[i].sql; } })));
@@ -627,11 +641,8 @@ async function dbPage(view) {
   sql.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run(); });
 
   fill(view, h("h1", { text: "Database" }),
-    h("p", { class: "sub", text: "Read-only SQL on the Freedom Aurora databases (QA and RC), signed in as ajoshi through AWS SSO. Queries are limited to SELECT / WITH / EXPLAIN / SHOW, run in a read-only transaction, and capped at 500 rows. Database access is read-only by design: data creation stays through the app UI/API — the database is for finding fixtures, proving preconditions, and verifying results after a test." }),
-    statusBox, ssoBox,
-    panel(h("div", { class: "row", style: "gap:6px" }, envSel, dbSel), samplesRow, sql,
-      h("div", { class: "row", style: "margin-top:8px" }, runBtn)),
-    resultBox);
+    h("p", { class: "sub", text: "Read-only SQL on this project's test databases, signed in as a read-only user. Queries are limited to SELECT / WITH / EXPLAIN / SHOW, run in a read-only transaction, and capped at 500 rows. Database access is read-only by design: data creation stays through the app UI/API — the database is for finding fixtures, proving preconditions, and verifying results after a test." }),
+    statusBox, ssoBox, editor, resultBox);
   refreshStatus();
   // Keep the status strip fresh while this page is open; stop when routed away.
   const timer = setInterval(() => { if (!document.contains(statusBox)) { clearInterval(timer); return; } refreshStatus(); }, 30000);

@@ -140,7 +140,7 @@ async def test_repository_pagination_and_basic_auth(home):
 
 async def test_config_from_legacy_clone_urls():
     conn = profile.ConnectorConfig("bitbucket", "bitbucket", "Bitbucket", settings={
-        "username": "ajoshi",
+        "username": "jdoe",
         "repos": ["https://bitbucket.org/acme/api main", "https://bitbucket.org/acme/web.git main"]})
     cfg = config_from_connector(conn)
     assert cfg.workspace == "acme"
@@ -159,13 +159,13 @@ async def test_resolve_email_never_uses_bitbucket_username():
     jira = profile.ConnectorConfig("jira", "jira", "Jira",
                                    settings={"email": "qa@example.com"})
     conn = profile.ConnectorConfig("bitbucket", "bitbucket", "Bitbucket",
-                                   settings={"workspace": "acme", "username": "ajoshi"})
+                                   settings={"workspace": "acme", "username": "jdoe"})
     project = profile.Project(slug="demo", name="Demo",
                               knowledge=profile.KnowledgeSources(connectors=[jira, conn]))
     assert bitbucket_sync.resolve_email(project, conn) == "qa@example.com"
 
     bare = profile.ConnectorConfig("bitbucket", "bitbucket", "Bitbucket",
-                                   settings={"workspace": "acme", "username": "ajoshi"})
+                                   settings={"workspace": "acme", "username": "jdoe"})
     project2 = profile.Project(slug="demo", name="Demo",
                                knowledge=profile.KnowledgeSources(connectors=[bare]))
     assert bitbucket_sync.resolve_email(project2, bare) == ""

@@ -1,7 +1,7 @@
 """Clear a specific repo's chunks from ChromaDB and reset its last-indexed SHA.
 
 Usage:
-    poetry run python scripts/clear_repo_cache.py fca-operations-api
+    poetry run python scripts/clear_repo_cache.py acme-api
 
 After running this, the next `oapw kb sync --repo ... --branch qa` will do
 a full re-index from scratch instead of skipping with "already up-to-date".
@@ -18,7 +18,7 @@ load_dotenv()
 def main():
     if len(sys.argv) < 2:
         print("Usage: python scripts/clear_repo_cache.py <repo-name>")
-        print("Example: python scripts/clear_repo_cache.py fca-operations-api")
+        print("Example: python scripts/clear_repo_cache.py acme-api")
         sys.exit(1)
 
     repo_name = sys.argv[1]

@@ -35,22 +35,22 @@ def task(tid, ref, created="2026-12-20T10:00:00", title=None, status="failed"):
 
 def test_decisions_group_open_cards_by_story_from_title_then_task():
     cards = [
-        card("Q24", "question", "Review test design for CH-4802", asked_at="2026-12-22T13:33:34"),
-        card("Q4", "bug_draft", "[qa] Worker Portal completes acceptance", task_id="T10",
+        card("Q24", "question", "Review test design for ABC-4802", asked_at="2026-12-22T13:33:34"),
+        card("Q4", "bug_draft", "[qa] Customer Portal completes acceptance", task_id="T10",
              asked_at="2026-12-18T14:24:45"),
-        card("Q5", "kb_proposal", "Verified behaviour on qa: CH-5185", task_id="T10"),
-        card("Q9", "bug_draft", "[qa] Partial progress lost", task_id="T11", body="Seen on CH-5187 overnight"),
+        card("Q5", "kb_proposal", "Verified behaviour on qa: ABC-5185", task_id="T10"),
+        card("Q9", "bug_draft", "[qa] Partial progress lost", task_id="T11", body="Seen on ABC-5187 overnight"),
         card("Q1", "question", "Already answered", status="answered"),
     ]
-    tasks = [task("T10", "CH-5185"), task("T11", "CH-5187")]
+    tasks = [task("T10", "ABC-5185"), task("T11", "ABC-5187")]
     out = dashboard.build_decisions(cards, tasks, now=NOW)
     assert out["total"] == 4                       # the answered card is not waiting
     groups = {g["story"]: g for g in out["groups"]}
-    assert set(groups) == {"CH-4802", "CH-5185", "CH-5187"}
-    assert groups["CH-5185"]["count"] == 2          # Q4 via its task, Q5 via its title
-    assert groups["CH-5187"]["count"] == 1          # Q9 via the story key in its body
-    assert groups["CH-4802"]["cards"][0]["kind_label"] == "Decision"
-    assert groups["CH-5185"]["oldest_days"] == 4
+    assert set(groups) == {"ABC-4802", "ABC-5185", "ABC-5187"}
+    assert groups["ABC-5185"]["count"] == 2          # Q4 via its task, Q5 via its title
+    assert groups["ABC-5187"]["count"] == 1          # Q9 via the story key in its body
+    assert groups["ABC-4802"]["cards"][0]["kind_label"] == "Decision"
+    assert groups["ABC-5185"]["oldest_days"] == 4
     kinds = {k["kind"]: k["count"] for k in out["by_kind"]}
     assert kinds == {"question": 1, "bug_draft": 2, "kb_proposal": 1}
 
@@ -58,20 +58,20 @@ def test_decisions_group_open_cards_by_story_from_title_then_task():
 def test_decisions_unmatched_card_lands_in_other_not_invented_story():
     out = dashboard.build_decisions([card("Q3", "promote_script", "Add 1 passing case(s)?")], [], now=NOW)
     assert out["groups"][0]["story"] == "Other"
-    # An ACHAL-PENDING-20261221-style ref must not be misread as a Jira key.
+    # An NIGHTLY-PENDING-20260101-style ref must not be misread as a Jira key.
     out = dashboard.build_decisions(
         [card("Q23", "promote_script", "Add cases", task_id="T50",
-              body="run ACHAL-PENDING-20261221 finished")],
-        [task("T50", "ACHAL-PENDING-20261221")], now=NOW)
-    assert out["groups"][0]["story"] == "ACHAL-PENDING-20261221"
+              body="run NIGHTLY-PENDING-20260101 finished")],
+        [task("T50", "NIGHTLY-PENDING-20260101")], now=NOW)
+    assert out["groups"][0]["story"] == "NIGHTLY-PENDING-20260101"
 
 
 def test_decisions_cards_own_run_story_beats_a_story_merely_mentioned():
-    # Q12's shape: a CH-5187 card whose body references the CH-3991 step-order story.
+    # Q12's shape: a ABC-5187 card whose body references the ABC-3991 step-order story.
     cards = [card("Q12", "kb_proposal", "Spanish: same order, one step per form",
-                  task_id="T11", body="Step order follows CH-3991")]
-    out = dashboard.build_decisions(cards, [task("T11", "CH-5187")], now=NOW)
-    assert out["groups"][0]["story"] == "CH-5187"
+                  task_id="T11", body="Step order follows ABC-3991")]
+    out = dashboard.build_decisions(cards, [task("T11", "ABC-5187")], now=NOW)
+    assert out["groups"][0]["story"] == "ABC-5187"
 
 
 # ── Latest outcomes ───────────────────────────────────────────────────────────
@@ -84,8 +84,8 @@ def _flow_of(verdicts):
 
 
 def test_outcomes_take_the_newest_run_per_story_and_its_flow_verdict():
-    tasks = [task("T9", "CH-5185", created="2026-12-18T10:00:00"),
-             task("T10", "CH-5185", created="2026-12-19T10:00:00"),
+    tasks = [task("T9", "ABC-5185", created="2026-12-18T10:00:00"),
+             task("T10", "ABC-5185", created="2026-12-19T10:00:00"),
              task("T19", "WP-REGRESSION", created="2026-12-20T10:00:00")]
     verdicts = {"T10": ("done", "Run closed — 17 passed.", {"passed": 17, "failed": 1, "unverified": 2}),
                 "T19": ("in_progress", "Results so far — no final verdict is recorded yet.",
@@ -99,7 +99,7 @@ def test_outcomes_take_the_newest_run_per_story_and_its_flow_verdict():
 def test_outcomes_flow_failure_reads_as_not_recorded_never_as_status():
     def boom(task_id):
         raise RuntimeError("no record")
-    rows = dashboard.build_outcomes([task("T1", "CH-1", status="failed")], boom)
+    rows = dashboard.build_outcomes([task("T1", "ABC-1", status="failed")], boom)
     assert rows[0]["verdict_state"] == "not_recorded"
     assert "No verdict could be read" in rows[0]["verdict_summary"]
 
@@ -111,10 +111,10 @@ def test_defect_summary_counts_drafts_and_filed_ledger():
              card("Q9", "bug_draft", "[qa] Defect two", task_id="T10"),
              card("Q8", "bug_draft", "[qa] Resolved as designed", task_id="T10", status="applied"),
              card("Q2", "kb_proposal", "Not a defect", task_id="T10")]
-    filed = [{"key": "AJ-9", "task_id": "T10", "filed_at": "2026-12-22T10:00:00"}]
-    out = dashboard.build_defect_summary(cards, [task("T10", "CH-5185")], filed)
+    filed = [{"key": "QAS-9", "task_id": "T10", "filed_at": "2026-12-22T10:00:00"}]
+    out = dashboard.build_defect_summary(cards, [task("T10", "ABC-5185")], filed)
     assert out["waiting"] == 2 and out["decided"] == 1
-    assert out["filed_count"] == 1 and out["filed"][0]["story"] == "CH-5185"
+    assert out["filed_count"] == 1 and out["filed"][0]["story"] == "ABC-5185"
     assert [c["id"] for c in out["waiting_cards"]] == ["Q4", "Q9"]
 
 

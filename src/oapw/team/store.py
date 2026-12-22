@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS tms_map (
     tms_key    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS defect_register (
-    id         TEXT PRIMARY KEY,   -- external entries: their stable id (AJ-1, SCN-02);
+    id         TEXT PRIMARY KEY,   -- external entries: their stable id (a Jira key or own reference);
                                    -- status overrides: 'ovr:<entry id>' steering a card/filed entry
     source     TEXT NOT NULL,      -- external | override
     ref        TEXT NOT NULL DEFAULT '',   -- overrides: the register entry id they steer

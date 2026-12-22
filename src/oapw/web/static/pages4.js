@@ -347,7 +347,7 @@ VIEWS.insights = async (view) => {
 // ── Defect register (R4) ─────────────────────────────────────────────────────
 // Every defect in one list, grouped by where it is in its life: draft, held,
 // filed, moved to the dev board, retested/closed, discarded. The status select
-// is Achal's own tracking — saving it never touches Jira.
+// is the owner's own tracking — saving it never touches Jira.
 async function defectsPage(view) {
   const data = await api("GET", "/api/defects");
   const stories = [...new Set(data.entries.map((e) => e.story).filter(Boolean))].sort();
@@ -396,12 +396,28 @@ async function defectsPage(view) {
   };
   storySel.addEventListener("change", render);
 
+  // Record a defect filed outside the app (by hand, or on another board).
+  const ext = { id: h("input", { placeholder: "Jira key or your own reference, e.g. ABC-123" }),
+    title: h("input", { placeholder: "What is wrong, in one line" }),
+    story: h("input", { placeholder: "Story key (optional)" }),
+    severity: h("input", { placeholder: "Severity (optional)" }),
+    url: h("input", { placeholder: "Jira link (optional)" }) };
+  const extForm = h("details", {}, h("summary", { text: "Record a defect filed outside the app" }),
+    h("div", { class: "row", style: "gap:6px;flex-wrap:wrap;margin-top:8px" }, ext.id, ext.title, ext.story, ext.severity, ext.url,
+      h("button", { text: "Record", onclick: () => {
+        const id = ext.id.value.trim();
+        act(() => api("POST", "/api/defects/external", { id, title: ext.title.value, story: ext.story.value.trim(),
+          severity: ext.severity.value.trim(), jira_url: ext.url.value.trim(),
+          jira_key: /^[A-Z][A-Z0-9]+-\d+$/.test(id) ? id : "" }), "Defect recorded").then(() => defectsPage(view));
+      } })));
+
   fill(view,
     h("h1", { text: "Defects" }),
-    h("p", { class: "sub", text: "Every defect in one place: the drafts waiting for you, the ones you parked, and the defects filed to your AJ staging board and beyond. Changing a status here is your own tracking — it never touches Jira." }),
+    h("p", { class: "sub", text: "Every defect in one place: the drafts waiting for you, the ones you parked, and the defects filed in Jira, by the app or by hand. Changing a status here is your own tracking — it never touches Jira." }),
     panel(h("div", { class: "row spread" },
       h("div", {}, h("span", { class: "stat", text: data.total }), h("span", { class: "muted", text: ` defect(s) in the register${tally ? ` — ${tally}` : ""}` })),
-      h("label", { class: "row" }, h("span", { class: "muted", text: "Story:" }), storySel))),
+      h("label", { class: "row" }, h("span", { class: "muted", text: "Story:" }), storySel)),
+      extForm),
     listBox);
   render();
 }
@@ -426,7 +442,7 @@ const HOW_WORDS = [
   ["Outcome", "The result of a whole run, rolled up from its verdicts: Pass, Fail, Partial, Unverified, In progress or Not recorded. It is the testing result; the run's “execution” status only says how the machinery ended."],
   ["Approval card", "A question the team cannot answer itself — a design to approve, a bug draft to file or hold, a knowledge note to accept. Cards wait on the Approvals page; the badge counts the live ones."],
   ["Knowledge base", "Everything synced from Jira, Confluence and the code, plus what the team learned with your approval. Cases and Ask answers are grounded in it."],
-  ["Defect register", "Every defect in one list — drafts, held drafts, and the bugs filed to your AJ staging board — with where each one stands."],
+  ["Defect register", "Every defect in one list — drafts, held drafts, and the bugs filed in Jira — with where each one stands."],
   ["Evidence", "The screenshots, recordings and request logs behind a result, kept with the run in step order."],
   ["Regression suite", "The saved cases re-run to check that what worked still works."],
   ["Environment", "Where testing happens — QA, RC and so on. Production is never tested."],

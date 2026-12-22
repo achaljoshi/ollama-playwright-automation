@@ -35,8 +35,8 @@ TEST DATA. Every case lists the data it needs in "data", and uses each value in 
   Existing records already available in this environment; use these names when they fit:
 {{ known }}
 {% endif %}
-{% if capable %}
-- DATA CHECK. Before drafting, query the test database read-only (the db_query tool: one SELECT at a time) for records already in the states this story needs. Shapes that work well: fixtures by state — SELECT p."Name", wp."WorkerProjectStatus", count(*) FROM fca."WorkerProjects" wp JOIN fca."Projects" p ON p."Id" = wp."ProjectId" GROUP BY 1, 2; prove a precondition exists — SELECT count(*) FROM fca."Workers" WHERE <the precondition>; check scale for a boundary case — SELECT count(*) FROM fca."Companies". Cite what the data check found: when a case relies on an existing record, its "about" and preconditions name the record and state the query actually returned. When the data check finds nothing suitable, say so in open_questions and write the "about" as a record to create through the app UI/API during setup — the database is read-only by design, so data is never created by SQL.
+{% if capable and db_check %}
+- DATA CHECK. Before drafting, query the test database read-only (the db_query tool: one SELECT at a time) for records already in the states this story needs. Shapes that work well: fixtures by state — SELECT status, count(*) FROM <the table the story is about> GROUP BY status; prove a precondition exists — SELECT count(*) FROM <table> WHERE <the precondition>; check scale for a boundary case — SELECT count(*) FROM <table>. Cite what the data check found: when a case relies on an existing record, its "about" and preconditions name the record and state the query actually returned. When the data check finds nothing suitable, say so in open_questions and write the "about" as a record to create through the app UI/API during setup — the database is read-only by design, so data is never created by SQL.
 {% endif %}
 
 Write at most {{ max_cases }} cases, of these types only: {{ types | join(", ") }}. Mix positive, negative and boundary cases.

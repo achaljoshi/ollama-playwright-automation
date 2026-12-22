@@ -19,11 +19,10 @@ INSERT OR IGNORE, exactly like the defect register's).
 The seeds are *verified from the card data at seed time*, never assumed:
 
 - two open bug drafts raised from the same work item are the same defect
-  drafted twice — the later one is a duplicate of the earlier (Q14 of Q9,
-  both from W116; the defect register flags the same pair the same way);
+  drafted twice — the later one is a duplicate of the earlier (the defect
+  register flags the same pair the same way);
 - an open KB proposal whose work item already has an *applied* KB proposal
-  with the same title head is the leftover half of a settled proposal
-  (Q19 of Q18, both from W704).
+  with the same title head is the leftover half of a settled proposal.
 
 If a project's cards do not match those shapes, nothing is seeded.
 """
@@ -106,7 +105,7 @@ def live_count(cards: list, triage: dict[str, dict]) -> int:
 # ── Verified seeds ────────────────────────────────────────────────────────────
 
 def _title_head(title: str) -> str:
-    """The shared head of a proposal title: 'CH-4782 … on logout: <criterion>'."""
+    """The shared head of a proposal title: 'ABC-123 … on logout: <criterion>'."""
     return (title or "").split(": ", 1)[0].strip().lower()
 
 

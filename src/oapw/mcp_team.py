@@ -773,15 +773,16 @@ async def team_metrics(days: int = 7) -> str:
                        "readiness": insights.readiness(days=max(1, min(days, 90)))}, default=str)
 
 
-async def db_query(env: str, sql: str, database: str = "freedom") -> str:
-    """One read-only SQL query against a Freedom Aurora database (the Database page's pipeline).
+async def db_query(env: str, sql: str, database: str = "") -> str:
+    """One read-only SQL query against the project's test database (the Database page's pipeline).
 
     The same guarded path as the app's Database page (oapw.team.dbquery): a
     single SELECT / WITH / EXPLAIN / SHOW statement, a read-only transaction
-    with a 30s statement timeout, a 500-row cap, signed in as ajoshi through
-    AWS SSO. Built for fixture discovery (“which projects already have a
-    worker in state X?”), precondition proof and post-test verification.
-    Data creation stays in the app UI/API — this tool cannot write."""
+    with a 30s statement timeout, a 500-row cap, signed in as the project's
+    read-only database user. Built for fixture discovery (“which records are
+    already in state X?”), precondition proof and post-test verification.
+    Data creation stays in the app UI/API — this tool cannot write. Only
+    works when the project has a databases.json."""
     from oapw.team import dbquery as dbq
     try:
         result = await asyncio.to_thread(dbq.run_query, env, database, sql)
@@ -887,13 +888,14 @@ TOOLS: dict[str, tuple[Any, str, dict[str, Any]]] = {
     "automation_propose": (automation_propose, "Hand checked test files to the owner (pull request or local folder).",
                            _obj({"run": _RUN, "item": _ITEM, "files": {"type": "array", "items": {"type": "string"}}},
                                 ["run", "item", "files"])),
-    "db_query": (db_query, "Run ONE read-only SQL query (SELECT / WITH / EXPLAIN / SHOW only) against a Freedom "
-                 "Aurora database — env qa or rc — signed in as ajoshi (read-only role, 500-row cap). Use it "
+    "db_query": (db_query, "Run ONE read-only SQL query (SELECT / WITH / EXPLAIN / SHOW only) against the "
+                 "project's test database, signed in as a read-only user (500-row cap); the env is a test "
+                 "environment the project has set up for the Database page (e.g. qa). Use it "
                  "before designing cases to find fixtures already in the state the story needs, to prove a "
                  "precondition exists, and after a test to verify the data. It cannot write: create data "
                  "through the app UI/API, never by SQL.",
-                 _obj({"env": {"type": "string", "enum": ["qa", "rc"]}, "sql": {"type": "string"},
-                       "database": {"type": "string", "enum": ["freedom", "hangfire", "fca-migration-shared"]}},
+                 _obj({"env": {"type": "string"}, "sql": {"type": "string"},
+                       "database": {"type": "string", "description": "Empty = the project's default database"}},
                       ["env", "sql"])),
     "team_metrics": (team_metrics, "The team's own metrics and release readiness for the last N days.",
                      _obj({"days": {"type": "integer", "minimum": 1, "maximum": 90}}, [])),

@@ -142,7 +142,7 @@ def _story_key(story: str) -> str:
     ``../../x`` must not become a filename outside the designs folder."""
     key = (story or "").strip().upper()
     if not _STORY_KEY.match(key):
-        raise ToolError(f"'{story}' is not a story key (expected e.g. CH-1234).")
+        raise ToolError(f"'{story}' is not a story key (expected e.g. ABC-123).")
     return key
 
 

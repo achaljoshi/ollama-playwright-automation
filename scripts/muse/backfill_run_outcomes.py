@@ -7,7 +7,7 @@ its own test record by ``oapw.team.outcomes.backfill``. A dated backup of
 team.db is taken first, into the project's data folder; the per-run
 before/after listing is written as JSON next to it (or to --listing).
 
-    python scripts/muse/backfill_run_outcomes.py --project freedom [--listing PATH]
+    python scripts/muse/backfill_run_outcomes.py --project acme-portal [--listing PATH]
 
 Idempotent: re-running leaves unchanged backfill rows untouched and never
 overwrites an outcome the owner set by hand. Runs with no usable test record
@@ -32,7 +32,7 @@ from oapw.team.store import team_dir  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--project", required=True, help="project slug (e.g. freedom)")
+    ap.add_argument("--project", required=True, help="project slug (e.g. acme-portal)")
     ap.add_argument("--listing", default="", help="where to write the JSON listing")
     args = ap.parse_args()
 

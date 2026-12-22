@@ -152,6 +152,8 @@ class BugConfig:
     issue_type: str = "Bug"
     labels: list[str] = field(default_factory=lambda: ["qa-agent-team"])
     attach_screenshots: bool = True
+    staging_key: str = ""                  # private Jira project bugs go to first for verification ("" = none)
+    private_terms: list[str] = field(default_factory=list)   # never in Jira-ready reports (e.g. the tester's name)
 
 
 @dataclass

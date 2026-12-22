@@ -44,10 +44,10 @@ def test_view_groups_live_by_story_longest_waiting_first():
         card("Q5", "kb_proposal", "Note", task_id="T10", asked_at="2026-12-19T10:00:00"),
         card("Q1", "question", "Answered already", status="answered"),
     ]
-    out = triage.build_view(cards, [task("T10", "CH-5185"), task("T11", "CH-5187")], {})
+    out = triage.build_view(cards, [task("T10", "ABC-5185"), task("T11", "ABC-5187")], {})
     assert out["counts"] == {"live": 3, "held": 0, "superseded": 0, "open": 3}
-    # CH-5185's oldest card (Q4, Dec 18) waited longest, so its group leads.
-    assert [g["story"] for g in out["live_groups"]] == ["CH-5185", "CH-5187"]
+    # ABC-5185's oldest card (Q4, Dec 18) waited longest, so its group leads.
+    assert [g["story"] for g in out["live_groups"]] == ["ABC-5185", "ABC-5187"]
     g = out["live_groups"][0]
     assert [c["id"] for c in g["cards"]] == ["Q4", "Q5"]       # oldest first inside the group
     assert g["oldest_days"] >= 1
@@ -80,13 +80,13 @@ def test_seed_proof_flags_the_second_draft_from_one_work_item():
 
 
 def test_seed_proof_flags_the_open_half_of_an_applied_kb_proposal():
-    head = "CH-4782 Portal Cognito cookies expire within 1 day and are cleared on logout"
+    head = "ABC-4782 Portal session cookies expire within 1 day and are cleared on logout"
     cards = [
         card("Q18", "kb_proposal", f"{head}: Cognito cookies set by the portal expire within 1 day",
              item_id="W704", status="applied"),
         card("Q19", "kb_proposal", f"{head}: After logout no Cognito cookies remain",
              item_id="W704", status="open"),
-        card("Q21", "kb_proposal", "CH-5141 something else entirely", item_id="W743", status="open"),
+        card("Q21", "kb_proposal", "ABC-5141 something else entirely", item_id="W743", status="open"),
     ]
     proofs = dict((cid, (st, note)) for cid, st, note in triage.seed_proofs(cards))
     assert set(proofs) == {"Q19"}
@@ -96,8 +96,8 @@ def test_seed_proof_flags_the_open_half_of_an_applied_kb_proposal():
 def test_seed_proofs_find_nothing_without_the_evidence():
     cards = [
         card("Q14", "bug_draft", "Only draft from its item", item_id="W116"),
-        card("Q19", "kb_proposal", "CH-4782 cookies: the open half", item_id="W704", status="open"),
-        card("Q18", "kb_proposal", "CH-4782 cookies: still open too", item_id="W704", status="open"),
+        card("Q19", "kb_proposal", "ABC-4782 cookies: the open half", item_id="W704", status="open"),
+        card("Q18", "kb_proposal", "ABC-4782 cookies: still open too", item_id="W704", status="open"),
     ]
     assert triage.seed_proofs(cards) == []          # sibling not applied → no proof
 
@@ -127,7 +127,7 @@ def _bug(task_id, item_id, title, asked_order=0):
 
 def test_seed_and_status_edits_persist_and_never_override_the_owner(home):
     _activate("acme")
-    t = board.create_task("CH-5187", "qa", source="jira", source_ref="CH-5187")
+    t = board.create_task("ABC-5187", "qa", source="jira", source_ref="ABC-5187")
     item = board.add_item(t.id, "functional", "Ran the case")
     first = _bug(t.id, item.id, "[qa] First draft")
     second = _bug(t.id, item.id, "[qa] Same check drafted again")
@@ -151,7 +151,7 @@ def test_set_triage_guards(home):
     _activate("acme")
     with pytest.raises(KeyError):
         triage.set_triage("Q99", "held")
-    t = board.create_task("CH-1", "qa", source="jira", source_ref="CH-1")
+    t = board.create_task("ABC-1", "qa", source="jira", source_ref="ABC-1")
     qid = _bug(t.id, "", "[qa] A draft")
     with pytest.raises(ValueError):
         triage.set_triage(qid, "parked-ish")
@@ -179,7 +179,7 @@ def client(tmp_path, monkeypatch):
 
 
 def test_triage_endpoints_and_live_badge_count(client):
-    t = board.create_task("CH-5187", "qa", source="jira", source_ref="CH-5187")
+    t = board.create_task("ABC-5187", "qa", source="jira", source_ref="ABC-5187")
     item = board.add_item(t.id, "functional", "Ran the case")
     _bug(t.id, item.id, "[qa] First draft")
     dup = _bug(t.id, item.id, "[qa] Same check drafted again")
@@ -198,7 +198,7 @@ def test_triage_endpoints_and_live_badge_count(client):
 # ── R11: run-detail paging bounds ─────────────────────────────────────────────
 
 def _big_run(n_items=250, n_events=30):
-    t = board.create_task("CH-9999", "qa", source="jira", source_ref="CH-9999")
+    t = board.create_task("ABC-9999", "qa", source="jira", source_ref="ABC-9999")
     ids = [board.add_item(t.id, "functional", f"Case {i}").id for i in range(n_items)]
     for i in range(n_events):
         board.event("tester", "note", f"event {i}", task_id=t.id)

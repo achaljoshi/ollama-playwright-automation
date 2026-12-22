@@ -9,8 +9,8 @@ from oapw.team.llm import as_data
 
 
 def test_story_key_validation():
-    assert _story_key(" ch-5185 ") == "CH-5185"
-    assert _story_key("FN-7798") == "FN-7798"
+    assert _story_key(" abc-5185 ") == "ABC-5185"
+    assert _story_key("XYZ-7798") == "XYZ-7798"
     for bad in ("../../evil", "..", "CH", "CH-", "CH-x", "a/b", ""):
         with pytest.raises(ToolError):
             _story_key(bad)
