@@ -549,6 +549,96 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
         return Response(await asyncio.to_thread(junit, task_id.upper()), media_type="application/xml",
                         headers={"Content-Disposition": f'attachment; filename="{task_id}-junit.xml"'})
 
+    # ── Reports from the run (R3): test-evidence / defect-evidence PDFs + evidence pack ──
+
+    def _not_jira_ready(hits: list) -> HTTPException:
+        found = "; ".join(f"{h['rule']} (“{h['sample']}”)" for h in hits)
+        return HTTPException(422, f"Not Jira-ready: the banned-term scan found {found}. "
+                                  "The file was not served — the internal PDF has the same content with the run's own references kept.")
+
+    @app.get("/api/tasks/{task_id}/reports")
+    async def task_reports(task_id: str) -> dict:
+        need_project()
+        from oapw.team import reports
+        try:
+            return await asyncio.to_thread(reports.reports_listing, task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+
+    @app.get("/api/tasks/{task_id}/reports/test-evidence.pdf")
+    async def task_test_evidence(task_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, _ = await reports.test_pdf(task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/tasks/{task_id}/reports/test-evidence-jira.pdf")
+    async def task_test_evidence_jira(task_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, hits = await reports.test_pdf(task_id.upper(), jira=True)
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        if hits:
+            raise _not_jira_ready(hits)
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                 "X-Jira-Ready-Scan": "clean"})
+
+    @app.get("/api/tasks/{task_id}/reports/defect-{card_id}.pdf")
+    async def task_defect_evidence(task_id: str, card_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, _ = await reports.defect_pdf(task_id.upper(), card_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/tasks/{task_id}/reports/defect-{card_id}-jira.pdf")
+    async def task_defect_evidence_jira(task_id: str, card_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, hits = await reports.defect_pdf(task_id.upper(), card_id.upper(), jira=True)
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        if hits:
+            raise _not_jira_ready(hits)
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                 "X-Jira-Ready-Scan": "clean"})
+
+    @app.get("/api/tasks/{task_id}/reports/evidence-pack.zip")
+    async def task_evidence_pack(task_id: str) -> FileResponse:
+        need_project()
+        import tempfile
+
+        from starlette.background import BackgroundTask
+
+        from oapw.team import board, reports
+        fd, tmp = tempfile.mkstemp(prefix=f"{task_id.lower()}-evidence-", suffix=".zip")
+        import os
+        os.close(fd)
+        try:
+            await asyncio.to_thread(reports.build_evidence_pack, task_id.upper(), Path(tmp))
+            task = await asyncio.to_thread(board.get_task, task_id.upper())
+            if task is None:
+                raise KeyError(task_id)
+            name = reports.pack_name(task.__dict__)
+        except KeyError as exc:
+            Path(tmp).unlink(missing_ok=True)
+            raise HTTPException(404) from exc
+        return FileResponse(tmp, media_type="application/zip",
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+                            background=BackgroundTask(Path(tmp).unlink, missing_ok=True))
+
     @app.post("/api/dispatcher/run")
     async def run_now(body: dict = Body(default={})) -> dict:
         need_project()

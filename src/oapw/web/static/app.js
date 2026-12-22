@@ -410,6 +410,67 @@ function flowPanel(flow) {
     h("div", { class: "flow" }, ...flow.stages.flatMap((st, n) => n ? [h("div", { class: "farrow", text: "→" }), box(st)] : [box(st)])));
 }
 
+// ── Reports from the run (R3): the documents the owner posts to Jira, generated
+// on demand from the run's own records. Jira-ready PDFs are scan-gated server-side;
+// a refusal comes back as an error and is shown here, never as a download.
+function reportsPanel(t) {
+  const box = h("div", { class: "muted", text: "Loading…" });
+  const status = h("p", { class: "muted", style: "margin:8px 0 0" });
+  const dl = async (btn, url, name) => {
+    const old = btn.textContent;
+    btn.disabled = true; btn.textContent = "Generating…";
+    status.textContent = "Generating from this run's records — a PDF can take a few seconds.";
+    try {
+      const r = await fetch(url, { headers: { "X-OAPW-Token": window.OAPW_TOKEN } });
+      if (!r.ok) {
+        let msg = r.statusText;
+        try { const d = await r.json(); if (d.detail) msg = d.detail; } catch (e) { /* keep statusText */ }
+        throw new Error(msg);
+      }
+      const blob = await r.blob();
+      const a = h("a", { href: URL.createObjectURL(blob), download: name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      status.textContent = "";
+      toast(`Downloaded ${name}`);
+    } catch (e) {
+      status.textContent = e.message;
+      toast(e.message, true);
+    }
+    btn.disabled = false; btn.textContent = old;
+  };
+  const btn = (label, url, name) => h("button", { text: label, onclick: (ev) => dl(ev.target, url, name) });
+  (async () => {
+    try {
+      const r = await api("GET", `/api/tasks/${t.id}/reports`);
+      const te = r.test_evidence, pk = r.evidence_pack;
+      const rows = [
+        h("div", { class: "row" },
+          btn("Test-evidence PDF", `/api/tasks/${t.id}/reports/test-evidence.pdf`, te.filename),
+          btn("Jira-ready test-evidence PDF", `/api/tasks/${t.id}/reports/test-evidence-jira.pdf`, te.filename),
+          h("span", { class: "muted", text: `${te.cases} case(s) · verdict ${te.verdict} · ${te.screenshots} screenshot(s)` }))];
+      if (r.defects.length) rows.push(h("h3", { text: "Defect evidence" }));
+      for (const d of r.defects) {
+        rows.push(h("div", { style: "margin-top:8px" },
+          h("div", {}, h("b", { text: d.title }),
+            h("span", { class: "muted", text: ` · ${d.status_label} · ${d.images} screenshot(s)` })),
+          h("div", { class: "row", style: "margin-top:4px" },
+            btn("Defect-evidence PDF", `/api/tasks/${t.id}/reports/defect-${d.card_id}.pdf`, d.filename),
+            btn("Jira-ready defect PDF", `/api/tasks/${t.id}/reports/defect-${d.card_id}-jira.pdf`, d.filename))));
+      }
+      if (r.defects_note) rows.push(h("p", { class: "muted", text: r.defects_note }));
+      rows.push(h("div", { class: "row", style: "margin-top:10px" },
+        btn("Evidence pack (.zip)", `/api/tasks/${t.id}/reports/evidence-pack.zip`, pk.filename),
+        h("span", { class: "muted", text: `${pk.files} file(s) · ${pk.screenshots} screenshot(s) in step order`
+          + (pk.excluded ? ` · ${pk.excluded} large file(s) stay in the app only` : "") })));
+      fill(box, ...rows);
+    } catch (e) { fill(box, h("p", { class: "muted", text: `Reports unavailable: ${e.message}` })); }
+  })();
+  return panel(h("h2", { text: "Reports" }),
+    h("p", { class: "muted", style: "margin-top:0", text: "The documents for this run — test evidence, one evidence PDF per recorded defect, and the evidence pack — generated from the run's own records when you click. The Jira-ready variants are scrubbed of run IDs, agent names and internal references, and are only served after the banned-term scan of the finished PDF comes back clean; if the scan finds anything, the download is refused and the reason is shown here." }),
+    box, status);
+}
+
 async function runDetail(view, id) {
   const s = await api("GET", `/api/tasks/${id}`);
   const t = s.task;
@@ -430,6 +491,7 @@ async function runDetail(view, id) {
         h("a", { href: `/api/tasks/${t.id}/test-record.md` }, h("button", { text: "Test record" })),
         h("button", { text: "Run pending work", onclick: () => act(() => api("POST", "/api/dispatcher/run", { show_browser: S.showBrowser }), "Dispatcher started") }))),
     flowPanel(s.flow),
+    reportsPanel(t),
     h("div", { class: "grid g4", id: "flow-verdict" },
       panel(h("div", { class: "stat-label", text: "Passed" }), h("div", { class: "stat", style: "color:var(--pass)", text: c.passed })),
       panel(h("div", { class: "stat-label", text: "Failed" }), h("div", { class: "stat", style: "color:var(--fail)", text: c.failed })),
