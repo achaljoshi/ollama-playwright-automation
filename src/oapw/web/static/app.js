@@ -317,6 +317,29 @@ function plainTitle(i, items) {
   return (words[i.agent] || (() => i.title))();
 }
 
+// The run's journey as a flow (R1): seven stages in plain words, each with its state and a
+// one-line summary, derived server-side from the run's own records (oapw.team.flow). Clicking a
+// stage scrolls to the part of the page that holds its detail.
+const FLOW_STATES = { done: ["Done", "passed"], in_progress: ["In progress", "running"],
+  waiting: ["Waiting for you", "unverified"], blocked: ["Blocked", "failed"],
+  not_started: ["Not started", "none"], not_recorded: ["Not recorded", "none"] };
+const FLOW_ANCHORS = { readiness: "flow-cases", design: "flow-cases", approval: "flow-decisions",
+  execution: "flow-cases", evidence_review: "flow-evidence", verdict: "flow-verdict", defects: "flow-decisions" };
+
+function flowPanel(flow) {
+  if (!flow || !flow.stages) return null;
+  const box = (st) => {
+    const [label, cls] = FLOW_STATES[st.state] || FLOW_STATES.not_recorded;
+    return h("div", { class: "fstage", title: "Go to the detail for this stage",
+      onclick: () => { const el = document.getElementById(FLOW_ANCHORS[st.key]); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); } },
+      h("div", { class: "row spread" }, h("b", { text: st.title }), verdict(cls, label)),
+      h("div", { class: "muted", style: "font-size:12px;margin-top:4px", text: st.summary }));
+  };
+  return panel(h("h2", { text: "How this run went" }),
+    h("p", { class: "muted", style: "margin-top:0", text: "The story's journey, stage by stage — from the run's own records. “Not recorded” means the app holds no record of that stage (it may have happened outside the app). Click a stage to jump to its detail." }),
+    h("div", { class: "flow" }, ...flow.stages.flatMap((st, n) => n ? [h("div", { class: "farrow", text: "→" }), box(st)] : [box(st)])));
+}
+
 async function runDetail(view, id) {
   const s = await api("GET", `/api/tasks/${id}`);
   const t = s.task;
@@ -336,23 +359,26 @@ async function runDetail(view, id) {
         h("a", { href: `/api/tasks/${t.id}/junit.xml` }, h("button", { text: "JUnit XML" })),
         h("a", { href: `/api/tasks/${t.id}/test-record.md` }, h("button", { text: "Test record" })),
         h("button", { text: "Run pending work", onclick: () => act(() => api("POST", "/api/dispatcher/run", { show_browser: S.showBrowser }), "Dispatcher started") }))),
-    h("div", { class: "grid g4" },
+    flowPanel(s.flow),
+    h("div", { class: "grid g4", id: "flow-verdict" },
       panel(h("div", { class: "stat-label", text: "Passed" }), h("div", { class: "stat", style: "color:var(--pass)", text: c.passed })),
       panel(h("div", { class: "stat-label", text: "Failed" }), h("div", { class: "stat", style: "color:var(--fail)", text: c.failed })),
       panel(h("div", { class: "stat-label", text: "Unverified" }), h("div", { class: "stat", style: "color:var(--warn)", text: c.unverified })),
       panel(h("div", { class: "stat-label", text: "In progress / blocked" }), h("div", { class: "stat", text: `${c.open} / ${c.blocked}` }))),
-    openCards.length ? panel(h("h2", { text: "Waiting for your answer" }), ...openCards.map((card) => {
+    openCards.length ? h("div", { id: "flow-decisions" }, panel(h("h2", { text: "Waiting for your answer" }), ...openCards.map((card) => {
       const from = items.filter((i) => i.agent === card.agent && i.target === card.item_id);
       const stale = from.length && from.every((i) => i.outdated);
       return h("div", {}, stale ? h("p", { class: "warn-note", text: `⚠ Based on an earlier attempt: ${card.item_id} was run again after this was drafted. Probably out of date: reject it unless the latest result below also failed.` }) : null,
         cardView(card, () => runDetail(view, id)));
-    })) : null,
+    }))) : null,
     t.plan && t.plan.focus ? panel(h("h3", { text: "Plan" }), h("p", { text: t.plan.focus }),
       h("div", { class: "row" }, ...(t.plan.types || []).map((x) => h("span", { class: "chip", text: x })),
         ...(t.plan.kb_sources || []).slice(0, 6).map((x) => h("span", { class: "chip kb", text: "KB: " + x })))) : null,
-    testCasesPanel(s.record, (itemId) => { S.selItem = itemId; runDetail(view, id); }, () => runDetail(view, id)),
-    pipelinePanel(items, () => runDetail(view, id)),
-    itemDetail(items.find((i) => i.id === S.selItem), items),
+    h("div", { id: "flow-cases" }, testCasesPanel(s.record, (itemId) => { S.selItem = itemId; runDetail(view, id); }, () => runDetail(view, id))),
+    h("details", { class: "boardfold", ...(S.boardOpen ? { open: true } : {}) },
+      h("summary", { text: "Advanced — agent work board", onclick: () => { S.boardOpen = !S.boardOpen; } }),
+      pipelinePanel(items, () => runDetail(view, id))),
+    h("div", { id: "flow-evidence" }, itemDetail(items.find((i) => i.id === S.selItem), items)),
     panel(h("details", {}, h("summary", { text: `History (${s.events.length} events)` }),
       h("table", {}, ...s.events.map((e) => h("tr", {}, h("td", { class: "mono muted", text: time(e.ts) }), h("td", { class: "mono", text: e.item_id }),
         h("td", { text: e.actor }), h("td", { text: e.kind }), h("td", { class: "muted", text: e.detail }))))))

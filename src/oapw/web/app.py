@@ -510,6 +510,11 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
         def with_record(tid: str) -> dict:
             s = task_summary(tid)
             s["record"] = test_record(tid, s)
+            try:   # the run-flow stepper (R1): derived from the same records, never blocks the page
+                from oapw.team import flow
+                s["flow"] = flow.run_flow(tid, s, s["record"])
+            except Exception:
+                s["flow"] = None
             return s
         try:
             return await asyncio.to_thread(with_record, task_id.upper())

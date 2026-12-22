@@ -75,6 +75,12 @@ tr.click { cursor: pointer; } tr.click:hover { background: var(--soft); }
 .banner { padding: 10px 14px; border-radius: 10px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
 .banner.danger { background: #fee2e2; color: #7f1d1d; border: 1px solid #fecaca; }
 .banner.note { background: var(--soft); border: 1px solid var(--line); }
+.flow { display: flex; gap: 4px; flex-wrap: wrap; align-items: stretch; }
+.fstage { flex: 1; min-width: 128px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 8px; cursor: pointer; }
+.fstage:hover { border-color: var(--brand); }
+.farrow { align-self: center; color: var(--muted); font-size: 15px; }
+.boardfold { margin: 0 0 14px; }
+.boardfold > summary { font-size: 15px; font-weight: 600; padding: 6px 0; }
 .pipeline { display: flex; gap: 8px; flex-wrap: wrap; align-items: stretch; }
 .stage { flex: 1; min-width: 150px; background: var(--soft); border-radius: 10px; padding: 8px; }
 .stage h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
