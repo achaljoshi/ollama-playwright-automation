@@ -372,7 +372,32 @@ def run_flow(task_id: str, summary: dict | None = None, record: dict | None = No
             if not d.get("task_id") and d.get("id") not in have and ref in f"{d.get('title', '')} {d.get('body', '')}":
                 cards.append(d)
     design = load_design(ref) if ref else None
-    return build_flow(task, s.get("items") or [], cards, rec, design, filed_for(task_id))
+    out = build_flow(task, s.get("items") or [], cards, rec, design, filed_for(task_id))
+    # A stored testing outcome (R5) wins over this stage's derivation: it is the
+    # run's official result — worked out at closure, backfilled, or set by the
+    # owner (whose verdict for a Muse-session run may live outside the app).
+    try:
+        from oapw.team import outcomes
+        stored = outcomes.stored_outcome(task_id)
+    except Exception:
+        stored = None
+    if stored:
+        state = {"pass": "done", "fail": "done", "partial": "done", "unverified": "done",
+                 "in_progress": "in_progress", "not_recorded": "not_recorded"}[stored["outcome"]]
+        summary = f"{stored['label']} — {stored['tally']}." if stored["tally"] else f"{stored['label']}."
+        closure = (task.get("plan") or {}).get("closure") or {}
+        if closure.get("tally"):
+            when = str(closure.get("closed_at", ""))[:10]
+            summary += f" Closure recorded {when}: {closure['tally']}." if when else \
+                f" Closure recorded: {closure['tally']}."
+        if stored["provenance"] == "manual":
+            summary += " (Outcome set by you.)"
+        verdict = next(s for s in out["stages"] if s["key"] == "verdict")
+        verdict.update(state=state, summary=summary,
+                       counts={"passed": stored["counts"].get("passed", 0),
+                               "failed": stored["counts"].get("failed", 0),
+                               "unverified": stored["counts"].get("unverified", 0)})
+    return out
 
 
 def flow_for_task(task_id: str) -> dict[str, Any]:

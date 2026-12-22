@@ -480,16 +480,23 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     @app.get("/api/tasks")
     async def list_tasks() -> list:
         need_project()
-        from oapw.team import board
+        from oapw.team import board, outcomes
+        tasks = list(reversed(board.list_tasks()))
+        views = await asyncio.to_thread(outcomes.outcomes_for, [t.id for t in tasks])
         out = []
-        for t in reversed(board.list_tasks()):
+        for t in tasks:
             items = board.list_items(t.id)
-            tests = [i for i in items if i.agent_type in ("functional", "api")]
+            view = views[t.id]
+            counts = view["counts"]
+            # The headline numbers are the testing outcome's counts — every item
+            # type, from the test record (audit F7: this list used to count only
+            # functional/api items, so externally driven runs showed blanks).
             out.append({**t.__dict__, "items": len(items),
-                        "passed": sum(i.verdict == "passed" for i in tests),
-                        "failed": sum(i.verdict == "failed" for i in tests),
-                        "unverified": sum(i.verdict == "unverified" for i in tests),
-                        "running": sum(i.stage in ("running", "queued", "review") for i in items)})
+                        "passed": counts.get("passed", 0),
+                        "failed": counts.get("failed", 0),
+                        "unverified": counts.get("unverified", 0),
+                        "running": sum(i.stage in ("running", "queued", "review") for i in items),
+                        "outcome": view})
         return out
 
     @app.post("/api/tasks")
@@ -517,6 +524,15 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
                 s["flow"] = flow.run_flow(tid, s, s["record"])
             except Exception:
                 s["flow"] = None
+            try:   # the testing outcome (R5): the stored one wins; the page's
+                # outcome editor posts back to /api/tasks/{id}/outcome
+                from oapw.team import outcomes
+                s["outcome"] = outcomes.stored_outcome(tid) or outcomes.derived_view(
+                    tid, s["task"], s.get("items") or [], s["record"])
+                s["outcome_options"] = [{"key": k, "label": label} for k, label in outcomes.OUTCOMES]
+            except Exception:
+                s["outcome"] = None
+                s["outcome_options"] = []
             return s
         try:
             return await asyncio.to_thread(with_record, task_id.upper())

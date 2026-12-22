@@ -253,7 +253,7 @@ async function home(view) {
   const showOutcomes = (rows) => fill(outcomesBox, panel(
     h("div", { class: "row spread" }, h("h2", { text: "Latest story outcomes" }), h("a", { href: "#/runs", text: "All runs →" })),
     rows.length ? h("table", {}, h("tr", {}, ...["Story", "Outcome", "Cases", "Latest run"].map((t) => h("th", { text: t }))),
-      ...rows.map((r) => { const fs = FLOW_STATES[r.verdict_state] || FLOW_STATES.not_recorded; return h("tr", { class: "click", onclick: () => { location.hash = `#/runs/${r.task_id}`; } },
+      ...rows.map((r) => { const fs = (r.outcome && OUTCOME_STATES[r.outcome]) || FLOW_STATES[r.verdict_state] || FLOW_STATES.not_recorded; return h("tr", { class: "click", onclick: () => { location.hash = `#/runs/${r.task_id}`; } },
         h("td", {}, h("b", { text: r.story }), r.title && r.title !== r.story ? h("div", { class: "muted", text: r.title }) : null),
         h("td", {}, verdict(fs[1], fs[0]), h("div", { class: "muted", text: r.verdict_summary })),
         h("td", { text: tally(r) || "—" }),
@@ -336,10 +336,23 @@ async function loadChecklist(box, st) {
   }
 }
 
+// Testing outcomes (R5): what the testing concluded — Pass / Fail / Partial /
+// Unverified / In progress / Not recorded — kept apart from the run's execution
+// status, which only says how the machinery ended. [label, chip class]
+const OUTCOME_STATES = { pass: ["Pass", "passed"], fail: ["Fail", "failed"], partial: ["Partial", "unverified"],
+  unverified: ["Unverified", "unverified"], in_progress: ["In progress", "running"], not_recorded: ["Not recorded", "none"] };
+
+function outcomeChip(o) {
+  if (!o || !o.outcome) return null;
+  const [label, cls] = OUTCOME_STATES[o.outcome] || OUTCOME_STATES.not_recorded;
+  return verdict(cls, label);
+}
+
 function taskRow(t) {
   return h("tr", { class: "click", onclick: () => { location.hash = `#/runs/${t.id}`; } },
     h("td", { class: "mono", text: t.id }), h("td", { text: t.title }), h("td", { text: t.env }),
-    h("td", {}, verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status)),
+    h("td", {}, t.outcome ? outcomeChip(t.outcome) : verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status),
+      h("div", { class: "muted", style: "font-size:11px", text: `execution · ${t.status}` })),
     h("td", {}, t.passed ? verdict("passed", `${t.passed} ✓`) : null, " ", t.failed ? verdict("failed", `${t.failed} ✗`) : null, " ",
       t.unverified ? verdict("unverified", `${t.unverified} ?`) : null, t.running ? h("span", { class: "muted", text: ` ${t.running} in progress` }) : null),
     h("td", { class: "muted", text: time(t.created_at) }));
@@ -349,7 +362,7 @@ function taskRow(t) {
 async function runs(view) {
   const listBox = h("div", {});
   const show = (tasks) => fill(listBox, tasks.length
-    ? h("table", {}, h("tr", {}, ...["Run", "What", "Env", "Status", "Results", "Created"].map((t) => h("th", { text: t }))), ...tasks.map(taskRow))
+    ? h("table", {}, h("tr", {}, ...["Run", "What", "Env", "Outcome", "Results", "Created"].map((t) => h("th", { text: t }))), ...tasks.map(taskRow))
     : h("div", { class: "empty", text: "No runs yet." }));
   show(await api("GET", "/api/tasks"));
   fill(view, h("h1", { text: "Test runs" }), h("p", { class: "sub", text: "Every run, newest first." }),
@@ -409,6 +422,35 @@ function flowPanel(flow) {
   return panel(h("h2", { text: "How this run went" }),
     h("p", { class: "muted", style: "margin-top:0", text: "The story's journey, stage by stage — from the run's own records. “Not recorded” means the app holds no record of that stage (it may have happened outside the app). Click a stage to jump to its detail." }),
     h("div", { class: "flow" }, ...flow.stages.flatMap((st, n) => n ? [h("div", { class: "farrow", text: "→" }), box(st)] : [box(st)])));
+}
+
+// The testing outcome (R5): what this run concluded, apart from how its
+// machinery ended. The select is the owner's word — for runs driven from a
+// Muse session the verdict may live outside the app (a story verified by hand
+// in the product, say), and his setting is stored, provenance-stamped, and
+// never overwritten by the record's own derivation.
+function outcomePanel(s, redraw) {
+  const o = s.outcome;
+  if (!o) return null;
+  const manual = o.provenance === "manual";
+  const sel = h("select", { "aria-label": "Testing outcome" },
+    h("option", { value: "", text: "Work it out from the record", ...(manual ? {} : { selected: true }) }),
+    ...(s.outcome_options || []).map((op) => h("option", { value: op.key, text: op.label,
+      ...(manual && o.outcome === op.key ? { selected: true } : {}) })));
+  sel.addEventListener("change", () => act(
+    () => api("POST", `/api/tasks/${s.task.id}/outcome`, { outcome: sel.value }),
+    sel.value ? "Outcome saved" : "Outcome handed back to the record").then(redraw));
+  const prov = o.stored
+    ? `${o.provenance_label}${o.set_at ? ` · ${time(o.set_at)}` : ""}`
+    : "Worked out from the test record — saved when the run closes";
+  return panel(h("h2", { text: "Testing outcome" }),
+    h("div", { class: "row", style: "gap:10px;flex-wrap:wrap" },
+      outcomeChip(o),
+      o.tally ? h("span", { text: o.tally }) : h("span", { class: "muted", text: "no test results in the record" }),
+      h("span", { class: "muted", text: prov })),
+    h("div", { class: "row", style: "gap:8px;margin-top:8px;flex-wrap:wrap" },
+      h("span", { class: "muted", text: "Set outcome:" }), sel,
+      h("span", { class: "muted", text: "Your setting is never overwritten. “Work it out from the record” hands it back to the test record." })));
 }
 
 // ── Reports from the run (R3): the documents the owner posts to Jira, generated
@@ -485,13 +527,16 @@ async function runDetail(view, id) {
   fill(view, 
     h("div", { class: "row spread" },
       h("div", {}, h("h1", { text: `${t.id} · ${t.title}` }),
-        h("p", { class: "sub" }, `Environment ${t.env} · created ${time(t.created_at)} · `, verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status))),
+        h("p", { class: "sub" }, `Environment ${t.env} · created ${time(t.created_at)} · `,
+          s.outcome ? outcomeChip(s.outcome) : verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status),
+          h("span", { class: "muted", text: ` · execution ${t.status}` }))),
       h("div", { class: "row" },
         h("a", { href: `/api/tasks/${t.id}/report.html` }, h("button", { text: "Download report" })),
         h("a", { href: `/api/tasks/${t.id}/junit.xml` }, h("button", { text: "JUnit XML" })),
         h("a", { href: `/api/tasks/${t.id}/test-record.md` }, h("button", { text: "Test record" })),
         h("button", { text: "Run pending work", onclick: () => act(() => api("POST", "/api/dispatcher/run", { show_browser: S.showBrowser }), "Dispatcher started") }))),
     flowPanel(s.flow),
+    outcomePanel(s, () => runDetail(view, id)),
     reportsPanel(t),
     h("div", { class: "grid g4", id: "flow-verdict" },
       panel(h("div", { class: "stat-label", text: "Passed" }), h("div", { class: "stat", style: "color:var(--pass)", text: c.passed })),

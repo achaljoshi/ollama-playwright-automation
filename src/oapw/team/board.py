@@ -195,6 +195,16 @@ def rollup_task(task_id: str) -> str:
     else:
         status = "done"
     update_task(task_id, status=status)
+    if status in ("done", "failed"):
+        # The run just closed through the board machinery: store its testing
+        # outcome (R5) alongside the execution status. Best-effort — the
+        # outcome store must never break the board, and a manual outcome the
+        # owner set is never overwritten (outcomes._store enforces that).
+        try:
+            from oapw.team import outcomes
+            outcomes.refresh_derived(task_id)
+        except Exception:
+            pass
     return status
 
 

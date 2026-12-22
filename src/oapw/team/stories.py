@@ -91,10 +91,16 @@ async def search(jql: str | None = None, limit: int = 300) -> list[dict[str, Any
 
 
 def _runs_by_story() -> dict[str, list[dict[str, Any]]]:
+    from oapw.team import outcomes
+    stored = outcomes.stored_map()
     out: dict[str, list[dict[str, Any]]] = {}
     for t in reversed(board.list_tasks()):
         if t.source == "jira":
-            out.setdefault(t.source_ref, []).append({"task": t.id, "env": t.env, "status": t.status, "at": t.created_at})
+            view = stored.get(t.id)
+            out.setdefault(t.source_ref, []).append(
+                {"task": t.id, "env": t.env, "status": t.status, "at": t.created_at,
+                 "outcome": view["outcome"] if view else "",
+                 "outcome_label": view["label"] if view else ""})
     return out
 
 

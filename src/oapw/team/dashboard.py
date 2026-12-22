@@ -133,8 +133,13 @@ def latest_task_by_story(tasks: list) -> dict[str, Any]:
     return by_story
 
 
-def build_outcomes(tasks: list, flow_of: Callable[[str], dict], limit: int = 8) -> list[dict[str, Any]]:
-    """One row per story: its newest run + that run's flow verdict. Pure given ``flow_of``."""
+def build_outcomes(tasks: list, flow_of: Callable[[str], dict], limit: int = 8,
+                   outcome_of: Callable[[str], dict | None] | None = None) -> list[dict[str, Any]]:
+    """One row per story: its newest run + that run's verdict. Pure given ``flow_of``.
+
+    A stored testing outcome (R5 — ``outcome_of``) wins over the flow verdict when
+    one exists: it is the run's official result, and for a manual outcome it may
+    record a verdict the app's own record cannot see (a Muse-session run)."""
     latest = sorted(latest_task_by_story(tasks).values(),
                     key=lambda t: (t.created_at, t.id), reverse=True)[:limit]
     rows = []
@@ -144,10 +149,23 @@ def build_outcomes(tasks: list, flow_of: Callable[[str], dict], limit: int = 8) 
             row = {"verdict_state": verdict["state"], "verdict_summary": verdict["summary"],
                    "passed": verdict["counts"].get("passed", 0),
                    "failed": verdict["counts"].get("failed", 0),
-                   "unverified": verdict["counts"].get("unverified", 0)}
+                   "unverified": verdict["counts"].get("unverified", 0),
+                   "outcome": "", "outcome_label": "", "outcome_provenance": ""}
         except Exception:
             row = {"verdict_state": "not_recorded", "passed": 0, "failed": 0, "unverified": 0,
-                   "verdict_summary": "No verdict could be read from this run's record."}
+                   "verdict_summary": "No verdict could be read from this run's record.",
+                   "outcome": "", "outcome_label": "", "outcome_provenance": ""}
+        if outcome_of is not None:
+            try:
+                view = outcome_of(t.id)
+            except Exception:
+                view = None
+            if view:
+                counts = view.get("counts") or {}
+                row.update(outcome=view.get("outcome", ""), outcome_label=view.get("label", ""),
+                           outcome_provenance=view.get("provenance", ""),
+                           passed=counts.get("passed", 0), failed=counts.get("failed", 0),
+                           unverified=counts.get("unverified", 0))
         rows.append({"story": t.source_ref or t.title or t.id, "task_id": t.id,
                      "title": t.title or "", "env": t.env or "", "created_at": t.created_at or "",
                      **row})
@@ -172,7 +190,10 @@ def latest_outcomes(limit: int = 8) -> list[dict[str, Any]]:
     hit = _outcomes_cache.get(slug)
     if hit and time.monotonic() - hit[0] < _OUTCOMES_TTL:
         return hit[1]
-    rows = build_outcomes(board.list_tasks(), flow.run_flow, limit)
+    from oapw.team import outcomes
+    stored = outcomes.stored_map()
+    rows = build_outcomes(board.list_tasks(), flow.run_flow, limit,
+                          outcome_of=lambda tid: stored.get(tid))
     _outcomes_cache[slug] = (time.monotonic(), rows)
     return rows
 

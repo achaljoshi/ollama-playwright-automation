@@ -394,6 +394,23 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    # ── Run outcomes (R5) — the owner's word on what a run concluded ─────────
+
+    @app.post("/api/tasks/{task_id}/outcome")
+    async def task_set_outcome(task_id: str, body: dict = Body(...)) -> dict:
+        h.need_project()
+        from oapw.team import outcomes
+        wanted = (body.get("outcome") or "").strip()
+        try:
+            if wanted:   # set (or correct) the outcome — provenance: manual
+                return await asyncio.to_thread(outcomes.set_manual, task_id.upper(), wanted)
+            # empty = hand it back to the record: drop a manual outcome, if any
+            return await asyncio.to_thread(outcomes.clear_manual, task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.post("/api/ask")
     async def ask(body: dict = Body(...)) -> dict:
         """Enqueue a question for the Ask bridge (answered externally by Muse).

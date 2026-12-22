@@ -246,7 +246,11 @@ async function stories(view, jqlOverride) {
       h("td", {}, h("div", { text: s.summary }), h("div", { class: "muted", style: "font-size:12px", text: `${s.type} · ${s.priority} · ${s.assignee}` })),
       h("td", {}, h("span", { class: "chip", text: s.status })),
       h("td", { class: "muted", text: time(s.updated) }),
-      h("td", {}, last ? h("a", { href: `#/runs/${last.task}` }, verdict(last.status === "done" ? "passed" : last.status === "open" ? "running" : last.status, `${last.task} · ${last.env}`)) : h("span", { class: "muted", text: "not tested" })),
+      h("td", {}, last ? h("a", { href: `#/runs/${last.task}` }, verdict(
+        // The run's testing outcome (R5) when one is stored; the execution status only as a fallback.
+        last.outcome ? ({ pass: "passed", fail: "failed", partial: "unverified", unverified: "unverified", in_progress: "running", not_recorded: "none" })[last.outcome] || "none"
+          : last.status === "done" ? "passed" : last.status === "open" ? "running" : last.status,
+        `${last.task} · ${last.env}` + (last.outcome_label ? ` · ${last.outcome_label}` : ""))) : h("span", { class: "muted", text: "not tested" })),
       h("td", {}, h("div", { class: "row" }, h("button", { class: "small primary", text: "Test this", onclick: () => testKeys([s.key]) }),
         h("button", { class: "small", text: s.type.toLowerCase() === "bug" ? "Re-test" : "Review", onclick: () =>
           act(() => api("POST", s.type.toLowerCase() === "bug" ? "/api/bugs/retest" : "/api/stories/review", { keys: [s.key], env: env.value }),

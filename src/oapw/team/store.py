@@ -170,6 +170,15 @@ CREATE TABLE IF NOT EXISTS defect_register (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS run_outcomes (
+    task_id    TEXT PRIMARY KEY,   -- the run (tasks.id) this outcome belongs to
+    outcome    TEXT NOT NULL,      -- pass | fail | partial | unverified | in_progress | not_recorded
+    provenance TEXT NOT NULL DEFAULT 'derived',   -- derived | manual | backfill
+    counts     TEXT NOT NULL DEFAULT '{}',        -- JSON verdict counts from the test record
+    note       TEXT NOT NULL DEFAULT '',
+    set_by     TEXT NOT NULL DEFAULT '',
+    set_at     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lessons (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL,          -- verdict | not_a_bug | real_bug
