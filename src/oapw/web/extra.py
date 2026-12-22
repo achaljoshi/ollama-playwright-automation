@@ -349,6 +349,32 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
                 "readiness": await asyncio.to_thread(ins.readiness, 7),
                 "traceability": await asyncio.to_thread(ins.traceability)}
 
+    # ── Dashboard panels (R2) — each loads on its own; none touches the KB index ──
+
+    @app.get("/api/dashboard/decisions")
+    async def dashboard_decisions() -> dict:
+        h.need_project()
+        from oapw.team import dashboard
+        return await asyncio.to_thread(dashboard.decisions)
+
+    @app.get("/api/dashboard/outcomes")
+    async def dashboard_outcomes() -> dict:
+        h.need_project()
+        from oapw.team import dashboard
+        return {"rows": await asyncio.to_thread(dashboard.latest_outcomes)}
+
+    @app.get("/api/dashboard/defects")
+    async def dashboard_defects() -> dict:
+        h.need_project()
+        from oapw.team import dashboard
+        return await asyncio.to_thread(dashboard.defect_summary)
+
+    @app.get("/api/dashboard/kb")
+    async def dashboard_kb() -> dict:
+        h.need_project()
+        from oapw.team import dashboard
+        return await asyncio.to_thread(dashboard.kb_health)
+
     @app.post("/api/ask")
     async def ask(body: dict = Body(...)) -> dict:
         """Enqueue a question for the Ask bridge (answered externally by Muse).

@@ -115,14 +115,17 @@ async function loadState() {
   const o = st.ollama || {};
   const dot = (ok, warn) => h("span", { class: "dot " + (ok ? "ok" : warn ? "warn" : "") });
   const cloud = o.provider && o.provider !== "ollama";
+  // Muse-hosted mode (R2/F10): no in-app model exists by design — Muse does the
+  // thinking from outside — so the Ollama lines would be a permanent false alarm.
   fill($("#health"),
-    cloud ? h("a", { href: "#/system", style: "color:inherit" }, dot(o.provider_ok), o.provider_label, o.provider_ok ? "" : ": set it up") : null,
-    cloud ? h("div", {}, dot(o.provider_ok), o.judge_model) : null,
-    o.needed === false ? h("div", {}, dot(true), "Knowledge search: Voyage AI") : null,
-    o.needed === false ? null : o.up ? h("div", {}, dot(true), "Ollama running") : h("a", { href: "#/system", style: "color:inherit" }, dot(false), "Ollama not running: start it"),
-    o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.default_ok), o.default_model) : null,
-    o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.judge_ok, true), o.judge_model, o.judge_ok ? "" : " (fallback)") : null,
-    o.needed !== false && o.up ? h("div", {}, dot(o.embed_ok), o.embed_model) : null,
+    st.claude_hosted ? h("div", {}, dot(true), "Run by Muse — no in-app model to start") : null,
+    st.claude_hosted ? null : cloud ? h("a", { href: "#/system", style: "color:inherit" }, dot(o.provider_ok), o.provider_label, o.provider_ok ? "" : ": set it up") : null,
+    st.claude_hosted ? null : cloud ? h("div", {}, dot(o.provider_ok), o.judge_model) : null,
+    st.claude_hosted ? null : o.needed === false ? h("div", {}, dot(true), "Knowledge search: Voyage AI") : null,
+    st.claude_hosted ? null : o.needed === false ? null : o.up ? h("div", {}, dot(true), "Ollama running") : h("a", { href: "#/system", style: "color:inherit" }, dot(false), "Ollama not running: start it"),
+    st.claude_hosted ? null : o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.default_ok), o.default_model) : null,
+    st.claude_hosted ? null : o.needed !== false && o.up && !cloud ? h("div", {}, dot(o.judge_ok, true), o.judge_model, o.judge_ok ? "" : " (fallback)") : null,
+    st.claude_hosted ? null : o.needed !== false && o.up ? h("div", {}, dot(o.embed_ok), o.embed_model) : null,
     st.jobs.length ? h("div", {}, dot(true, true), `${st.jobs.length} job(s) running`) : null,
   );
   const banner = $("#stop-banner");
@@ -217,11 +220,101 @@ function dispatcherControls() {
   );
 }
 
+// The Dashboard (R2): where things stand, panel by panel. The page paints immediately
+// from the shell state and each panel fills in from its own cheap endpoint — nothing
+// waits on the knowledge-base index (the old home awaited /api/kb/stats before drawing
+// anything, and that call cold-loads Chroma: minutes of blank page after every
+// restart, audit F1). Verdicts come from the R1 run flow, not the task status (F2).
 async function home(view) {
   const st = S.state;
-  const [kb, tasks, project, ins] = await Promise.all([
-    api("GET", "/api/kb/stats").catch(() => ({ total: 0 })), api("GET", "/api/tasks"), api("GET", "/api/project"),
-    api("GET", "/api/insights").catch(() => ({ readiness: [] }))]);
+  const loading = (title) => panel(h("h2", { text: title }), h("div", { class: "muted", text: "Loading…" }));
+  const failed = (title) => panel(h("h2", { text: title }),
+    h("div", { class: "muted", text: "Could not load this just now — refresh the page to try again." }));
+  const decisionsBox = h("div", {}), outcomesBox = h("div", {}), defectsBox = h("div", {}),
+    kbBox = h("div", {}), checkBox = h("div", {});
+  const tally = (r) => [[r.passed, "passed"], [r.failed, "failed"], [r.unverified, "unverified"]]
+    .filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(" · ");
+
+  const showDecisions = (d) => fill(decisionsBox, panel(
+    h("div", { class: "row spread" }, h("h2", { text: "Needs your decision" }), h("a", { href: "#/approvals", text: "Approvals →" })),
+    d.total
+      ? h("p", { class: "muted", text: `${d.total} waiting: ${d.by_kind.map((k) => `${k.count} ${k.label.toLowerCase()}${k.count === 1 ? "" : "s"}`).join(" · ")}` })
+      : h("div", { class: "empty", text: "Nothing is waiting for you." }),
+    ...d.groups.map((g) => h("div", { style: "margin-top:10px" },
+      h("div", {}, h("b", { text: g.story }),
+        h("span", { class: "muted", text: ` — ${g.count} waiting${g.oldest_days ? `, the oldest for ${g.oldest_days} day${g.oldest_days === 1 ? "" : "s"}` : ""}` })),
+      ...g.cards.slice(0, 5).map((c) => h("div", { class: "row", style: "gap:8px;margin-top:4px" },
+        h("span", { class: "chip", text: c.kind_label }),
+        h("a", { href: "#/approvals", text: c.title }),
+        h("span", { class: "muted", text: c.days_waiting ? `waiting ${c.days_waiting}d` : "waiting today" }))),
+      g.cards.length > 5 ? h("div", { class: "muted", style: "margin-top:4px" },
+        `…and ${g.cards.length - 5} more — see `, h("a", { href: "#/approvals", text: "Approvals" })) : null))));
+
+  const showOutcomes = (rows) => fill(outcomesBox, panel(
+    h("div", { class: "row spread" }, h("h2", { text: "Latest story outcomes" }), h("a", { href: "#/runs", text: "All runs →" })),
+    rows.length ? h("table", {}, h("tr", {}, ...["Story", "Outcome", "Cases", "Latest run"].map((t) => h("th", { text: t }))),
+      ...rows.map((r) => { const fs = FLOW_STATES[r.verdict_state] || FLOW_STATES.not_recorded; return h("tr", { class: "click", onclick: () => { location.hash = `#/runs/${r.task_id}`; } },
+        h("td", {}, h("b", { text: r.story }), r.title && r.title !== r.story ? h("div", { class: "muted", text: r.title }) : null),
+        h("td", {}, verdict(fs[1], fs[0]), h("div", { class: "muted", text: r.verdict_summary })),
+        h("td", { text: tally(r) || "—" }),
+        h("td", { class: "muted", text: `${r.task_id} · ${time(r.created_at)}` })); }))
+    : h("div", { class: "empty", text: "No runs yet." })));
+
+  const showDefects = (d) => fill(defectsBox, panel(
+    h("h2", { text: "Defects" }),
+    h("div", { class: "stat", text: d.waiting }),
+    h("div", { class: "muted", text: "defect draft(s) waiting for your decision" }),
+    ...d.waiting_cards.slice(0, 5).map((c) => h("div", { style: "margin-top:6px" },
+      h("a", { href: "#/approvals", text: c.title }), h("span", { class: "muted", text: ` — ${c.story}` }))),
+    h("div", { class: "muted", style: "margin-top:8px", text: `${d.decided} draft(s) already decided · ${d.filed_count} defect(s) filed from the app` }),
+    h("div", { class: "muted", text: "Defects filed outside the app — for example to a staging board — are not recorded here yet." })));
+
+  const showKb = (k) => fill(kbBox, panel(
+    h("div", { class: "row spread" }, h("h2", { text: "Knowledge base & sync" }), h("a", { href: "#/knowledge", text: "Knowledge base →" })),
+    ...(k.warnings || []).map((w) => h("div", { class: "banner note", style: "margin-bottom:8px", text: w })),
+    h("div", { class: "stat", text: k.chunks == null ? "—" : k.chunks.toLocaleString() }),
+    h("div", { class: "muted", text: "chunks of knowledge the tests are designed from" }),
+    ...(k.sources || []).map((s) => h("div", { class: "row", style: "gap:8px;margin-top:6px" },
+      h("b", { text: s.label }),
+      s.ok ? verdict("passed", "synced") : verdict("failed", "did not finish"),
+      h("span", { class: "muted", text: s.last_sync ? `last synced ${time(s.last_sync)}${s.added ? ` · ${s.added} added` : ""}` : "no sync recorded" }))),
+    k.sources && k.sources.length ? null : h("div", { class: "muted", text: "No source has synced yet." })));
+
+  fill(view,
+    h("h1", { text: st.project.name }), h("p", { class: "sub", text: "Where things stand: what needs you, what the latest testing found, and whether the knowledge base is fresh." }),
+    checkBox,
+    decisionsBox, outcomesBox,
+    h("div", { class: "grid g2" }, defectsBox, kbBox),
+    panel(h("h2", { text: "New test run" }), newRunForm()),
+    panel(h("div", { class: "row spread" }, h("h2", { text: "Dispatcher" }), st.auto_dispatch ? verdict("running", "auto-run on") : null),
+      h("p", { class: "muted", text: "Runs queued work one item at a time (one model loaded at a time on this machine)." }), dispatcherControls()),
+  );
+  fill(decisionsBox, loading("Needs your decision"));
+  fill(outcomesBox, loading("Latest story outcomes"));
+  fill(defectsBox, loading("Defects"));
+  fill(kbBox, loading("Knowledge base & sync"));
+
+  const loadDecisions = () => api("GET", "/api/dashboard/decisions").then(showDecisions)
+    .catch(() => fill(decisionsBox, failed("Needs your decision")));
+  const loadOutcomes = () => api("GET", "/api/dashboard/outcomes").then((r) => showOutcomes(r.rows || []))
+    .catch(() => fill(outcomesBox, failed("Latest story outcomes")));
+  loadDecisions(); loadOutcomes();
+  api("GET", "/api/dashboard/defects").then(showDefects).catch(() => fill(defectsBox, failed("Defects")));
+  api("GET", "/api/dashboard/kb").then(showKb).catch(() => fill(kbBox, failed("Knowledge base & sync")));
+  // The getting-started checklist only exists in standalone mode: in Muse-hosted mode
+  // its model-provider step can never complete (no in-app provider by design, F10).
+  if (!st.claude_hosted) loadChecklist(checkBox, st);
+  // Refresh reloads the two panels that change while you watch; the form keeps its input.
+  S.refresh = async () => { loadDecisions(); loadOutcomes(); };
+}
+
+// Standalone mode only (see home): the original getting-started checklist, loaded
+// into its own panel without blocking the rest of the page.
+async function loadChecklist(box, st) {
+  const [kb, tasks, project] = await Promise.all([
+    api("GET", "/api/kb/stats").catch(() => ({ total: 0 })), api("GET", "/api/tasks").catch(() => []),
+    api("GET", "/api/project").catch(() => null)]);
+  if (!project) return;
   const o = st.ollama || {};
   const envsOk = (st.envs || []).length > 0;
   const personasOk = project.personas.length > 0 && project.personas.every((p) => p.has_secret);
@@ -235,34 +328,11 @@ async function home(view) {
     [personasOk, "Add your roles and a test user per role (Users & roles), then verify they can sign in", "#/users"],
     [tasks.length > 0, "Run your first test: pick a story on the Stories page, or type one below", "#/stories"],
   ];
-  const readiness = (ins.readiness || []).length ? panel(h("div", { class: "row spread" }, h("h2", { text: "Release readiness (last 7 days)" }), h("a", { href: "#/insights", text: "Insights →" })),
-    h("div", { class: "grid g4" }, ...ins.readiness.map((r) => h("div", { class: "stage" },
-      h("div", { class: "row spread" }, h("b", { text: r.env }), verdict(r.call === "ready" ? "passed" : r.call === "at risk" ? "unverified" : "failed", r.call)),
-      h("div", { class: "muted", text: `${r.passed}/${r.cases} passing · ${r.failed} failing · ${r.unclear} unclear` }),
-      r.open_bug_drafts ? h("div", { class: "muted", text: `${r.open_bug_drafts} bug draft(s) waiting` }) : null)))) : null;
-  const recentBox = h("div", {});
-  const showRecent = (list) => fill(recentBox, list.length
-    ? h("table", {}, h("tr", {}, ...["Run", "What", "Env", "Status", "Results", "Created"].map((t) => h("th", { text: t }))), ...list.slice(0, 8).map(taskRow))
-    : h("div", { class: "empty", text: "No runs yet." }));
-  showRecent(tasks);
-  fill(view,
-    h("h1", { text: st.project.name }), h("p", { class: "sub", text: "Tell the team what to test; it plans, tests, reviews and asks you when it needs a decision." }),
-    checklist.some(([ok]) => !ok) ? panel(h("h2", { text: "Getting started" }),
+  if (checklist.some(([ok]) => !ok)) {
+    fill(box, panel(h("h2", { text: "Getting started" }),
       h("ol", { class: "steps" }, ...checklist.map(([ok, text, href]) =>
-        h("li", { class: ok ? "done" : "" }, href && !ok ? h("a", { href, text }) : text)))) : null,
-    panel(h("h2", { text: "New test run" }), newRunForm()),
-    readiness,
-    h("div", { class: "grid g4" },
-      panel(h("div", { class: "stat-label", text: "Knowledge base" }), h("div", { class: "stat", text: (kb.total || 0).toLocaleString() }), h("div", { class: "muted", text: "documents" })),
-      panel(h("div", { class: "stat-label", text: "Test runs" }), h("div", { class: "stat", text: tasks.length }), h("div", { class: "muted", text: `${tasks.filter((t) => t.status === "open").length} in progress` })),
-      panel(h("div", { class: "stat-label", text: "Waiting for you" }), h("div", { class: "stat", text: st.open_cards || 0 }), h("a", { href: "#/approvals", text: "Approvals →" })),
-      panel(h("div", { class: "stat-label", text: "Environments" }), h("div", { class: "stat", text: (st.envs || []).length }), h("div", { class: "muted", text: (st.envs || []).join(", ") || "none" }))),
-    panel(h("div", { class: "row spread" }, h("h2", { text: "Dispatcher" }), st.auto_dispatch ? verdict("running", "auto-run on") : null),
-      h("p", { class: "muted", text: "Runs queued work one item at a time (one model loaded at a time on this machine)." }), dispatcherControls()),
-    panel(h("div", { class: "row spread" }, h("h2", { text: "Recent runs" }), h("a", { href: "#/runs", text: "All runs →" })), recentBox),
-  );
-  // Only the live list refreshes: the form keeps what you typed and picked.
-  S.refresh = async () => showRecent(await api("GET", "/api/tasks"));
+        h("li", { class: ok ? "done" : "" }, href && !ok ? h("a", { href, text }) : text)))));
+  }
 }
 
 function taskRow(t) {

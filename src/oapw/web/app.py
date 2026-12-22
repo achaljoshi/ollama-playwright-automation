@@ -245,10 +245,12 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     async def state() -> dict[str, Any]:
         from oapw.team import approvals
         from oapw.team.store import stop_file
+        from oapw.web import system as sysmod
         p = projects.current()
         out: dict[str, Any] = {
             "project": {"slug": p.slug, "name": p.name} if p else None,
             "projects": [{"slug": x.slug, "name": x.name} for x in projects.list_projects()],
+            "claude_hosted": sysmod.claude_hosted(),
             "ollama": await ollama_state(),
             "jobs": [j.view(with_log=False) for j in jobs.running()],
             "auto_dispatch": bool(jobs.running("auto-dispatch")),

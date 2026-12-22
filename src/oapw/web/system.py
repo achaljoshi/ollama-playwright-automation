@@ -128,6 +128,27 @@ def ollama_needed() -> bool:
     return registry.is_local() or backend() == "ollama"
 
 
+def claude_hosted() -> bool:
+    """True when this install is run the Muse-hosted way (audit F10).
+
+    The condition is the actual one, since the app has no mode flag: no in-app LLM
+    provider has been chosen (the registry still sits on its local default) *and*
+    the Muse host's sync folder exists under OAPW_HOME — ``muse/status.json`` is
+    written by the Muse-side sync pipeline (scripts/muse/sync_kb.py) and only
+    exists when Muse runs the knowledge base and the agents from outside. In
+    that mode no in-app model exists by design, so the "start Ollama" warning and
+    the model-provider checklist step would be permanent false alarms.
+    """
+    from oapw.llm import registry
+    from oapw.project import profile
+    if registry.current() != "ollama":
+        return False
+    try:
+        return (profile.home() / "muse" / "status.json").is_file()
+    except Exception:
+        return False
+
+
 def is_macos() -> bool:
     return platform.system() == "Darwin"
 
