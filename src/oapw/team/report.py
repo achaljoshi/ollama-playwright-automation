@@ -40,11 +40,10 @@ def _review_for(items: list[board.WorkItem], target_id: str, old: dict[str, str]
     return "", []
 
 
-def task_summary(task_id: str) -> dict[str, Any]:
-    task = board.get_task(task_id)
-    if task is None:
-        raise KeyError(task_id)
-    items = board.list_items(task_id)
+def _item_views(items: list[board.WorkItem]) -> list[dict[str, Any]]:
+    """The page-ready view of every work item in a run (criteria, evidence,
+    review verdicts folded in). One builder for the run summary and for the
+    R11 paging endpoints, so a paged item looks exactly like an unpaged one."""
     old = board.outdated(items)
     out_items = []
     for it in items:
@@ -87,6 +86,15 @@ def task_summary(task_id: str) -> dict[str, Any]:
             "started_at": it.started_at, "finished_at": it.finished_at, "outdated": old.get(it.id, ""),
             "spec_phase": it.spec.get("phase", ""),
         })
+    return out_items
+
+
+def task_summary(task_id: str) -> dict[str, Any]:
+    task = board.get_task(task_id)
+    if task is None:
+        raise KeyError(task_id)
+    items = board.list_items(task_id)
+    out_items = _item_views(items)
     tests = [i for i in out_items if i["agent"] in TESTING and i["agent"] != "smoke"]
     counts = {v: sum(1 for i in tests if i["verdict"] == v) for v in ("passed", "failed", "unverified")}
     counts["open"] = sum(1 for i in tests if i["stage"] not in ("done", "failed", "blocked"))
@@ -94,6 +102,54 @@ def task_summary(task_id: str) -> dict[str, Any]:
     cards = [c.__dict__ for c in approvals.list_cards() if c.task_id == task_id]
     return {"task": task.__dict__, "items": out_items, "counts": counts, "cards": cards,
             "events": board.events(task_id)}
+
+
+# ── Run-detail paging (R11): the run page loads items and events in pages ────
+#
+# A big run (T19: 501 items, 2,013 events) used to ship every item — criteria,
+# evidence lists and all — in the one run-detail payload (2.5 MB measured).
+# The summary now carries the first page of items and the latest events page;
+# these helpers serve the rest. Views are still built in full server-side
+# (the flow, outcome and record derivations need them all) — only the
+# *payload* is paged.
+
+ITEMS_PAGE = 100
+EVENTS_PAGE = 200
+MAX_PAGE = 500
+
+
+def _page(offset: int, limit: int, total: int) -> tuple[int, int]:
+    return max(0, offset), max(1, min(limit, MAX_PAGE))
+
+
+def task_items(task_id: str, offset: int = 0, limit: int = ITEMS_PAGE) -> dict[str, Any]:
+    """One page of a run's item views, with the run's total."""
+    if board.get_task(task_id) is None:
+        raise KeyError(task_id)
+    views = _item_views(board.list_items(task_id))
+    offset, limit = _page(offset, limit, len(views))
+    return {"items": views[offset:offset + limit], "total": len(views),
+            "offset": offset, "limit": limit}
+
+
+def task_item(task_id: str, item_id: str) -> dict[str, Any] | None:
+    """One item's view (the page fetches it when a case links to an item that
+    is not in the pages loaded so far). None when the run has no such item."""
+    if board.get_task(task_id) is None:
+        raise KeyError(task_id)
+    wanted = item_id.upper()
+    return next((v for v in _item_views(board.list_items(task_id)) if v["id"] == wanted), None)
+
+
+def task_events(task_id: str, offset: int = 0, limit: int = EVENTS_PAGE) -> dict[str, Any]:
+    """One page of a run's events (offset walks back from the newest), with
+    the run's total."""
+    if board.get_task(task_id) is None:
+        raise KeyError(task_id)
+    total = board.event_count(task_id)
+    offset, limit = _page(offset, limit, total)
+    return {"events": board.events(task_id, limit=limit, offset=offset),
+            "total": total, "offset": offset, "limit": limit}
 
 
 # ── Test record: what was designed for the story, what ran, and the evidence ─────

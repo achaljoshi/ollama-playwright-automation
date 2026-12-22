@@ -170,6 +170,12 @@ CREATE TABLE IF NOT EXISTS defect_register (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS card_triage (
+    card_id TEXT PRIMARY KEY,   -- the approval card this triage state steers
+    state   TEXT NOT NULL DEFAULT '',   -- held | superseded | '' (owner cleared it: live again)
+    note    TEXT NOT NULL DEFAULT '',
+    set_at  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS run_outcomes (
     task_id    TEXT PRIMARY KEY,   -- the run (tasks.id) this outcome belongs to
     outcome    TEXT NOT NULL,      -- pass | fail | partial | unverified | in_progress | not_recorded

@@ -5,7 +5,8 @@
    input before generating any tags, so answer text still cannot inject markup. */
 "use strict";
 
-const S = { state: null, refresh: null, selItem: null, showBrowser: false, jobWatch: null };
+const S = { state: null, refresh: null, selItem: null, showBrowser: false, jobWatch: null,
+  itemsAll: null, itemsTask: null, eventsAll: null, eventsTask: null };
 const TESTING = ["functional", "api", "exploratory", "accessibility", "performance", "visual", "security", "cross_browser", "access",
   "data_access", "contract", "responsive", "email_check", "localization", "load"];
 const TYPE_CHOICES = [
@@ -112,6 +113,7 @@ async function loadState() {
   );
   const badge = $("#cards-badge");
   badge.hidden = !st.open_cards; badge.textContent = st.open_cards || "";
+  foldNav(st);
   const o = st.ollama || {};
   const dot = (ok, warn) => h("span", { class: "dot " + (ok ? "ok" : warn ? "warn" : "") });
   const cloud = o.provider && o.provider !== "ollama";
@@ -139,6 +141,43 @@ $("#project-pick").addEventListener("change", (e) => {
   if (!e.target.value) return;
   act(() => api("POST", `/api/projects/${e.target.value}/activate`), "Project switched").then(() => { loadState(); route(); });
 });
+
+// Fold genuinely-empty subsystems into a "More tools" nav group (R8): only in the
+// Muse-hosted model, only while the subsystem holds no rows, and reversibly — the
+// links keep working from the group, and a link returns to its place the moment its
+// subsystem has data. Runs on every state refresh, so it must be idempotent.
+const FOLD_DEFS = [
+  ["schedules", (t) => (t.schedules || 0) === 0 && (t.deploys || 0) === 0],
+  ["compare", (t) => (t.compare || 0) === 0],
+];
+function foldNav(st) {
+  const nav = $("#nav");
+  if (!nav) return;
+  let group = nav.querySelector(".nav-more");
+  const tools = st.tools || {};
+  for (const [key, isEmpty] of FOLD_DEFS) {
+    const link = nav.querySelector(`a[data-fold="${key}"]`);
+    if (!link) continue;
+    if (!link.dataset.home) {          // remember where the link lives when unfolded
+      link.dataset.home = "1";
+      link._homeParent = link.parentElement;
+      link._homeNext = link.nextElementSibling;
+    }
+    if (st.claude_hosted && isEmpty(tools)) {
+      if (!group) {
+        group = h("div", { class: "nav-more" },
+          h("span", { class: "nav-group", text: "More tools" }),
+          h("div", { class: "nav-note", text: "These fill when runs are executed inside the app; current runs are Muse-hosted." }));
+        nav.append(group);
+      }
+      if (link.parentElement !== group) group.append(link);
+    } else if (link.parentElement !== link._homeParent) {
+      const next = link._homeNext && link._homeNext.parentElement === link._homeParent ? link._homeNext : null;
+      link._homeParent.insertBefore(link, next);
+    }
+  }
+  if (group && !group.querySelector("a")) group.remove();
+}
 
 // ── Router ───────────────────────────────────────────────────────────────────
 const VIEWS = { "": home, runs, approvals, setup, activity, projects };   // pages2.js adds the rest
@@ -199,7 +238,7 @@ function newRunForm(onDone) {
   return h("div", {},
     h("div", { class: "row" }, title, field("Environment", env), go),
     h("div", { class: "row", style: "margin-top:10px" }, h("span", { class: "muted", text: "Limit to:" }), chips,
-      h("span", { class: "muted", text: "(none = the orchestrator decides)" }),
+      h("span", { class: "muted", text: "(none = the team decides)" }),
       h("label", { class: "row", style: "margin-left:auto" }, show, "Show the browser while testing")),
     h("div", { class: "row", style: "margin-top:8px" }, dataBox));
 }
@@ -349,10 +388,13 @@ function outcomeChip(o) {
 }
 
 function taskRow(t) {
+  const lead = storyLead(t);
   return h("tr", { class: "click", onclick: () => { location.hash = `#/runs/${t.id}`; } },
-    h("td", { class: "mono", text: t.id }), h("td", { text: t.title }), h("td", { text: t.env }),
+    h("td", {}, h("b", { text: lead }),
+      lead !== t.title && t.title ? h("div", { class: "muted", style: "font-size:11px", text: t.title }) : null),
+    h("td", { class: "mono", text: t.id }), h("td", { text: t.env }),
     h("td", {}, t.outcome ? outcomeChip(t.outcome) : verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status),
-      h("div", { class: "muted", style: "font-size:11px", text: `execution · ${t.status}` })),
+      h("div", { class: "muted", style: "font-size:11px", title: "How the run's machinery ended — the outcome chip is the testing result", text: `execution · ${t.status}` })),
     h("td", {}, t.passed ? verdict("passed", `${t.passed} ✓`) : null, " ", t.failed ? verdict("failed", `${t.failed} ✗`) : null, " ",
       t.unverified ? verdict("unverified", `${t.unverified} ?`) : null, t.running ? h("span", { class: "muted", text: ` ${t.running} in progress` }) : null),
     h("td", { class: "muted", text: time(t.created_at) }));
@@ -362,7 +404,7 @@ function taskRow(t) {
 async function runs(view) {
   const listBox = h("div", {});
   const show = (tasks) => fill(listBox, tasks.length
-    ? h("table", {}, h("tr", {}, ...["Run", "What", "Env", "Outcome", "Results", "Created"].map((t) => h("th", { text: t }))), ...tasks.map(taskRow))
+    ? h("table", {}, h("tr", {}, ...["Story", "Run", "Env", "Outcome", "Results", "Created"].map((t) => h("th", { text: t }))), ...tasks.map(taskRow))
     : h("div", { class: "empty", text: "No runs yet." }));
   show(await api("GET", "/api/tasks"));
   fill(view, h("h1", { text: "Test runs" }), h("p", { class: "sub", text: "Every run, newest first." }),
@@ -376,6 +418,44 @@ const LANES = [["1 · Plan", "read the story, design the test cases", ["orchestr
   ["4 · Quality checks", "accessibility, speed, security…", ["accessibility", "performance", "visual", "security", "access", "data_access", "responsive", "localization", "load"]],
   ["5 · Double-check", "a second agent checks each result", ["reviewer", "server_logs"]],
   ["6 · Follow-up", "bug drafts, learning, automation", ["curator", "bug_reporter", "auditor", "automation", "coverage", "tms_sync"]]];
+
+// ── Plain language (R6): agents are people with roles, stories lead, codes follow ──
+// Wherever the UI presents an agent as a person it shows the role, not the internal
+// agent id (the id stays in the tooltip). Unknown ids fall back to spaced words.
+const AGENT_ROLES = { orchestrator: "Planner", test_designer: "Test designer", story_reviewer: "Story reviewer",
+  smoke: "Environment checker", test_data: "Test data preparer", functional: "Tester", api: "Tester",
+  cross_browser: "Tester", exploratory: "Explorer", reviewer: "Reviewer", server_logs: "Log reader",
+  curator: "Curator", bug_reporter: "Bug reporter", claude_bug_reporter: "Bug reporter",
+  claude_code_designer: "Test designer", auditor: "Auditor", automation: "Automation writer",
+  coverage: "Coverage analyst", tms_sync: "Test-management sync", bug_retester: "Bug retester",
+  accessibility: "Accessibility checker", performance: "Performance checker", visual: "Visual checker",
+  security: "Security checker", access: "Access checker", data_access: "Data-access checker",
+  contract: "Contract checker", responsive: "Responsive checker", localization: "Language checker",
+  load: "Load checker", email_check: "Email checker", owner: "Owner", system: "System" };
+function roleName(agent) { return AGENT_ROLES[agent] || String(agent || "").replace(/_/g, " "); }
+
+// "3 days ago" for an ISO timestamp; "" when there is nothing to show.
+function agoText(iso) {
+  if (!iso) return "";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const mins = Math.max(0, Math.round((Date.now() - then) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs} hour${hrs === 1 ? "" : "s"} ago`;
+  const days = Math.round(hrs / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+// Story-first heading (R6): "CH-5185 — <title>" when the run's source is a story key
+// and its title is more than the key itself; otherwise the title as it stands.
+function storyLead(t) {
+  const key = (t.source_ref || "").trim();
+  if (key && /^[A-Z][A-Z0-9]+-\d+$/.test(key) && t.title && t.title !== key && !t.title.startsWith(key))
+    return `${key} — ${t.title}`;
+  return t.title || key || t.id;
+}
 
 // What a work item did, in plain words (its id and agent are shown small underneath).
 function plainTitle(i, items) {
@@ -517,23 +597,72 @@ function reportsPanel(t) {
 async function runDetail(view, id) {
   const s = await api("GET", `/api/tasks/${id}`);
   const t = s.task;
-  const items = s.items;
+  // R11: the payload carries only the first page of items; pages accumulate here so
+  // the board, the case links and the item detail can reach every item without the
+  // page ever shipping them all at once. The accumulation is keyed by run and only
+  // grows, so it survives the 4-second auto-refresh redraws.
+  if (S.itemsTask !== t.id) { S.itemsTask = t.id; S.itemsAll = []; S.eventsTask = t.id; S.eventsAll = null; }
+  const seenIds = new Set(S.itemsAll.map((i) => i.id));
+  for (const it of s.items) if (!seenIds.has(it.id)) { S.itemsAll.push(it); seenIds.add(it.id); }
+  const items = S.itemsAll;
+  const itemsTotal = s.items_total ?? items.length;
+  const loadMoreItems = async () => {
+    const page = await api("GET", `/api/tasks/${t.id}/items?offset=${items.length}&limit=100`);
+    const have = new Set(items.map((i) => i.id));
+    for (const it of page.items) if (!have.has(it.id)) items.push(it);
+    await runDetail(view, id);
+  };
+  // A case link can point at an item beyond the loaded pages: fetch just that item.
+  const selectItem = async (itemId) => {
+    if (!items.find((i) => i.id === itemId)) {
+      try {
+        const one = await api("GET", `/api/tasks/${t.id}/items/${itemId}`);
+        if (one && one.id) items.push(one);
+      } catch (e) { /* superseded or gone: the redraw shows what exists */ }
+    }
+    S.selItem = itemId;
+    await runDetail(view, id);
+  };
   if (!S.selItem || !items.find((i) => i.id === S.selItem)) {
     const firstTest = items.find((i) => TESTING.includes(i.agent)) || items[0];
     S.selItem = firstTest ? firstTest.id : null;
   }
   const c = s.counts;
   const openCards = s.cards.filter((x) => x.status === "open");
-  fill(view, 
+  // Events arrive as the latest page; "Show all" walks the paging endpoint back
+  // through the whole history and refills only this panel.
+  const events = S.eventsAll && S.eventsTask === t.id ? S.eventsAll : s.events;
+  const eventsTotal = s.events_total ?? events.length;
+  const eventsBox = h("div", {});
+  const renderEvents = (list) => fill(eventsBox, h("table", {}, ...list.map((e) => h("tr", {},
+    h("td", { class: "mono muted", text: time(e.ts) }), h("td", { class: "mono", text: e.item_id }),
+    h("td", { title: e.actor, text: roleName(e.actor) }), h("td", { text: e.kind }),
+    h("td", { class: "muted", text: e.detail })))));
+  renderEvents(events);
+  const evSummary = h("summary", { text: `History (${events.length} of ${eventsTotal} events)` });
+  const showAllEvents = async () => {
+    let list = [];
+    let offset = 0;
+    while (list.length < eventsTotal) {
+      const page = await api("GET", `/api/tasks/${t.id}/events?offset=${offset}&limit=500`);
+      if (!page.events.length) break;
+      list = [...page.events, ...list];
+      offset += page.events.length;
+    }
+    S.eventsAll = list; S.eventsTask = t.id;
+    renderEvents(list);
+    evSummary.textContent = `History (${list.length} of ${eventsTotal} events)`;
+  };
+  fill(view,
     h("div", { class: "row spread" },
-      h("div", {}, h("h1", { text: `${t.id} · ${t.title}` }),
-        h("p", { class: "sub" }, `Environment ${t.env} · created ${time(t.created_at)} · `,
+      h("div", {}, h("h1", { text: storyLead(t) }),
+        h("p", { class: "sub" }, `Run ${t.id} · Environment ${t.env} · created ${time(t.created_at)} · `,
           s.outcome ? outcomeChip(s.outcome) : verdict(t.status === "done" ? "passed" : t.status === "open" ? "running" : t.status, t.status),
-          h("span", { class: "muted", text: ` · execution ${t.status}` }))),
+          h("span", { class: "muted", title: "How the run's machinery ended — the outcome chip is the testing result", text: ` · execution ${t.status}` }))),
       h("div", { class: "row" },
-        h("a", { href: `/api/tasks/${t.id}/report.html` }, h("button", { text: "Download report" })),
-        h("a", { href: `/api/tasks/${t.id}/junit.xml` }, h("button", { text: "JUnit XML" })),
-        h("a", { href: `/api/tasks/${t.id}/test-record.md` }, h("button", { text: "Test record" })),
+        h("a", { href: `/api/tasks/${t.id}/report.html` }, h("button", { text: "Download report", title: "The run's full HTML report" })),
+        h("a", { href: `/api/tasks/${t.id}/junit.xml` }, h("button", { text: "JUnit XML", title: "Test results in JUnit XML format (for CI tools)" })),
+        h("a", { href: `/api/tasks/${t.id}/test-record.md` }, h("button", { text: "Test record", title: "The run's test record as a Markdown file: cases, results and evidence links" })),
         h("button", { text: "Run pending work", onclick: () => act(() => api("POST", "/api/dispatcher/run", { show_browser: S.showBrowser }), "Dispatcher started") }))),
     flowPanel(s.flow),
     outcomePanel(s, () => runDetail(view, id)),
@@ -552,27 +681,28 @@ async function runDetail(view, id) {
     t.plan && t.plan.focus ? panel(h("h3", { text: "Plan" }), h("p", { text: t.plan.focus }),
       h("div", { class: "row" }, ...(t.plan.types || []).map((x) => h("span", { class: "chip", text: x })),
         ...(t.plan.kb_sources || []).slice(0, 6).map((x) => h("span", { class: "chip kb", text: "KB: " + x })))) : null,
-    h("div", { id: "flow-cases" }, testCasesPanel(s.record, (itemId) => { S.selItem = itemId; runDetail(view, id); }, () => runDetail(view, id))),
+    h("div", { id: "flow-cases" }, testCasesPanel(s.record, selectItem, () => runDetail(view, id))),
     h("details", { class: "boardfold", ...(S.boardOpen ? { open: true } : {}) },
       h("summary", { text: "Advanced — agent work board", onclick: () => { S.boardOpen = !S.boardOpen; } }),
-      pipelinePanel(items, () => runDetail(view, id))),
+      pipelinePanel(items, () => runDetail(view, id),
+        { total: itemsTotal, loaded: items.length, onMore: loadMoreItems })),
     h("div", { id: "flow-evidence" }, itemDetail(items.find((i) => i.id === S.selItem), items)),
-    panel(h("details", {}, h("summary", { text: `History (${s.events.length} events)` }),
-      h("table", {}, ...s.events.map((e) => h("tr", {}, h("td", { class: "mono muted", text: time(e.ts) }), h("td", { class: "mono", text: e.item_id }),
-        h("td", { text: e.actor }), h("td", { text: e.kind }), h("td", { class: "muted", text: e.detail }))))))
+    panel(h("details", {}, evSummary, eventsBox,
+      events.length < eventsTotal ? h("button", { class: "small", text: `Show all ${eventsTotal} events`, onclick: showAllEvents }) : null))
   );
   S.refresh = async () => { if (location.hash === `#/runs/${id}` && ["open", "needs_answer"].includes(t.status)) await runDetail(view, id); };
 }
 
 // What the agents did: one card per work item, in the order of the run's stages.
-function pipelinePanel(items, redraw) {
+function pipelinePanel(items, redraw, page) {
   const old = items.filter((i) => i.outdated);
   const shown = S.showOutdated ? items : items.filter((i) => !i.outdated);
   const card = (i) => h("div", { class: "item" + (i.id === S.selItem ? " sel" : "") + (i.outdated ? " outdated" : ""),
     title: i.outdated ? `Outdated: ${i.outdated}` : "", onclick: () => { S.selItem = i.id; redraw(); } },
     h("div", { class: "row spread" }, h("b", { text: plainTitle(i, items) }),
       i.outdated ? h("span", { class: "chip", text: "outdated" }) : verdict(i.verdict || i.stage, i.verdict || i.stage)),
-    h("div", { class: "muted mono", style: "font-size:11px;margin-top:4px", text: `${i.id} · ${i.agent}` }));
+    h("div", { class: "muted", style: "font-size:11px;margin-top:4px" },
+      h("span", { class: "mono", text: i.id }), " · ", h("span", { title: i.agent, text: roleName(i.agent) })));
   return panel(
     h("div", { class: "row spread" }, h("h2", { text: "What the agents did" }),
       old.length ? h("button", { class: "small", text: S.showOutdated ? `Hide ${old.length} outdated` : `Show ${old.length} outdated (earlier attempts)`,
@@ -580,7 +710,11 @@ function pipelinePanel(items, redraw) {
     h("p", { class: "muted", style: "margin-top:0", text: "Each card is one job an agent did for this story (W… is the job's number). Click a card for its details and evidence." }),
     h("div", { class: "pipeline" }, ...LANES.map(([label, hint, agents]) => h("div", { class: "stage" },
       h("h4", { text: label }), h("div", { class: "muted", style: "font-size:11px;margin:-4px 0 6px", text: hint }),
-      ...shown.filter((i) => agents.includes(i.agent)).map(card)))));
+      ...shown.filter((i) => agents.includes(i.agent)).map(card)))),
+    // R11: items load a page at a time; the board says how much of the run it holds.
+    page && page.loaded < page.total ? h("div", { class: "row", style: "margin-top:10px" },
+      h("span", { class: "muted", text: `Showing ${page.loaded} of ${page.total} jobs` }),
+      h("button", { class: "small", text: "Load more", onclick: () => page.onMore() })) : null);
 }
 
 // The story's test record: every designed case, what it checks, where it came from, its test data and results.
@@ -697,7 +831,7 @@ function testCasesPanel(rec, select, redraw) {
       h("th", { text: "Test data" }), h("th", { text: "Result" }), h("th", { text: "Evidence" }))), h("tbody", {}, ...rows)),
     rec.other_checks.length ? h("p", { class: "muted", style: "margin-top:8px" },
       "Other checks: ", ...rec.other_checks.map((o, n) => h("span", {}, n ? ", " : "",
-        h("a", { href: "#", text: `${o.item} ${o.agent}`, onclick: (e) => { e.preventDefault(); select(o.item); } }),
+        h("a", { href: "#", title: o.agent, text: `${o.item} ${roleName(o.agent)}`, onclick: (e) => { e.preventDefault(); select(o.item); } }),
         ` (${o.verdict || o.stage})`))) : null);
 }
 
@@ -730,7 +864,8 @@ function itemDetail(it, items) {
     it.heal_card ? h("a", { href: "#/approvals", class: "chip", text: `self-healing proposal ${it.heal_card}` }) : null);
   return panel(
     h("div", { class: "row spread" }, h("div", {}, h("h2", { text: plainTitle(it, items) }),
-        h("div", { class: "muted mono", style: "font-size:12px", text: `${it.id} · ${it.agent} · ${it.title}` })),
+        h("div", { class: "muted", style: "font-size:12px" }, h("span", { class: "mono", text: it.id }), " · ",
+          h("span", { title: it.agent, text: roleName(it.agent) }), h("span", { class: "mono", text: ` · ${it.title}` }))),
       h("div", { class: "row" }, actions, verdict(it.verdict || it.stage, it.verdict || it.stage), it.attempts > 1 ? h("span", { class: "muted", text: `attempt ${it.attempts}` }) : null)),
     staleNote,
     h("p", { class: "muted", text: it.summary || it.reason }),
@@ -790,7 +925,10 @@ async function showCauses(itemId, box) {
 }
 
 // ── Approvals ────────────────────────────────────────────────────────────────
-function cardView(card, after) {
+// The third argument is the card's triage row (R7) when the caller has one — the
+// Approvals page does, the run page does not. Triage buttons park a card as held or
+// mark it superseded/duplicate (and bring it back); they never touch the card itself.
+function cardView(card, after, triage) {
   const note = h("input", { placeholder: "Note for the agent (optional)", style: "width:100%" });
   const open = card.status === "open";
   const editable = open && ["kb_proposal", "bug_draft"].includes(card.kind);
@@ -803,7 +941,7 @@ function cardView(card, after) {
   const similar = (card.payload && card.payload.similar) || [];
   return h("div", { class: "panel" },
     h("div", { class: "row spread" }, h("h3", { text: `${card.id} · ${card.title}` }),
-      h("div", { class: "row" }, h("span", { class: "chip", text: kindLabel }), h("span", { class: "chip", text: card.agent }),
+      h("div", { class: "row" }, h("span", { class: "chip", text: kindLabel }), h("span", { class: "chip", title: card.agent, text: roleName(card.agent) }),
         card.task_id ? h("a", { href: `#/runs/${card.task_id}`, class: "chip", text: card.task_id }) : null)),
     h("p", { style: "white-space:pre-wrap", text: card.body }),
     similar.length ? h("div", { class: "row" }, h("span", { class: "muted", text: "Possible duplicates:" }), ...similar.map((d) => d.url
@@ -816,15 +954,63 @@ function cardView(card, after) {
         text: editor && editor.value !== original ? editor.value : undefined }), "Answer recorded").then(() => { loadState(); after && after(); }) }))) : null,
     open ? note : h("p", { class: "muted" }, `Answered ${time(card.answered_at)}: `, h("b", { text: `${card.answer}. ${card.answer_label}` }),
       card.answer_note ? ` — ${card.answer_note}` : "", ` · ${card.state}`),
+    triageControls(card, triage, after),
   );
 }
 
+// The triage row under a card on the Approvals page (R7). `triage` is undefined
+// everywhere else, so the row exists only there.
+function triageControls(card, triage, after) {
+  if (!triage || card.status !== "open") return null;
+  const set = (state, msg) => act(() => api("POST", `/api/cards/${card.id}/triage`, { state }), msg)
+    .then(() => { loadState(); after && after(); });
+  if (triage.state === "held" || triage.state === "superseded") {
+    return h("div", { class: "row", style: "margin-top:8px" },
+      h("span", { class: "chip", text: triage.state === "held" ? "Held — parked by your decision" : "Superseded / duplicate" }),
+      triage.note ? h("span", { class: "muted", style: "font-size:12px", text: triage.note }) : null,
+      h("button", { class: "small", text: "Back to live", title: "Count this as a live decision again",
+        onclick: () => set("", "Back among the live decisions") }));
+  }
+  return h("div", { class: "row", style: "margin-top:8px" },
+    h("span", { class: "muted", style: "font-size:12px", text: "Not a live decision?" }),
+    h("button", { class: "small", text: "Park as held", title: "Parked by your decision: it leaves the live count and waits under Held",
+      onclick: () => set("held", "Parked as held") }),
+    h("button", { class: "small", text: "Mark duplicate / superseded", title: "A duplicate, or already settled by another card: it leaves the live count",
+      onclick: () => set("superseded", "Marked superseded") }));
+}
+
 async function approvals(view, showAll) {
-  const cards = await api("GET", "/api/cards" + (showAll ? "?all=true" : ""));
+  const [cards, tv] = await Promise.all([
+    api("GET", "/api/cards" + (showAll ? "?all=true" : "")),
+    api("GET", "/api/cards/triage"),
+  ]);
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const redraw = () => approvals(view, showAll);
+  // Every open card's triage row, by id (live rows carry an empty state).
+  const tmap = new Map();
+  for (const g of tv.live_groups) for (const v of g.cards) tmap.set(v.id, v);
+  for (const v of [...tv.held, ...tv.superseded]) tmap.set(v.id, v);
+  const render = (v) => {
+    const c = byId.get(v.id);
+    return c ? cardView(c, redraw, { state: v.triage, note: v.triage_note }) : null;
+  };
+  const answered = cards.filter((c) => c.status !== "open");
+  const counts = tv.counts;
   fill(view, h("div", { class: "row spread" }, h("h1", { text: "Approvals" }),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!showAll, onchange: (e) => approvals(view, e.target.checked) }), "Show answered")),
-    h("p", { class: "sub", text: "Everything the team needs you to decide: unclear requirements, knowledge-base updates, bug drafts. Nothing waits silently." }),
-    ...(cards.length ? cards.map((c) => cardView(c, () => approvals(view, showAll))) : [h("div", { class: "panel empty", text: "Nothing is waiting for you." })]));
+    h("p", { class: "sub", text: `${counts.live} live decision${counts.live === 1 ? "" : "s"} waiting`
+      + (counts.held ? ` · ${counts.held} held` : "") + (counts.superseded ? ` · ${counts.superseded} superseded/duplicates` : "")
+      + ". Live decisions are grouped by story, longest-waiting first; the sidebar badge and the Dashboard count live decisions only. Park a card as held, or mark it a duplicate, and it leaves the live count without being answered or deleted." }),
+    ...(counts.live ? tv.live_groups.map((g) => h("div", {},
+        h("h2", { style: "margin-top:18px", text: `${g.story} — ${g.count} waiting · oldest ${g.oldest_days} day${g.oldest_days === 1 ? "" : "s"}` }),
+        ...g.cards.map(render)))
+      : [h("div", { class: "panel empty", text: "Nothing live is waiting for you." })]),
+    tv.held.length ? h("details", { style: "margin-top:16px" },
+      h("summary", { text: `Held — parked by your decision (${tv.held.length})` }), ...tv.held.map(render)) : null,
+    tv.superseded.length ? h("details", { style: "margin-top:8px" },
+      h("summary", { text: `Superseded / duplicates (${tv.superseded.length})` }), ...tv.superseded.map(render)) : null,
+    showAll && answered.length ? h("details", { style: "margin-top:8px" },
+      h("summary", { text: `Answered (${answered.length})` }), ...answered.map((c) => cardView(c, redraw))) : null);
   S.refresh = async () => { if (location.hash === "#/approvals") await approvals(view, showAll); };
 }
 

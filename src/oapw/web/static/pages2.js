@@ -180,6 +180,32 @@ async function knowledgeExplorer(view) {
   sourceSel.addEventListener("change", () => { KB.offset = 0; load(); });
   contains.addEventListener("keydown", (e) => { if (e.key === "Enter") { KB.offset = 0; load(); } });
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") semantic(); });
+  // Sync health (R9): when each source last synced and whether it worked — the same
+  // aggregation the Dashboard shows (R2), loaded on its own so this page never waits
+  // on it. Chunk counts come from the stats above, matched by source name; Bitbucket's
+  // record counts repositories, not chunks, so it shows those instead.
+  const syncBox = h("div", { class: "muted", text: "Loading sync status…" });
+  (async () => {
+    try {
+      const kh = await api("GET", "/api/dashboard/kb");
+      const rows = (kh.sources || []).map((s) => {
+        const extra = s.name === "bitbucket"
+          ? (s.total ? `${s.total} repositories` : "")
+          : (src[s.name] != null ? `${Number(src[s.name]).toLocaleString()} chunks` : "");
+        return h("tr", {},
+          h("td", { text: s.label }),
+          h("td", { class: "muted", text: s.last_sync ? `${time(s.last_sync)} (${agoText(s.last_sync)})` : "no sync recorded" }),
+          h("td", {}, s.ok == null ? h("span", { class: "muted", text: "—" })
+            : s.ok ? verdict("passed", `OK · ${s.added || 0} added`) : verdict("failed", `Failed · ${s.failed || 0} item(s) failed`)),
+          h("td", { class: "muted", text: extra }));
+      });
+      fill(syncBox,
+        ...(kh.warnings || []).map((w) => h("div", { class: "banner " + (w.startsWith("Last sync failed") ? "danger" : "note"), style: "margin-bottom:8px", text: w })),
+        rows.length ? h("table", {}, h("tr", {}, ...["Source", "Last sync", "Result", "In the knowledge base"].map((t) => h("th", { text: t }))), ...rows)
+          : h("p", { class: "muted", text: "No sync has been recorded yet." }),
+        kh.chunks != null ? h("p", { class: "muted", style: "margin-top:6px", text: `${kh.chunks.toLocaleString()} chunks in the knowledge base in total.` }) : null);
+    } catch (e) { fill(syncBox, h("p", { class: "muted", text: `Sync status unavailable: ${e.message}` })); }
+  })();
   const learned = kb.learned || {};
   fill(view,
     h("div", { class: "row spread" }, h("h1", { text: "Knowledge base" }), h("a", { href: "#/connections" }, h("button", { text: "Manage sources" }))),
@@ -190,6 +216,9 @@ async function knowledgeExplorer(view) {
         panel(h("div", { class: "stat-label", text: SOURCE_LABEL[s] || s }), h("div", { class: "stat", text: n.toLocaleString() }))),
       panel(h("div", { class: "stat-label", text: "Learned" }), h("div", { class: "stat", text: learned.active || 0 }),
         h("div", { class: "muted", text: `${learned.superseded || 0} superseded · ${learned.retired || 0} retired` }))),
+    panel(h("h2", { text: "Sync health" }),
+      h("p", { class: "muted", style: "margin-top:0", text: "When each source last synced into the knowledge base, and whether it worked — the same record the Dashboard shows." }),
+      syncBox),
     panel(h("div", { class: "row" }, sourceSel, contains, h("button", { text: "Filter", onclick: () => { KB.offset = 0; load(); } })),
       h("div", { class: "row", style: "margin-top:8px" }, q, h("button", { text: "Search by meaning", onclick: semantic })),
       h("div", { style: "margin-top:12px" }, list)),
@@ -263,7 +292,7 @@ async function stories(view, jqlOverride) {
     panel(h("div", { class: "row" }, jql, h("button", { text: "Search", onclick: () => stories(view, jql.value) }),
         h("button", { class: "small", text: "Save as default", onclick: () => act(() => api("PUT", "/api/stories/settings", { ...cfg, jql: jql.value }), "Saved") })),
       h("div", { class: "row", style: "margin-top:10px" }, field("Test on", env), h("span", { class: "muted", text: "Testing:" }), chips,
-        h("span", { class: "muted", text: "(none = the orchestrator decides)" }),
+        h("span", { class: "muted", text: "(none = the team decides)" }),
         h("button", { class: "primary", style: "margin-left:auto", text: "Test selected", onclick: () => picked.size ? testKeys([...picked]) : toast("Tick at least one story", true) }),
         h("button", { text: "Review selected", onclick: () => picked.size
           ? act(() => api("POST", "/api/stories/review", { keys: [...picked], env: env.value }), "Story reviews started").then(() => stories(view, jqlOverride))
@@ -427,6 +456,10 @@ function mdHtml(md) {
 // Questions are queued (POST /api/ask) and answered by Muse through the Ask
 // bridge; this page lists them in a table and polls so a status change to
 // "answered" appears without a reload. Clicking a row opens the full outcome.
+// The only statuses the queue holds (oapw.team.ask_queue) — there is no
+// "being answered" state, so the page never claims one (R10).
+const ASK_STATUS = { pending: "Queued — waiting for the checker", answered: "Answered", failed: "Couldn't be answered" };
+
 async function askPage(view) {
   const q = h("textarea", { placeholder: "e.g. What should happen when a worker's licence has expired? Which roles can delete a job?", style: "min-height:70px" });
   const src = h("select", {}, h("option", { value: "", text: "All sources" }), ...Object.entries(SOURCE_LABEL).map(([v, t]) => h("option", { value: v, text: t })));
@@ -445,13 +478,14 @@ async function askPage(view) {
       const ansBox = h("div", { class: "answer-md" });
       ansBox.innerHTML = mdHtml(r.answer); // mdHtml escapes its input first; only renderer tags are emitted
       fill(detail, panel(h("h2", { text: "Answer" }), h("p", { class: "muted", text: r.question }),
+        h("p", { class: "muted", style: "font-size:12px", text: `Asked ${agoText(r.asked_at)} · answered ${agoText(r.answered_at)}` }),
         ansBox), sourcePanels(r.sources));
     } else if (r.status === "failed") {
       fill(detail, panel(h("h2", { text: "Could not answer" }), h("p", { class: "muted", text: r.question }),
         h("p", { text: r.answer || "No answer could be produced." })));
     } else {
-      fill(detail, panel(h("h2", { text: "Waiting for an answer…" }), h("p", { class: "muted", text: r.question }),
-        h("p", { class: "muted", text: "Muse answers queued questions from the knowledge base; this updates on its own when the answer lands." })));
+      fill(detail, panel(h("h2", { text: "Queued — waiting for the checker" }), h("p", { class: "muted", text: r.question }),
+        h("p", { class: "muted", text: `Asked ${agoText(r.asked_at)}. The Muse checker picks up new questions every few minutes and answers them from the knowledge base — typical wait a few minutes. This panel updates on its own when the answer lands.` })));
     }
   };
 
@@ -464,8 +498,9 @@ async function askPage(view) {
       h("tr", {}, ...["Question", "Asked", "Status"].map((t) => h("th", { text: t }))),
       ...rows.map((r) => h("tr", { style: "cursor:pointer" + (r.id === selected ? ";font-weight:600" : ""), onclick: () => openRow(r.id) },
         h("td", { text: r.question.length > 140 ? r.question.slice(0, 140) + "…" : r.question }),
-        h("td", { class: "muted", text: r.asked_at.replace("T", " ") }),
-        h("td", {}, h("span", { class: "chip", text: r.status }))))) : h("p", { class: "muted", text: "No questions yet — ask one above." }));
+        h("td", { class: "muted", text: `${r.asked_at.replace("T", " ")} (${agoText(r.asked_at)})` }),
+        h("td", {}, h("span", { class: "chip", text: ASK_STATUS[r.status] || r.status }),
+          r.status === "answered" && r.answered_at ? h("div", { class: "muted", style: "font-size:11px", text: `answered ${agoText(r.answered_at)}` }) : null)))) : h("p", { class: "muted", text: "No questions yet — ask one above." }));
   };
 
   const refresh = async () => {
@@ -487,7 +522,7 @@ async function askPage(view) {
   };
   q.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go(); });
   fill(view, h("h1", { text: "Ask the knowledge base" }),
-    h("p", { class: "sub", text: "Questions are answered by Muse from this project's knowledge base, with numbered sources. Ask, then watch the table — the answer appears here when it's ready." }),
+    h("p", { class: "sub", text: "Answers are prepared by the Muse checker, which picks up new questions every few minutes and answers them from the knowledge base — typical wait a few minutes. Ask, then watch the table: the answer appears here when it's ready, with numbered sources." }),
     panel(q, h("div", { class: "row", style: "margin-top:8px" }, src, h("button", { class: "primary", text: "Ask (⌘↵)", onclick: go }))),
     detail, h("h2", { text: "Asked questions", style: "margin-top:18px" }), listBox);
   refresh();

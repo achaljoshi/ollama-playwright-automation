@@ -261,8 +261,31 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
             out["dotenv_data_dir"] = str(cwd / ".oapw") if (cwd / ".oapw").is_dir() else ""
         if p:
             out["stop"] = stop_file().read_text(encoding="utf-8") if stop_file().exists() else None
-            out["open_cards"] = len(approvals.list_cards(status="open"))
+            # The badge counts live decisions only (R7): cards the owner has
+            # triaged as held or superseded/duplicates are parked, not waiting.
+            try:
+                from oapw.team import triage
+                open_cards = approvals.list_cards(status="open")
+                triage.seed_known(open_cards)
+                out["open_cards"] = triage.live_count(open_cards, triage.triage_map())
+            except Exception:
+                out["open_cards"] = len(approvals.list_cards(status="open"))
             out["envs"] = [e.name for e in p.test_environments]
+            # Row counts behind the foldable nav entries (R8): the client folds
+            # a "More tools" entry only while its subsystem is genuinely empty.
+            try:
+                from oapw.team import compare as compare_mod
+                from oapw.team.store import connect as team_connect
+                conn = team_connect()
+                try:
+                    counts = {t: int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])  # noqa: S608 — fixed table names
+                              for t in ("suite_cases", "schedules", "deploys")}
+                finally:
+                    conn.close()
+                counts["compare"] = len(compare_mod.history(limit=500))
+                out["tools"] = counts
+            except Exception:
+                out["tools"] = {}
         return out
 
     # ── Projects ──────────────────────────────────────────────────────────────
@@ -535,7 +558,51 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
                 s["outcome_options"] = []
             return s
         try:
-            return await asyncio.to_thread(with_record, task_id.upper())
+            s = await asyncio.to_thread(with_record, task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        # R11: the flow, outcome and record above were derived from the full
+        # item list; the payload itself carries only the first page of items
+        # (the rest comes from /api/tasks/{id}/items) and the latest events
+        # page, each with its total.
+        from oapw.team import board as board_mod
+        from oapw.team.report import EVENTS_PAGE, ITEMS_PAGE
+        s["items_total"] = len(s["items"])
+        s["items"] = s["items"][:ITEMS_PAGE]
+        s["items_offset"] = 0
+        s["items_limit"] = ITEMS_PAGE
+        s["events_total"] = await asyncio.to_thread(board_mod.event_count, task_id.upper())
+        s["events_offset"] = 0
+        s["events_limit"] = EVENTS_PAGE
+        return s
+
+    @app.get("/api/tasks/{task_id}/items")
+    async def task_items_page(task_id: str, offset: int = 0, limit: int = 100) -> dict:
+        need_project()
+        from oapw.team.report import task_items
+        try:
+            return await asyncio.to_thread(task_items, task_id.upper(), offset, limit)
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+
+    @app.get("/api/tasks/{task_id}/items/{item_id}")
+    async def task_item_one(task_id: str, item_id: str) -> dict:
+        need_project()
+        from oapw.team.report import task_item
+        try:
+            view = await asyncio.to_thread(task_item, task_id.upper(), item_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        if view is None:
+            raise HTTPException(404, f"No item {item_id} in {task_id}")
+        return view
+
+    @app.get("/api/tasks/{task_id}/events")
+    async def task_events_page(task_id: str, offset: int = 0, limit: int = 200) -> dict:
+        need_project()
+        from oapw.team.report import task_events
+        try:
+            return await asyncio.to_thread(task_events, task_id.upper(), offset, limit)
         except KeyError as exc:
             raise HTTPException(404) from exc
 
@@ -691,6 +758,26 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
         from oapw.team import approvals
         cs = approvals.list_cards() if all else approvals.list_cards(status="open")
         return [{**c.__dict__, "state": c.state, "answer_label": c.answer_label} for c in reversed(cs)]
+
+    # ── Approvals triage (R7): held / superseded states over the open cards ──
+
+    @app.get("/api/cards/triage")
+    async def cards_triage() -> dict:
+        need_project()
+        from oapw.team import triage
+        return await asyncio.to_thread(triage.approvals_view)
+
+    @app.post("/api/cards/{card_id}/triage")
+    async def card_set_triage(card_id: str, body: dict = Body(...)) -> dict:
+        need_project()
+        from oapw.team import triage
+        try:
+            return await asyncio.to_thread(
+                triage.set_triage, card_id.upper(), (body.get("state") or "").strip())
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/cards/{card_id}/answer")
     async def answer(card_id: str, body: dict = Body(...)) -> dict:

@@ -406,6 +406,53 @@ async function defectsPage(view) {
   render();
 }
 
+// ── How this works (R6): the run's journey and the words the app uses ────────
+// The seven stages are the same ones the run page draws (oapw.team.flow); the
+// glossary defines every term the other pages assume.
+const HOW_STAGES = [
+  ["Readiness", "The story is checked — is it clear and testable, is the environment up, is the test data there — before any cases are designed."],
+  ["Test design", "Test cases are designed from the story and the knowledge base, each with its expected results and the data it needs."],
+  ["Your approval", "Nothing runs until you approve the design. The approval card waits here and on the Approvals page."],
+  ["Execution", "The approved cases run — in the browser or against the API — with a screenshot at every step."],
+  ["Evidence review", "A second pair of eyes double-checks every result against its evidence before it counts."],
+  ["Verdict", "The run's outcome — Pass, Fail, Partial or Unverified — from the checked results."],
+  ["Defect drafts", "Failures become bug drafts for your decision. Nothing is filed to Jira without your say-so."],
+];
+const HOW_WORDS = [
+  ["Run", "One testing job for one story (or one suite), from readiness to verdict. Runs have numbers like T19; the story always leads."],
+  ["Test case", "One thing to check, written from the story: the steps, the expected result, and the data it needs."],
+  ["Criterion", "One thing a case checks, with its own evidence and its own verdict — a case passes only when its criteria do."],
+  ["Verdict", "The result of one case or one criterion: passed, failed or unverified."],
+  ["Outcome", "The result of a whole run, rolled up from its verdicts: Pass, Fail, Partial, Unverified, In progress or Not recorded. It is the testing result; the run's “execution” status only says how the machinery ended."],
+  ["Approval card", "A question the team cannot answer itself — a design to approve, a bug draft to file or hold, a knowledge note to accept. Cards wait on the Approvals page; the badge counts the live ones."],
+  ["Knowledge base", "Everything synced from Jira, Confluence and the code, plus what the team learned with your approval. Cases and Ask answers are grounded in it."],
+  ["Defect register", "Every defect in one list — drafts, held drafts, and the bugs filed to your AJ staging board — with where each one stands."],
+  ["Evidence", "The screenshots, recordings and request logs behind a result, kept with the run in step order."],
+  ["Regression suite", "The saved cases re-run to check that what worked still works."],
+  ["Environment", "Where testing happens — QA, RC and so on. Production is never tested."],
+];
+
+async function howPage(view) {
+  fill(view,
+    h("h1", { text: "How this works" }),
+    h("p", { class: "sub", text: "What happens to a story in this app, stage by stage, and what the words on the other pages mean." }),
+    panel(h("h2", { text: "A run, stage by stage" }),
+      h("p", { class: "muted", style: "margin-top:0", text: "Every run page draws this same journey at the top, filled in from that run's own records." }),
+      h("div", { class: "flow" }, ...HOW_STAGES.flatMap(([title, text], n) => n
+        ? [h("div", { class: "farrow", text: "→" }),
+           h("div", { class: "fstage" }, h("b", { text: `${n + 1} · ${title}` }),
+             h("div", { class: "muted", style: "font-size:12px;margin-top:4px", text }))]
+        : [h("div", { class: "fstage" }, h("b", { text: `${n + 1} · ${title}` }),
+             h("div", { class: "muted", style: "font-size:12px;margin-top:4px", text }))]))),
+    panel(h("h2", { text: "Words used in this app" }),
+      h("table", {}, ...HOW_WORDS.map(([term, text]) => h("tr", {},
+        h("td", { style: "white-space:nowrap" }, h("b", { text: term })),
+        h("td", { class: "muted", text }))))),
+    panel(h("h2", { text: "How runs happen today" }),
+      h("p", { text: "Most runs today are driven by Muse working with this app: the records, evidence, verdicts and reports all land here, and this app is where you approve designs, answer cards and read outcomes." }),
+      h("p", { class: "muted", text: "A few pages only fill when runs are executed inside the app itself — Schedules and Compare environments sit under “More tools” in the menu while they are empty. Answers on the Ask page are prepared by the Muse checker every few minutes, and the Database page reads the test databases read-only, for finding test data." })));
+}
+
 Object.assign(VIEWS, { release: releasePage, compare: (v) => comparePage(v), record: recordPage, testdata: testdataPage,
-  integrations: integrationsPage, defects: defectsPage });
+  integrations: integrationsPage, defects: defectsPage, how: howPage });
 route();

@@ -5,9 +5,11 @@ the filed-bugs ledger, the Muse sync status file — built for the home page so 
 panel can load on its own:
 
 - ``decisions()`` — open approval cards grouped by story, with a by-kind breakdown
-  (design decisions vs defect drafts vs knowledge notes vs suite promotions: the
-  split the data itself records; a stored held/live flag does not exist — that
-  triage state is R7's job).
+  (design decisions vs defect drafts vs knowledge notes vs suite promotions).
+  Cards the owner has triaged as held or superseded/duplicates (R7,
+  ``oapw.team.triage``) are not live decisions: they leave the groups and are
+  reported as parked counts, so this panel, the Approvals page and the sidebar
+  badge all count the same live number.
 - ``latest_outcomes()`` — the newest run per story with its verdict taken from the
   R1 run-flow derivation (``oapw.team.flow``), never from the task status field,
   which records how the dispatcher plumbing ended, not what testing concluded
@@ -116,8 +118,22 @@ def build_decisions(cards: list, tasks: list, now: datetime | None = None) -> di
 
 
 def decisions() -> dict[str, Any]:
-    from oapw.team import approvals, board
-    return build_decisions(approvals.list_cards(status="open"), board.list_tasks())
+    from oapw.team import approvals, board, triage
+    cards = approvals.list_cards(status="open")
+    triage.seed_known(cards)
+    states = triage.triage_map()
+    parked = {"held": 0, "superseded": 0}
+    live = []
+    for c in cards:
+        state = states.get(c.id, {}).get("state", "")
+        if state in parked:
+            parked[state] += 1
+        else:
+            live.append(c)
+    out = build_decisions(live, board.list_tasks())
+    out["parked"] = parked
+    out["open_total"] = len(cards)
+    return out
 
 
 # ── Latest story outcomes ─────────────────────────────────────────────────────
@@ -322,7 +338,11 @@ def build_kb_health(status: dict | None, chunks: int | None,
             ok = bool(s.get("ok")) and not int(s.get("failed") or 0)
             sources.append({"name": name, "label": SOURCE_LABELS.get(name, name.capitalize()),
                             "last_sync": synced, "ok": ok,
-                            "added": int(s.get("added") or 0), "failed": int(s.get("failed") or 0)})
+                            "added": int(s.get("added") or 0), "failed": int(s.get("failed") or 0),
+                            # The sync record's own total, passed through untouched
+                            # (Bitbucket's is its repository count; the Knowledge
+                            # page shows it rather than inventing a chunk mapping).
+                            "total": s.get("total") if isinstance(s.get("total"), (int, float)) else None})
             if not ok:
                 warnings.append(f"The last {SOURCE_LABELS.get(name, name.capitalize())} sync did not "
                                 "finish cleanly — check it before trusting the knowledge base.")

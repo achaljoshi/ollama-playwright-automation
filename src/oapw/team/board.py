@@ -307,12 +307,25 @@ def move(item_id: str, stage: str, actor: str, reason: str = "", **fields: Any) 
     return item
 
 
-def events(task_id: str, limit: int = 200) -> list[dict[str, Any]]:
+def events(task_id: str, limit: int = 200, offset: int = 0) -> list[dict[str, Any]]:
+    """The run's events, oldest first within the page. Pages walk backwards
+    from the newest: offset 0 is the latest ``limit`` events (the historical
+    behaviour), higher offsets reach further back (R11 paging)."""
     conn = connect()
     try:
         rows = conn.execute(
-            "SELECT * FROM events WHERE task_id=? ORDER BY rowid DESC LIMIT ?", (task_id, limit)
+            "SELECT * FROM events WHERE task_id=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (task_id, limit, offset)
         ).fetchall()
         return [dict(r) for r in reversed(rows)]
+    finally:
+        conn.close()
+
+
+def event_count(task_id: str) -> int:
+    conn = connect()
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM events WHERE task_id=?",
+                                (task_id,)).fetchone()[0])
     finally:
         conn.close()
