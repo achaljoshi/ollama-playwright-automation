@@ -261,13 +261,14 @@ async function home(view) {
     : h("div", { class: "empty", text: "No runs yet." })));
 
   const showDefects = (d) => fill(defectsBox, panel(
-    h("h2", { text: "Defects" }),
+    h("div", { class: "row spread" }, h("h2", { text: "Defects" }), h("a", { href: "#/defects", text: "Defect register →" })),
     h("div", { class: "stat", text: d.waiting }),
     h("div", { class: "muted", text: "defect draft(s) waiting for your decision" }),
     ...d.waiting_cards.slice(0, 5).map((c) => h("div", { style: "margin-top:6px" },
       h("a", { href: "#/approvals", text: c.title }), h("span", { class: "muted", text: ` — ${c.story}` }))),
-    h("div", { class: "muted", style: "margin-top:8px", text: `${d.decided} draft(s) already decided · ${d.filed_count} defect(s) filed from the app` }),
-    h("div", { class: "muted", text: "Defects filed outside the app — for example to a staging board — are not recorded here yet." })));
+    h("div", { class: "muted", style: "margin-top:8px",
+      text: `${d.filed_count} defect(s) filed${d.filed && d.filed.length ? `: ${d.filed.map((f) => f.key).join(", ")}` : ""}` }),
+    h("div", { class: "muted", text: `${d.held || 0} held · ${d.decided} draft(s) already decided · ${d.total} in the register in all` })));
 
   const showKb = (k) => fill(kbBox, panel(
     h("div", { class: "row spread" }, h("h2", { text: "Knowledge base & sync" }), h("a", { href: "#/knowledge", text: "Knowledge base →" })),

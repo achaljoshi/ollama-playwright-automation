@@ -375,6 +375,25 @@ def register(app: FastAPI, h) -> None:  # noqa: C901 — a flat list of small en
         from oapw.team import dashboard
         return await asyncio.to_thread(dashboard.kb_health)
 
+    # ── Defect register (R4) — every defect, across its lifecycle ─────────────
+
+    @app.get("/api/defects")
+    async def defects_register() -> dict:
+        h.need_project()
+        from oapw.team import defects
+        return await asyncio.to_thread(defects.register)
+
+    @app.post("/api/defects/{entry_id}/status")
+    async def defects_set_status(entry_id: str, body: dict = Body(...)) -> dict:
+        h.need_project()
+        from oapw.team import defects
+        try:
+            return await asyncio.to_thread(defects.set_status, entry_id, body.get("status") or "")
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.post("/api/ask")
     async def ask(body: dict = Body(...)) -> dict:
         """Enqueue a question for the Ask bridge (answered externally by Muse).

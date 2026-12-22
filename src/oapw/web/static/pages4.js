@@ -344,6 +344,68 @@ VIEWS.insights = async (view) => {
       : h("p", { class: "muted", text: "No coverage analysis yet: pick 'Coverage analysis' on a new run." })));
 };
 
+// ── Defect register (R4) ─────────────────────────────────────────────────────
+// Every defect in one list, grouped by where it is in its life: draft, held,
+// filed, moved to the dev board, retested/closed, discarded. The status select
+// is Achal's own tracking — saving it never touches Jira.
+async function defectsPage(view) {
+  const data = await api("GET", "/api/defects");
+  const stories = [...new Set(data.entries.map((e) => e.story).filter(Boolean))].sort();
+  const storySel = h("select", {}, h("option", { value: "", text: "All stories" }),
+    ...stories.map((s) => h("option", { value: s, text: s })));
+  const listBox = h("div", {});
+  const counts = data.counts || {};
+  const tally = data.statuses.filter((s) => counts[s.key]).map((s) => `${counts[s.key]} ${s.label.split(" — ")[0].toLowerCase()}`).join(" · ");
+
+  const sourceText = (e) => e.source === "external" ? "Filed outside the app, recorded here"
+    : e.source === "filed" ? "Filed from the app" : `Draft card ${e.card_id}`;
+  const row = (e) => {
+    const sel = h("select", { "aria-label": "Lifecycle status" },
+      ...data.statuses.map((s) => h("option", { value: s.key, text: s.label, selected: s.key === e.status })));
+    sel.addEventListener("change", () => act(
+      () => api("POST", `/api/defects/${encodeURIComponent(e.id)}/status`, { status: sel.value }),
+      "Status saved").then(() => defectsPage(view)));
+    return h("div", { style: "padding:10px 0;border-top:1px solid var(--line)" },
+      h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" },
+        e.story ? h("b", { text: e.story }) : h("span", { class: "muted", text: "No story" }),
+        e.severity ? h("span", { class: "chip", text: e.severity }) : null,
+        h("span", { text: e.title })),
+      h("div", { class: "row", style: "gap:10px;margin-top:4px;flex-wrap:wrap" },
+        h("span", { class: "muted", text: sourceText(e) }),
+        e.created_at ? h("span", { class: "muted", text: time(e.created_at) }) : null,
+        e.jira_key ? h("a", { href: e.jira_url || "#", target: "_blank", rel: "noopener", text: e.jira_key }) : null,
+        e.task_id ? h("a", { href: `#/runs/${e.task_id}`, text: `Run ${e.task_id}` }) : null,
+        e.card_id ? h("a", { href: "#/approvals", text: `Card ${e.card_id}` }) : null,
+        h("span", { style: "margin-left:auto" }, sel)),
+      e.duplicate_of ? h("div", { class: "muted", style: "margin-top:4px",
+        text: `Raised from the same check as ${e.duplicate_of} — a likely duplicate of it. Kept here so nothing is silently dropped.` }) : null,
+      e.note ? h("div", { class: "muted", style: "margin-top:4px", text: e.note }) : null,
+      e.updated_at && e.updated_at !== e.created_at
+        ? h("div", { class: "muted", style: "margin-top:2px", text: `Status last changed ${time(e.updated_at)}` }) : null);
+  };
+
+  const render = () => {
+    const pick = storySel.value;
+    const shown = data.entries.filter((e) => !pick || e.story === pick);
+    fill(listBox, ...(shown.length
+      ? data.statuses.map((s) => {
+          const rows = shown.filter((e) => e.status === s.key);
+          return rows.length ? panel(h("h2", { text: `${s.label} (${rows.length})` }), ...rows.map(row)) : null;
+        })
+      : [panel(h("div", { class: "empty", text: "No defects recorded yet." }))]));
+  };
+  storySel.addEventListener("change", render);
+
+  fill(view,
+    h("h1", { text: "Defects" }),
+    h("p", { class: "sub", text: "Every defect in one place: the drafts waiting for you, the ones you parked, and the defects filed to your AJ staging board and beyond. Changing a status here is your own tracking — it never touches Jira." }),
+    panel(h("div", { class: "row spread" },
+      h("div", {}, h("span", { class: "stat", text: data.total }), h("span", { class: "muted", text: ` defect(s) in the register${tally ? ` — ${tally}` : ""}` })),
+      h("label", { class: "row" }, h("span", { class: "muted", text: "Story:" }), storySel))),
+    listBox);
+  render();
+}
+
 Object.assign(VIEWS, { release: releasePage, compare: (v) => comparePage(v), record: recordPage, testdata: testdataPage,
-  integrations: integrationsPage });
+  integrations: integrationsPage, defects: defectsPage });
 route();

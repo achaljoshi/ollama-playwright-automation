@@ -12,9 +12,11 @@ panel can load on its own:
   R1 run-flow derivation (``oapw.team.flow``), never from the task status field,
   which records how the dispatcher plumbing ended, not what testing concluded
   (audit F2). A run with no recorded verdict says so.
-- ``defect_summary()`` — bug-draft cards (waiting / decided) plus the filed-bugs
-  ledger. Defects filed outside the app (the AJ staging flow) are not in either
-  place; the panel says so instead of implying zero defects exist.
+- ``defect_summary()`` — read from the R4 defect register (``oapw.team.defects``),
+  which unifies bug-draft cards, the filed-bugs ledger and the defects filed
+  outside the app (the AJ staging flow, recorded back into the register), so the
+  panel's counts include the AJ filings. (``build_defect_summary`` is the older
+  cards+ledger builder, kept for its tests.)
 - ``kb_health()`` — the chunk count from a single ``COUNT(*)`` on the Chroma sqlite
   file (never ``knowledge.service.stats()``, which cold-loads the whole index and
   blocked the old Dashboard for minutes — audit F1), and per-source sync health
@@ -197,18 +199,12 @@ def build_defect_summary(cards: list, tasks: list, filed: list[dict]) -> dict[st
 
 
 def defect_summary() -> dict[str, Any]:
-    from oapw.team import approvals, board
-    from oapw.team.store import connect
-    filed: list[dict[str, Any]] = []
-    conn = connect()
-    try:
-        filed = [dict(r) for r in conn.execute(
-            "SELECT key, task_id, filed_at FROM filed_bugs ORDER BY filed_at").fetchall()]
-    except Exception:
-        filed = []
-    finally:
-        conn.close()
-    return build_defect_summary(approvals.list_cards(), board.list_tasks(), filed)
+    """The panel's numbers come from the R4 defect register (``oapw.team.defects``),
+    so defects filed outside the app — the AJ staging-board filings recorded back
+    into the register — are counted, and the panel and the Defects page can never
+    disagree. ``build_defect_summary`` above remains for its original callers/tests."""
+    from oapw.team import defects
+    return defects.dashboard_summary(defects.register())
 
 
 # ── Knowledge base & sync health ──────────────────────────────────────────────
