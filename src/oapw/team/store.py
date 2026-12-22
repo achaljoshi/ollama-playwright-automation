@@ -154,6 +154,37 @@ CREATE TABLE IF NOT EXISTS tms_map (
     case_title TEXT PRIMARY KEY,
     tms_key    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS defect_register (
+    id         TEXT PRIMARY KEY,   -- external entries: their stable id (AJ-1, SCN-02);
+                                   -- status overrides: 'ovr:<entry id>' steering a card/filed entry
+    source     TEXT NOT NULL,      -- external | override
+    ref        TEXT NOT NULL DEFAULT '',   -- overrides: the register entry id they steer
+    story      TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL DEFAULT '',
+    severity   TEXT NOT NULL DEFAULT '',
+    jira_key   TEXT NOT NULL DEFAULT '',
+    jira_url   TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'draft',   -- draft | held | filed | moved | retested | discarded
+    note       TEXT NOT NULL DEFAULT '',
+    task_id    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS card_triage (
+    card_id TEXT PRIMARY KEY,   -- the approval card this triage state steers
+    state   TEXT NOT NULL DEFAULT '',   -- held | superseded | '' (owner cleared it: live again)
+    note    TEXT NOT NULL DEFAULT '',
+    set_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_outcomes (
+    task_id    TEXT PRIMARY KEY,   -- the run (tasks.id) this outcome belongs to
+    outcome    TEXT NOT NULL,      -- pass | fail | partial | unverified | in_progress | not_recorded
+    provenance TEXT NOT NULL DEFAULT 'derived',   -- derived | manual | backfill
+    counts     TEXT NOT NULL DEFAULT '{}',        -- JSON verdict counts from the test record
+    note       TEXT NOT NULL DEFAULT '',
+    set_by     TEXT NOT NULL DEFAULT '',
+    set_at     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lessons (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL,          -- verdict | not_a_bug | real_bug

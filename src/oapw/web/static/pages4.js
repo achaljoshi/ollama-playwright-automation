@@ -344,6 +344,115 @@ VIEWS.insights = async (view) => {
       : h("p", { class: "muted", text: "No coverage analysis yet: pick 'Coverage analysis' on a new run." })));
 };
 
+// ── Defect register (R4) ─────────────────────────────────────────────────────
+// Every defect in one list, grouped by where it is in its life: draft, held,
+// filed, moved to the dev board, retested/closed, discarded. The status select
+// is Achal's own tracking — saving it never touches Jira.
+async function defectsPage(view) {
+  const data = await api("GET", "/api/defects");
+  const stories = [...new Set(data.entries.map((e) => e.story).filter(Boolean))].sort();
+  const storySel = h("select", {}, h("option", { value: "", text: "All stories" }),
+    ...stories.map((s) => h("option", { value: s, text: s })));
+  const listBox = h("div", {});
+  const counts = data.counts || {};
+  const tally = data.statuses.filter((s) => counts[s.key]).map((s) => `${counts[s.key]} ${s.label.split(" — ")[0].toLowerCase()}`).join(" · ");
+
+  const sourceText = (e) => e.source === "external" ? "Filed outside the app, recorded here"
+    : e.source === "filed" ? "Filed from the app" : `Draft card ${e.card_id}`;
+  const row = (e) => {
+    const sel = h("select", { "aria-label": "Lifecycle status" },
+      ...data.statuses.map((s) => h("option", { value: s.key, text: s.label, selected: s.key === e.status })));
+    sel.addEventListener("change", () => act(
+      () => api("POST", `/api/defects/${encodeURIComponent(e.id)}/status`, { status: sel.value }),
+      "Status saved").then(() => defectsPage(view)));
+    return h("div", { style: "padding:10px 0;border-top:1px solid var(--line)" },
+      h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" },
+        e.story ? h("b", { text: e.story }) : h("span", { class: "muted", text: "No story" }),
+        e.severity ? h("span", { class: "chip", text: e.severity }) : null,
+        h("span", { text: e.title })),
+      h("div", { class: "row", style: "gap:10px;margin-top:4px;flex-wrap:wrap" },
+        h("span", { class: "muted", text: sourceText(e) }),
+        e.created_at ? h("span", { class: "muted", text: time(e.created_at) }) : null,
+        e.jira_key ? h("a", { href: e.jira_url || "#", target: "_blank", rel: "noopener", text: e.jira_key }) : null,
+        e.task_id ? h("a", { href: `#/runs/${e.task_id}`, text: `Run ${e.task_id}` }) : null,
+        e.card_id ? h("a", { href: "#/approvals", text: `Card ${e.card_id}` }) : null,
+        h("span", { style: "margin-left:auto" }, sel)),
+      e.duplicate_of ? h("div", { class: "muted", style: "margin-top:4px",
+        text: `Raised from the same check as ${e.duplicate_of} — a likely duplicate of it. Kept here so nothing is silently dropped.` }) : null,
+      e.note ? h("div", { class: "muted", style: "margin-top:4px", text: e.note }) : null,
+      e.updated_at && e.updated_at !== e.created_at
+        ? h("div", { class: "muted", style: "margin-top:2px", text: `Status last changed ${time(e.updated_at)}` }) : null);
+  };
+
+  const render = () => {
+    const pick = storySel.value;
+    const shown = data.entries.filter((e) => !pick || e.story === pick);
+    fill(listBox, ...(shown.length
+      ? data.statuses.map((s) => {
+          const rows = shown.filter((e) => e.status === s.key);
+          return rows.length ? panel(h("h2", { text: `${s.label} (${rows.length})` }), ...rows.map(row)) : null;
+        })
+      : [panel(h("div", { class: "empty", text: "No defects recorded yet." }))]));
+  };
+  storySel.addEventListener("change", render);
+
+  fill(view,
+    h("h1", { text: "Defects" }),
+    h("p", { class: "sub", text: "Every defect in one place: the drafts waiting for you, the ones you parked, and the defects filed to your AJ staging board and beyond. Changing a status here is your own tracking — it never touches Jira." }),
+    panel(h("div", { class: "row spread" },
+      h("div", {}, h("span", { class: "stat", text: data.total }), h("span", { class: "muted", text: ` defect(s) in the register${tally ? ` — ${tally}` : ""}` })),
+      h("label", { class: "row" }, h("span", { class: "muted", text: "Story:" }), storySel))),
+    listBox);
+  render();
+}
+
+// ── How this works (R6): the run's journey and the words the app uses ────────
+// The seven stages are the same ones the run page draws (oapw.team.flow); the
+// glossary defines every term the other pages assume.
+const HOW_STAGES = [
+  ["Readiness", "The story is checked — is it clear and testable, is the environment up, is the test data there — before any cases are designed."],
+  ["Test design", "Test cases are designed from the story and the knowledge base, each with its expected results and the data it needs."],
+  ["Your approval", "Nothing runs until you approve the design. The approval card waits here and on the Approvals page."],
+  ["Execution", "The approved cases run — in the browser or against the API — with a screenshot at every step."],
+  ["Evidence review", "A second pair of eyes double-checks every result against its evidence before it counts."],
+  ["Verdict", "The run's outcome — Pass, Fail, Partial or Unverified — from the checked results."],
+  ["Defect drafts", "Failures become bug drafts for your decision. Nothing is filed to Jira without your say-so."],
+];
+const HOW_WORDS = [
+  ["Run", "One testing job for one story (or one suite), from readiness to verdict. Runs have numbers like T19; the story always leads."],
+  ["Test case", "One thing to check, written from the story: the steps, the expected result, and the data it needs."],
+  ["Criterion", "One thing a case checks, with its own evidence and its own verdict — a case passes only when its criteria do."],
+  ["Verdict", "The result of one case or one criterion: passed, failed or unverified."],
+  ["Outcome", "The result of a whole run, rolled up from its verdicts: Pass, Fail, Partial, Unverified, In progress or Not recorded. It is the testing result; the run's “execution” status only says how the machinery ended."],
+  ["Approval card", "A question the team cannot answer itself — a design to approve, a bug draft to file or hold, a knowledge note to accept. Cards wait on the Approvals page; the badge counts the live ones."],
+  ["Knowledge base", "Everything synced from Jira, Confluence and the code, plus what the team learned with your approval. Cases and Ask answers are grounded in it."],
+  ["Defect register", "Every defect in one list — drafts, held drafts, and the bugs filed to your AJ staging board — with where each one stands."],
+  ["Evidence", "The screenshots, recordings and request logs behind a result, kept with the run in step order."],
+  ["Regression suite", "The saved cases re-run to check that what worked still works."],
+  ["Environment", "Where testing happens — QA, RC and so on. Production is never tested."],
+];
+
+async function howPage(view) {
+  fill(view,
+    h("h1", { text: "How this works" }),
+    h("p", { class: "sub", text: "What happens to a story in this app, stage by stage, and what the words on the other pages mean." }),
+    panel(h("h2", { text: "A run, stage by stage" }),
+      h("p", { class: "muted", style: "margin-top:0", text: "Every run page draws this same journey at the top, filled in from that run's own records." }),
+      h("div", { class: "flow" }, ...HOW_STAGES.flatMap(([title, text], n) => n
+        ? [h("div", { class: "farrow", text: "→" }),
+           h("div", { class: "fstage" }, h("b", { text: `${n + 1} · ${title}` }),
+             h("div", { class: "muted", style: "font-size:12px;margin-top:4px", text }))]
+        : [h("div", { class: "fstage" }, h("b", { text: `${n + 1} · ${title}` }),
+             h("div", { class: "muted", style: "font-size:12px;margin-top:4px", text }))]))),
+    panel(h("h2", { text: "Words used in this app" }),
+      h("table", {}, ...HOW_WORDS.map(([term, text]) => h("tr", {},
+        h("td", { style: "white-space:nowrap" }, h("b", { text: term })),
+        h("td", { class: "muted", text }))))),
+    panel(h("h2", { text: "How runs happen today" }),
+      h("p", { text: "Most runs today are driven by Muse working with this app: the records, evidence, verdicts and reports all land here, and this app is where you approve designs, answer cards and read outcomes." }),
+      h("p", { class: "muted", text: "A few pages only fill when runs are executed inside the app itself — Schedules and Compare environments sit under “More tools” in the menu while they are empty. Answers on the Ask page are prepared by the Muse checker every few minutes, and the Database page reads the test databases read-only, for finding test data." })));
+}
+
 Object.assign(VIEWS, { release: releasePage, compare: (v) => comparePage(v), record: recordPage, testdata: testdataPage,
-  integrations: integrationsPage });
+  integrations: integrationsPage, defects: defectsPage, how: howPage });
 route();

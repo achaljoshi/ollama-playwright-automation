@@ -261,8 +261,31 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
             out["dotenv_data_dir"] = str(cwd / ".oapw") if (cwd / ".oapw").is_dir() else ""
         if p:
             out["stop"] = stop_file().read_text(encoding="utf-8") if stop_file().exists() else None
-            out["open_cards"] = len(approvals.list_cards(status="open"))
+            # The badge counts live decisions only (R7): cards the owner has
+            # triaged as held or superseded/duplicates are parked, not waiting.
+            try:
+                from oapw.team import triage
+                open_cards = approvals.list_cards(status="open")
+                triage.seed_known(open_cards)
+                out["open_cards"] = triage.live_count(open_cards, triage.triage_map())
+            except Exception:
+                out["open_cards"] = len(approvals.list_cards(status="open"))
             out["envs"] = [e.name for e in p.test_environments]
+            # Row counts behind the foldable nav entries (R8): the client folds
+            # a "More tools" entry only while its subsystem is genuinely empty.
+            try:
+                from oapw.team import compare as compare_mod
+                from oapw.team.store import connect as team_connect
+                conn = team_connect()
+                try:
+                    counts = {t: int(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])  # noqa: S608 — fixed table names
+                              for t in ("suite_cases", "schedules", "deploys")}
+                finally:
+                    conn.close()
+                counts["compare"] = len(compare_mod.history(limit=500))
+                out["tools"] = counts
+            except Exception:
+                out["tools"] = {}
         return out
 
     # ── Projects ──────────────────────────────────────────────────────────────
@@ -480,16 +503,23 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
     @app.get("/api/tasks")
     async def list_tasks() -> list:
         need_project()
-        from oapw.team import board
+        from oapw.team import board, outcomes
+        tasks = list(reversed(board.list_tasks()))
+        views = await asyncio.to_thread(outcomes.outcomes_for, [t.id for t in tasks])
         out = []
-        for t in reversed(board.list_tasks()):
+        for t in tasks:
             items = board.list_items(t.id)
-            tests = [i for i in items if i.agent_type in ("functional", "api")]
+            view = views[t.id]
+            counts = view["counts"]
+            # The headline numbers are the testing outcome's counts — every item
+            # type, from the test record (audit F7: this list used to count only
+            # functional/api items, so externally driven runs showed blanks).
             out.append({**t.__dict__, "items": len(items),
-                        "passed": sum(i.verdict == "passed" for i in tests),
-                        "failed": sum(i.verdict == "failed" for i in tests),
-                        "unverified": sum(i.verdict == "unverified" for i in tests),
-                        "running": sum(i.stage in ("running", "queued", "review") for i in items)})
+                        "passed": counts.get("passed", 0),
+                        "failed": counts.get("failed", 0),
+                        "unverified": counts.get("unverified", 0),
+                        "running": sum(i.stage in ("running", "queued", "review") for i in items),
+                        "outcome": view})
         return out
 
     @app.post("/api/tasks")
@@ -517,9 +547,62 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
                 s["flow"] = flow.run_flow(tid, s, s["record"])
             except Exception:
                 s["flow"] = None
+            try:   # the testing outcome (R5): the stored one wins; the page's
+                # outcome editor posts back to /api/tasks/{id}/outcome
+                from oapw.team import outcomes
+                s["outcome"] = outcomes.stored_outcome(tid) or outcomes.derived_view(
+                    tid, s["task"], s.get("items") or [], s["record"])
+                s["outcome_options"] = [{"key": k, "label": label} for k, label in outcomes.OUTCOMES]
+            except Exception:
+                s["outcome"] = None
+                s["outcome_options"] = []
             return s
         try:
-            return await asyncio.to_thread(with_record, task_id.upper())
+            s = await asyncio.to_thread(with_record, task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        # R11: the flow, outcome and record above were derived from the full
+        # item list; the payload itself carries only the first page of items
+        # (the rest comes from /api/tasks/{id}/items) and the latest events
+        # page, each with its total.
+        from oapw.team import board as board_mod
+        from oapw.team.report import EVENTS_PAGE, ITEMS_PAGE
+        s["items_total"] = len(s["items"])
+        s["items"] = s["items"][:ITEMS_PAGE]
+        s["items_offset"] = 0
+        s["items_limit"] = ITEMS_PAGE
+        s["events_total"] = await asyncio.to_thread(board_mod.event_count, task_id.upper())
+        s["events_offset"] = 0
+        s["events_limit"] = EVENTS_PAGE
+        return s
+
+    @app.get("/api/tasks/{task_id}/items")
+    async def task_items_page(task_id: str, offset: int = 0, limit: int = 100) -> dict:
+        need_project()
+        from oapw.team.report import task_items
+        try:
+            return await asyncio.to_thread(task_items, task_id.upper(), offset, limit)
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+
+    @app.get("/api/tasks/{task_id}/items/{item_id}")
+    async def task_item_one(task_id: str, item_id: str) -> dict:
+        need_project()
+        from oapw.team.report import task_item
+        try:
+            view = await asyncio.to_thread(task_item, task_id.upper(), item_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        if view is None:
+            raise HTTPException(404, f"No item {item_id} in {task_id}")
+        return view
+
+    @app.get("/api/tasks/{task_id}/events")
+    async def task_events_page(task_id: str, offset: int = 0, limit: int = 200) -> dict:
+        need_project()
+        from oapw.team.report import task_events
+        try:
+            return await asyncio.to_thread(task_events, task_id.upper(), offset, limit)
         except KeyError as exc:
             raise HTTPException(404) from exc
 
@@ -548,6 +631,96 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
         from oapw.team.report import junit
         return Response(await asyncio.to_thread(junit, task_id.upper()), media_type="application/xml",
                         headers={"Content-Disposition": f'attachment; filename="{task_id}-junit.xml"'})
+
+    # ── Reports from the run (R3): test-evidence / defect-evidence PDFs + evidence pack ──
+
+    def _not_jira_ready(hits: list) -> HTTPException:
+        found = "; ".join(f"{h['rule']} (“{h['sample']}”)" for h in hits)
+        return HTTPException(422, f"Not Jira-ready: the banned-term scan found {found}. "
+                                  "The file was not served — the internal PDF has the same content with the run's own references kept.")
+
+    @app.get("/api/tasks/{task_id}/reports")
+    async def task_reports(task_id: str) -> dict:
+        need_project()
+        from oapw.team import reports
+        try:
+            return await asyncio.to_thread(reports.reports_listing, task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+
+    @app.get("/api/tasks/{task_id}/reports/test-evidence.pdf")
+    async def task_test_evidence(task_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, _ = await reports.test_pdf(task_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/tasks/{task_id}/reports/test-evidence-jira.pdf")
+    async def task_test_evidence_jira(task_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, hits = await reports.test_pdf(task_id.upper(), jira=True)
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        if hits:
+            raise _not_jira_ready(hits)
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                 "X-Jira-Ready-Scan": "clean"})
+
+    @app.get("/api/tasks/{task_id}/reports/defect-{card_id}.pdf")
+    async def task_defect_evidence(task_id: str, card_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, _ = await reports.defect_pdf(task_id.upper(), card_id.upper())
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/tasks/{task_id}/reports/defect-{card_id}-jira.pdf")
+    async def task_defect_evidence_jira(task_id: str, card_id: str) -> Response:
+        need_project()
+        from oapw.team import reports
+        try:
+            pdf, name, hits = await reports.defect_pdf(task_id.upper(), card_id.upper(), jira=True)
+        except KeyError as exc:
+            raise HTTPException(404) from exc
+        if hits:
+            raise _not_jira_ready(hits)
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                 "X-Jira-Ready-Scan": "clean"})
+
+    @app.get("/api/tasks/{task_id}/reports/evidence-pack.zip")
+    async def task_evidence_pack(task_id: str) -> FileResponse:
+        need_project()
+        import tempfile
+
+        from starlette.background import BackgroundTask
+
+        from oapw.team import board, reports
+        fd, tmp = tempfile.mkstemp(prefix=f"{task_id.lower()}-evidence-", suffix=".zip")
+        import os
+        os.close(fd)
+        try:
+            await asyncio.to_thread(reports.build_evidence_pack, task_id.upper(), Path(tmp))
+            task = await asyncio.to_thread(board.get_task, task_id.upper())
+            if task is None:
+                raise KeyError(task_id)
+            name = reports.pack_name(task.__dict__)
+        except KeyError as exc:
+            Path(tmp).unlink(missing_ok=True)
+            raise HTTPException(404) from exc
+        return FileResponse(tmp, media_type="application/zip",
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+                            background=BackgroundTask(Path(tmp).unlink, missing_ok=True))
 
     @app.post("/api/dispatcher/run")
     async def run_now(body: dict = Body(default={})) -> dict:
@@ -585,6 +758,26 @@ def create_app(port: int = 7130, extra_hosts: tuple[str, ...] = (), start_schedu
         from oapw.team import approvals
         cs = approvals.list_cards() if all else approvals.list_cards(status="open")
         return [{**c.__dict__, "state": c.state, "answer_label": c.answer_label} for c in reversed(cs)]
+
+    # ── Approvals triage (R7): held / superseded states over the open cards ──
+
+    @app.get("/api/cards/triage")
+    async def cards_triage() -> dict:
+        need_project()
+        from oapw.team import triage
+        return await asyncio.to_thread(triage.approvals_view)
+
+    @app.post("/api/cards/{card_id}/triage")
+    async def card_set_triage(card_id: str, body: dict = Body(...)) -> dict:
+        need_project()
+        from oapw.team import triage
+        try:
+            return await asyncio.to_thread(
+                triage.set_triage, card_id.upper(), (body.get("state") or "").strip())
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/cards/{card_id}/answer")
     async def answer(card_id: str, body: dict = Body(...)) -> dict:

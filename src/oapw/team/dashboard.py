@@ -5,16 +5,20 @@ the filed-bugs ledger, the Muse sync status file — built for the home page so 
 panel can load on its own:
 
 - ``decisions()`` — open approval cards grouped by story, with a by-kind breakdown
-  (design decisions vs defect drafts vs knowledge notes vs suite promotions: the
-  split the data itself records; a stored held/live flag does not exist — that
-  triage state is R7's job).
+  (design decisions vs defect drafts vs knowledge notes vs suite promotions).
+  Cards the owner has triaged as held or superseded/duplicates (R7,
+  ``oapw.team.triage``) are not live decisions: they leave the groups and are
+  reported as parked counts, so this panel, the Approvals page and the sidebar
+  badge all count the same live number.
 - ``latest_outcomes()`` — the newest run per story with its verdict taken from the
   R1 run-flow derivation (``oapw.team.flow``), never from the task status field,
   which records how the dispatcher plumbing ended, not what testing concluded
   (audit F2). A run with no recorded verdict says so.
-- ``defect_summary()`` — bug-draft cards (waiting / decided) plus the filed-bugs
-  ledger. Defects filed outside the app (the AJ staging flow) are not in either
-  place; the panel says so instead of implying zero defects exist.
+- ``defect_summary()`` — read from the R4 defect register (``oapw.team.defects``),
+  which unifies bug-draft cards, the filed-bugs ledger and the defects filed
+  outside the app (the AJ staging flow, recorded back into the register), so the
+  panel's counts include the AJ filings. (``build_defect_summary`` is the older
+  cards+ledger builder, kept for its tests.)
 - ``kb_health()`` — the chunk count from a single ``COUNT(*)`` on the Chroma sqlite
   file (never ``knowledge.service.stats()``, which cold-loads the whole index and
   blocked the old Dashboard for minutes — audit F1), and per-source sync health
@@ -114,8 +118,22 @@ def build_decisions(cards: list, tasks: list, now: datetime | None = None) -> di
 
 
 def decisions() -> dict[str, Any]:
-    from oapw.team import approvals, board
-    return build_decisions(approvals.list_cards(status="open"), board.list_tasks())
+    from oapw.team import approvals, board, triage
+    cards = approvals.list_cards(status="open")
+    triage.seed_known(cards)
+    states = triage.triage_map()
+    parked = {"held": 0, "superseded": 0}
+    live = []
+    for c in cards:
+        state = states.get(c.id, {}).get("state", "")
+        if state in parked:
+            parked[state] += 1
+        else:
+            live.append(c)
+    out = build_decisions(live, board.list_tasks())
+    out["parked"] = parked
+    out["open_total"] = len(cards)
+    return out
 
 
 # ── Latest story outcomes ─────────────────────────────────────────────────────
@@ -131,8 +149,13 @@ def latest_task_by_story(tasks: list) -> dict[str, Any]:
     return by_story
 
 
-def build_outcomes(tasks: list, flow_of: Callable[[str], dict], limit: int = 8) -> list[dict[str, Any]]:
-    """One row per story: its newest run + that run's flow verdict. Pure given ``flow_of``."""
+def build_outcomes(tasks: list, flow_of: Callable[[str], dict], limit: int = 8,
+                   outcome_of: Callable[[str], dict | None] | None = None) -> list[dict[str, Any]]:
+    """One row per story: its newest run + that run's verdict. Pure given ``flow_of``.
+
+    A stored testing outcome (R5 — ``outcome_of``) wins over the flow verdict when
+    one exists: it is the run's official result, and for a manual outcome it may
+    record a verdict the app's own record cannot see (a Muse-session run)."""
     latest = sorted(latest_task_by_story(tasks).values(),
                     key=lambda t: (t.created_at, t.id), reverse=True)[:limit]
     rows = []
@@ -142,10 +165,23 @@ def build_outcomes(tasks: list, flow_of: Callable[[str], dict], limit: int = 8) 
             row = {"verdict_state": verdict["state"], "verdict_summary": verdict["summary"],
                    "passed": verdict["counts"].get("passed", 0),
                    "failed": verdict["counts"].get("failed", 0),
-                   "unverified": verdict["counts"].get("unverified", 0)}
+                   "unverified": verdict["counts"].get("unverified", 0),
+                   "outcome": "", "outcome_label": "", "outcome_provenance": ""}
         except Exception:
             row = {"verdict_state": "not_recorded", "passed": 0, "failed": 0, "unverified": 0,
-                   "verdict_summary": "No verdict could be read from this run's record."}
+                   "verdict_summary": "No verdict could be read from this run's record.",
+                   "outcome": "", "outcome_label": "", "outcome_provenance": ""}
+        if outcome_of is not None:
+            try:
+                view = outcome_of(t.id)
+            except Exception:
+                view = None
+            if view:
+                counts = view.get("counts") or {}
+                row.update(outcome=view.get("outcome", ""), outcome_label=view.get("label", ""),
+                           outcome_provenance=view.get("provenance", ""),
+                           passed=counts.get("passed", 0), failed=counts.get("failed", 0),
+                           unverified=counts.get("unverified", 0))
         rows.append({"story": t.source_ref or t.title or t.id, "task_id": t.id,
                      "title": t.title or "", "env": t.env or "", "created_at": t.created_at or "",
                      **row})
@@ -170,7 +206,10 @@ def latest_outcomes(limit: int = 8) -> list[dict[str, Any]]:
     hit = _outcomes_cache.get(slug)
     if hit and time.monotonic() - hit[0] < _OUTCOMES_TTL:
         return hit[1]
-    rows = build_outcomes(board.list_tasks(), flow.run_flow, limit)
+    from oapw.team import outcomes
+    stored = outcomes.stored_map()
+    rows = build_outcomes(board.list_tasks(), flow.run_flow, limit,
+                          outcome_of=lambda tid: stored.get(tid))
     _outcomes_cache[slug] = (time.monotonic(), rows)
     return rows
 
@@ -197,18 +236,12 @@ def build_defect_summary(cards: list, tasks: list, filed: list[dict]) -> dict[st
 
 
 def defect_summary() -> dict[str, Any]:
-    from oapw.team import approvals, board
-    from oapw.team.store import connect
-    filed: list[dict[str, Any]] = []
-    conn = connect()
-    try:
-        filed = [dict(r) for r in conn.execute(
-            "SELECT key, task_id, filed_at FROM filed_bugs ORDER BY filed_at").fetchall()]
-    except Exception:
-        filed = []
-    finally:
-        conn.close()
-    return build_defect_summary(approvals.list_cards(), board.list_tasks(), filed)
+    """The panel's numbers come from the R4 defect register (``oapw.team.defects``),
+    so defects filed outside the app — the AJ staging-board filings recorded back
+    into the register — are counted, and the panel and the Defects page can never
+    disagree. ``build_defect_summary`` above remains for its original callers/tests."""
+    from oapw.team import defects
+    return defects.dashboard_summary(defects.register())
 
 
 # ── Knowledge base & sync health ──────────────────────────────────────────────
@@ -305,7 +338,11 @@ def build_kb_health(status: dict | None, chunks: int | None,
             ok = bool(s.get("ok")) and not int(s.get("failed") or 0)
             sources.append({"name": name, "label": SOURCE_LABELS.get(name, name.capitalize()),
                             "last_sync": synced, "ok": ok,
-                            "added": int(s.get("added") or 0), "failed": int(s.get("failed") or 0)})
+                            "added": int(s.get("added") or 0), "failed": int(s.get("failed") or 0),
+                            # The sync record's own total, passed through untouched
+                            # (Bitbucket's is its repository count; the Knowledge
+                            # page shows it rather than inventing a chunk mapping).
+                            "total": s.get("total") if isinstance(s.get("total"), (int, float)) else None})
             if not ok:
                 warnings.append(f"The last {SOURCE_LABELS.get(name, name.capitalize())} sync did not "
                                 "finish cleanly — check it before trusting the knowledge base.")
