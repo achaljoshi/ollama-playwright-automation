@@ -274,12 +274,25 @@ def _sso_get(path: str, token: str) -> dict[str, Any]:
         urllib.request.HTTPSHandler(context=ctx))
     req = urllib.request.Request(SSO_PORTAL + path,
                                  headers={"x-amz-sso_bearer_token": token})
-    try:
-        with opener.open(req, timeout=25) as resp:  # fixed AWS host, token header only
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001 — surfaced to the page as one clear error
-        raise DbError(f"Could not reach the AWS SSO portal ({exc}). "
-                      "If this persists, re-login to AWS SSO from this page.") from exc
+    # The VM's egress proxy intermittently drops connections ("Remote end
+    # closed connection without response" — seen repeatedly on 2026-12-22,
+    # roughly half of attempts); a fresh attempt usually lands, so retry
+    # transport failures a few times before surfacing an error. An HTTPError
+    # is a real answer from AWS (e.g. 401) — surfaced at once, never retried.
+    last_exc: Exception | None = None
+    for attempt in range(4):
+        try:
+            with opener.open(req, timeout=15) as resp:  # fixed AWS host, token header only
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise DbError(f"Could not reach the AWS SSO portal ({exc}). "
+                          "If this persists, re-login to AWS SSO from this page.") from exc
+        except Exception as exc:  # noqa: BLE001 — retried, then surfaced as one clear error
+            last_exc = exc
+            if attempt < 3:
+                time.sleep(0.7 * (attempt + 1))
+    raise DbError(f"Could not reach the AWS SSO portal ({last_exc}). "
+                  "If this persists, re-login to AWS SSO from this page.") from last_exc
 
 
 _creds_lock = threading.Lock()
